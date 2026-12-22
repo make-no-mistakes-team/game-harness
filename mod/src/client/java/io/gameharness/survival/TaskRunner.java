@@ -220,7 +220,7 @@ final class TaskRunner {
     private Pathfinder.Plan passagePlan;
     private BlockPos rimProbe;
     private boolean rimAbove;
-    private int nextRimProbe, nextPassageTick, nextBlockSwap, nextCanopyCheck;
+    private int nextRimProbe, nextPassageTick, nextBlockSwap, nextDetourCheck;
     private final TravelProgress travelProgress = new TravelProgress();
     private HuntPursuit hunt = new HuntPursuit();
     private Identifier preyDimension;
@@ -8932,24 +8932,28 @@ final class TaskRunner {
             if (distance <= 1.6 || quarry != null && distance <= 2.4) return true;
         }
         double heading = Math.atan2(point.z - player.getZ(), point.x - player.getX());
-        if (!hunt.fishing() && player.getHealth() > 6 && Math.abs(point.y - player.getY()) <= 1.3 && !player.horizontalCollision
+        if (!hunt.fishing() && player.getHealth() > 6 && !wet
+                && StridePassage.directPursuit(perception, player.getPos(), point, quarry != null,
+                    player.isOnGround(), player.horizontalCollision, pursuitRoute != null && route.hasPlan())
                 && !isHeadingIntoWaterOrWall(player, world, heading)) {
             route.clear();
             pursuitRoute = null;
-            if (quarry != null && !inReach) motor.aimAtEntity(quarry, false);
+            if (!inReach) motor.aimAtEntity(quarry, false);
             motor.moveToward(point, distance > 4.5 && player.getHungerManager().getFoodLevel() > 6,
-                shouldStepUpAlongHeading(player, world, heading), false, quarry == null);
+                false, false, false);
             return true;
         }
         if (inReach) return true;
-        if (pursuitRoute == null || pursuitRoute.getSquaredDistance(target) > 4) {
+        if (pursuitRoute == null || player.isOnGround() && pursuitRoute.getSquaredDistance(target) > 4) {
             route.clear();
             pursuitRoute = target;
         }
-        // Distant fish are a bearing for a dry approach, not a swimming destination.
+        // Prefer a supported walk. Never excavate a blind shortcut to an
+        // old sighting, and keep a committed step through touchdown.
         RouteExecutor.Status st = navigateToward(player, Pathfinder.Goal.near(target, hunt.fishing() ? 2.2 : 1.6),
-            player.getHealth() <= 6
-                ? Pathfinder.Options.surface(0, false) : Pathfinder.Options.travel(0, !hunt.fishing() && player.getHealth() > 10f), tick);
+            quarry == null && !wet ? TerrainPassage.WALK : player.getHealth() <= 6
+                ? Pathfinder.Options.surface(0, false) : Pathfinder.Options.travel(0, !hunt.fishing() && player.getHealth() > 10f), tick,
+            null, !wet);
         if (st == RouteExecutor.Status.STUCK || st == RouteExecutor.Status.COMPLETE) {
             hunt.retire(tick);
             route.clear();
@@ -11681,13 +11685,15 @@ final class TaskRunner {
         // A collision against a trunk or shoulder says nothing about the
         // ceiling. Let a witnessed route own any cut and its following step.
         var feet = player.getBlockPos();
+        var clearance = StridePassage.check(perception, player.getPos(), dx * 1.15, dz * 1.15);
         boolean tree = ForestTravel.obstructed(perception, feet, new BlockPos(nx, feet.getY(), nz));
-        if (tree && currentTick >= nextCanopyCheck && player.isOnGround() && !route.hasPlan()
+        boolean obstructed = tree || clearance == StridePassage.Clearance.BLOCKED;
+        if (obstructed && currentTick >= nextDetourCheck && player.isOnGround() && !route.hasPlan()
                 && !motor.isMining() && !player.isUsingItem() && !changingPlan && !committedOreWork()
                 && (terrainTask() || active != null && active.kind() == TaskKind.GATHER_FLINT)
                 && !reflexes.flood.near(feet) && !perception.hasIncomingArrow()
                 && perception.visibleHostiles().isEmpty() && (escapeHeading == null || currentTick - escapedAt >= 100)) {
-            nextCanopyCheck = currentTick + 8;
+            nextDetourCheck = currentTick + 8;
             var walk = ForestTravel.through(pathfinder, perception, player, feet, headingRad, course, currentTick);
             if (walk != null && !behindRetreat(feet, walk.bestNode())) {
                 route.setPlan(walk);
@@ -11700,17 +11706,18 @@ final class TaskRunner {
             }
         }
 
-        // Crisp 3-point shoulder-width proactive jump over 1-block ledges (never jump uselessly into 2-high walls or 1.5-tall fences/walls!)
-        boolean headroomClear = motor.hasJumpHeadroom(player);
-        boolean unjumpableAhead = isUnjumpableObstacleAhead(player, world, headingRad);
+        // Ground contact alone cannot authorize a jump. A lateral scrape
+        // or a low ceiling must leave control with obstacle navigation.
+        boolean unjumpableAhead = obstructed || isUnjumpableObstacleAhead(player, world, headingRad);
         if (directedSurfaceLeg() && !course.backingOut() && (unjumpableAhead
                 || Math.cos(headingRad - surfaceBearing(player)) < .5)
                 && tryTerrainPassage(player, world, null, currentTick)) return;
         if (unjumpableAhead && player.horizontalCollision) {
             exploreStuckTicks += 4; // sidestep in ~0.25s instead of rubbing against an unjumpable wall/fence!
         }
-        boolean stepUpAhead = !tree && headroomClear && !unjumpableAhead && shouldStepUpAlongHeading(player, world, headingRad);
-        boolean jump = stepUpAhead || (!tree && !unjumpableAhead && player.horizontalCollision && headroomClear) || player.isTouchingWater();
+        boolean stepUpAhead = !unjumpableAhead && motor.hasJumpHeadroom(player)
+            && shouldStepUpAlongHeading(player, world, headingRad);
+        boolean jump = stepUpAhead || player.isTouchingWater();
 
         // Read the next rise in the direction of travel. A new course or
         // actual change of vantage can move the look while marching.
@@ -11731,8 +11738,9 @@ final class TaskRunner {
         if (stFeet.getCollisionShape(world, ahead).getMax(Direction.Axis.Y) > 1.25) {
             return true;
         }
-        return !Perception.isPassable(stFeet)
-            && !Perception.isPassable(world.getBlockState(ahead.up()));
+        return !Perception.isPassable(world.getBlockState(ahead.up()))
+            || !Perception.isPassable(stFeet) && (!Perception.isPassable(world.getBlockState(ahead.up(2)))
+                || !Perception.isPassable(world.getBlockState(player.getBlockPos().up(2))));
     }
 
     /** 3-point shoulder-width check for a clean climbable 1-block step-up directly along headingRad. */
@@ -11765,6 +11773,10 @@ final class TaskRunner {
 
     /** A dry detour cannot spend a turn's cooldown sprinting into the very pond it is avoiding. */
     private boolean hasDangerousDropAhead(int bx, int by, int bz) {
+        return hasDangerousDropAhead(perception, bx, by, bz);
+    }
+
+    private static boolean hasDangerousDropAhead(Perception perception, int bx, int by, int bz) {
         BlockState at = perception.getObserved(bx, by, bz);
         if (at == null || Perception.isHazardBlock(at) || !at.getFluidState().isEmpty()) return true;
         if (!Perception.isPassable(at)) return false;
@@ -11777,19 +11789,25 @@ final class TaskRunner {
     }
 
     private boolean isHeadingIntoWaterOrWall(ClientPlayerEntity player, ClientWorld world, double rad) {
+        return isHeadingIntoWaterOrWall(perception, player.getPos(), world, rad);
+    }
+
+    static boolean isHeadingIntoWaterOrWall(Perception perception, Vec3d pos, ClientWorld world, double rad) {
         double dx = Math.cos(rad);
         double dz = Math.sin(rad);
-        int by = player.getBlockY();
+        int by = BlockPos.ofFloored(pos).getY();
+        if (StridePassage.check(perception, pos, dx * 1.15, dz * 1.15) == StridePassage.Clearance.BLOCKED)
+            return true;
         // Immediate 1-block sheer wall or >=4-block cliff drop check (never sprint off mountain cliffs or ravines!)
-        int bx1 = (int) Math.floor(player.getX() + dx * 1.15);
-        int bz1 = (int) Math.floor(player.getZ() + dz * 1.15);
+        int bx1 = (int) Math.floor(pos.x + dx * 1.15);
+        int bz1 = (int) Math.floor(pos.z + dz * 1.15);
         BlockState atFeet = perception.getObserved(bx1, by, bz1);
         BlockState atHead = perception.getObserved(bx1, by + 1, bz1);
         if (atFeet == null || atFeet.getCollisionShape(world, new BlockPos(bx1, by, bz1)).getMax(Direction.Axis.Y) > 1.25) return true;
         if (!Perception.isPassable(atFeet) && !Perception.isPassable(atHead)) return true;
-        if (hasDangerousDropAhead(bx1, by, bz1)) return true;
-        int bx2 = (int) Math.floor(player.getX() + dx * 2.15);
-        int bz2 = (int) Math.floor(player.getZ() + dz * 2.15);
+        if (hasDangerousDropAhead(perception, bx1, by, bz1)) return true;
+        int bx2 = (int) Math.floor(pos.x + dx * 2.15);
+        int bz2 = (int) Math.floor(pos.z + dz * 2.15);
         if (Perception.isPassable(atFeet)) {
             // Compute actual ground level at step 1 so gentle 1-2 block/step descending hillsides
             // are NEVER misclassified as 4-block sheer cliffs!
@@ -11804,14 +11822,14 @@ final class TaskRunner {
             // Sparse air samples beyond the next step are a reason to look down,
             // not evidence of a cliff that should immediately reverse the march.
             if (perception.getObserved(bx2, step1Y - 1, bz2) != null
-                    && hasDangerousDropAhead(bx2, step1Y, bz2)) return true;
+                    && hasDangerousDropAhead(perception, bx2, step1Y, bz2)) return true;
         }
 
         // Track surface elevation step-by-step so gentle 1-block-per-step hillsides are climbable while sheer cliffs & water are avoided!
         int prevY = by;
         for (int dist = 2; dist <= 6; dist += 2) {
-            int bx = (int) Math.floor(player.getX() + dx * dist);
-            int bz = (int) Math.floor(player.getZ() + dz * dist);
+            int bx = (int) Math.floor(pos.x + dx * dist);
+            int bz = (int) Math.floor(pos.z + dz * dist);
             for (int dy = 3; dy >= -3; dy--) {
                 BlockState st = perception.getObserved(bx, prevY + dy, bz);
                 if (st == null) continue;

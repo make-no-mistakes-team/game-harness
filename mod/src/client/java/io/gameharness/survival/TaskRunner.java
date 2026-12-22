@@ -125,6 +125,10 @@ final class TaskRunner {
     private boolean openingAvailable;
     private int openingView = -1;
     final FieldWork fieldWork = new FieldWork();
+    private final FastWork fast = new FastWork();
+    private FastWork.Attempt settlingFast;
+    private FastWork.Option releasedPickup;
+    private int releasedAt;
     final Encounter encounters = new Encounter();
     private Pathfinder.Plan encounterRoute;
     private long encounterAim = -1;
@@ -418,6 +422,9 @@ final class TaskRunner {
         containers.clear();
         chestApproach.clear();
         fieldWork.clear();
+        fast.reset();
+        releasedPickup = null;
+        settlingFast = null;
         observation.clear();
         portalOptions = PortalOptions.EMPTY;
         queue.clear();
@@ -504,12 +511,13 @@ final class TaskRunner {
     boolean isSafeExcavationMode() { return safeExcavationMode; }
     String statusText() { return statusText; }
     void arriving(String status) { statusText = status; }
-    Task activeTask() { return active; }
+    Task activeTask() { return active != null ? active : fast.task(); }
     // A critical observation gap invalidates all future work, including
     // permissions that could otherwise start in the next life.
     void stopDispatch() {
         if (dispatchStopped) return;
         dispatchStopped = true;
+        dismissFast(lastTick, "dispatch stopped");
         cancelEncounter();
         revokeEffects(lastTick);
         if (active != null) {
@@ -969,7 +977,9 @@ final class TaskRunner {
     boolean reserveSearch(String plan, FieldWork.Rule rule, int basis) {
         if (dispatchStopped || changingPlan || branches.pending() || active != null && "field".equals(active.source())
                 && orders.finalSearch(rule.after()) == null) return false;
-        return fieldWork.reserve(plan, rule, basis, orders);
+        if (!fieldWork.reserve(plan, rule, basis, orders)) return false;
+        dismissFast(lastTick, "strategic alternative");
+        return true;
     }
 
     OrderLedger.Admission applyModelPlan(List<Task> tasks, boolean replaceQueue, Boolean safeMode,
@@ -1007,7 +1017,7 @@ final class TaskRunner {
             seenIds, basisTick, currentTick, this::satisfiedNow, this::recordReceipt, (jobs, replacing) -> {
                 if (plan == null) return "";
                 if (!plan.goalComplete() && plan.tasks().isEmpty() && alternatives == null && plan.encounter() == null
-                        && plan.fieldWork() == null && !seenIds.isEmpty()
+                        && plan.fieldWork() == null && seenIds.stream().anyMatch(id -> !id.startsWith("fast-"))
                         && jobs.stream().noneMatch(job -> seenIds.contains(job.id())))
                     return "retained work has ended";
                 String refusal = encounterRefusal(plan.encounter(), replacing, basisTick, jobs);
@@ -1020,6 +1030,8 @@ final class TaskRunner {
                     fieldWork.conditional() && keepField);
             });
         if (!change.admission().accepted()) return change.admission();
+        dismissFast(currentTick, "strategic revision");
+        if (change.replacing() || change.admission().addsOrders()) fast.supersede();
         openingAvailable = false;
         branches.revise(alternatives, change.replacing() || plan != null && plan.goalComplete(),
             change.retained(), queue, currentTick);
@@ -1242,6 +1254,8 @@ final class TaskRunner {
     }
 
     void observeTravel(ClientPlayerEntity player, boolean safetyActive, int tick) {
+        if (safetyActive) dismissFast(tick, "safety took control");
+        settleFast(player, tick);
         if (encounters.bound()) {
             if (safetyActive) encounters.claim().defense(tick);
             encounters.defensiveHit(motor.attackedId());
@@ -1377,6 +1391,8 @@ final class TaskRunner {
         var world = client.world;
         if (player == null || world == null || !player.isAlive()) return;
         lastTick = currentTick;
+        fast.expire(currentTick);
+        if (fast.current() != null && !fastBoundary(player, currentTick)) dismissFast(currentTick, "handoff changed");
         if (replanCooldown > 0) replanCooldown--;
         route.memory().expire(currentTick);
         // The entity list can still be empty while joining or changing
@@ -1478,7 +1494,7 @@ final class TaskRunner {
             case USE_ITEM, FILL_WATER, INTERACT_BLOCK, CLEAR_BLOCK, CLEAR_INVENTORY, COLLECT_DROPS, BARTER, ENGAGE, EYE -> true;
             default -> false;
         };
-        if (!handlingItem && currentTick >= nextEquipTick && client.currentScreen == null && !motor.isMining()
+        if (fast.current() == null && !handlingItem && currentTick >= nextEquipTick && client.currentScreen == null && !motor.isMining()
                 && !player.isUsingItem() && player.isOnGround() && !player.isTouchingWater()
                 && !route.isMidPillar() && !smeltLoaded && !portal.isActive()
                 && gui.state() == GuiHands.State.IDLE && perception.visibleHostiles().isEmpty()) {
@@ -1521,15 +1537,15 @@ final class TaskRunner {
             || active.kind() == TaskKind.CRAFT
             || active.kind() == TaskKind.SMELT
             || active.kind() == TaskKind.CLEAR_INVENTORY);
-        if (!changingPlan && !committedOreWork() && !route.isMidBridge() && tickAutoTriage(player, currentTick, handlingItem)) return;
-        if (surfaceSupplies(world.getRegistryKey()) && tickAutoTorch(player, world, currentTick, criticalBusy)) return;
+        if (fast.current() == null && !changingPlan && !committedOreWork() && !route.isMidBridge() && tickAutoTriage(player, currentTick, handlingItem)) return;
+        if (fast.current() == null && surfaceSupplies(world.getRegistryKey()) && tickAutoTorch(player, world, currentTick, criticalBusy)) return;
 
         // 1. Always pick up reachable valuable dropped items right next to us (<= 6m, cumulative cap so jumping never resets it!)
         if (active != null && !smeltCooking(currentTick)) activeTicks++;
         if (continueMiningFace(player, world, currentTick)) return;
         if (harvestPickup != null && followHarvest(player, currentTick)) return;
         if (active != null && active.kind() == TaskKind.GATHER_FLINT && collectFlint(player, currentTick)) return;
-        boolean allowDropPickup = !changingPlan && packing == null && !committedOreWork()
+        boolean allowDropPickup = fast.current() == null && settlingFast == null && !changingPlan && packing == null && !committedOreWork()
             && (!diagnosticOrderOnly() || active != null)
             && !encounters.controls(physicalOrder()) && !LootOrder.applies(combatOrder())
             && (active != null || queue.isEmpty() || queue.peekFirst().kind() != TaskKind.HUNT_ENTITY)
@@ -1622,7 +1638,7 @@ final class TaskRunner {
         }
         Task sideTrip = null;
         boolean lateBranch = branches.ready() && FieldWork.unassigned(active, queue.isEmpty());
-        if (meal == null && FieldWork.travel(active) && (lateBranch || fieldWork.pending() && currentTick % 5 == 0)
+        if (meal == null && FieldWork.travel(active) && (lateBranch || fieldWork.pending() && (currentTick % 5 == 0 || fast.pending()))
                 && !mustFinishAction(currentTick) && !motor.isMining() && !changingPlan
                 && !hunt.committed(currentTick) && !smeltCooking(currentTick)) {
             sideTrip = lateBranch ? dispatchOrder(currentTick, () -> handoff(player, currentTick))
@@ -1633,6 +1649,11 @@ final class TaskRunner {
                 finishActive("replaced", "taking authorized " + sideTrip.kind().name().toLowerCase()
                     + " opportunity", currentTick);
             }
+        }
+        if (fast.pending() && FieldWork.unassigned(active, queue.isEmpty()) && fastBoundary(player, currentTick)) {
+            if (fastLive(fast.pendingOption(), fastSites(player.getBlockPos()), player, currentTick))
+                endObservation(currentTick);
+            else fast.invalidate();
         }
         if (active == null) {
             active = sideTrip != null ? sideTrip : meal != null ? meal : recoverSmeltTask(player, currentTick);
@@ -1646,6 +1667,8 @@ final class TaskRunner {
             if (active == null) active = dispatchOrder(currentTick, () -> handoff(player, currentTick));
             if (active == null && branches.ready()) return;
             if (active == null && fieldWork.pending()) active = fieldTask(player, currentTick, true);
+            if (active != null) dismissFast(currentTick, "earlier work is ready");
+            else if (tickFast(player, currentTick)) return;
             if (active == null) active = observeWhileWaiting(player);
             if (active == null) return;
             if (active != null && active.kind() == TaskKind.FILL_WATER)
@@ -9464,6 +9487,259 @@ final class TaskRunner {
         return total;
     }
 
+    // Keep tactical work outside the strategic ledger. Its presence or
+    // disappearance can never retire an order or invalidate a macro reply.
+    private boolean fastIdle(int tick) {
+        return !dispatchStopped && !diagnosticOrderOnly() && !"custom".equals(goal)
+            && perception != null && !perception.isDiagnosticRevealOres() && !awaitingOpening(tick)
+            && !changingPlan && queue.isEmpty() && !branches.ready() && settlingFast == null
+            && (active == null || FieldWork.observation(active));
+    }
+
+    private boolean fastBoundary(ClientPlayerEntity player, int tick) {
+        return fastIdle(tick) && player.isAlive() && !player.isSleeping() && !player.isUsingItem()
+            && player.isOnGround() && !player.isTouchingWater() && player.getHealth() > 10
+            && player.hurtTime == 0 && inventorySettled() && !mustFinishAction(tick)
+            && !smeltLoaded && !smeltRecovery && packing == null && harvestPickup == null
+            && leafPickup == null && placedTablePos == null && !camp.active() && !portal.isActive()
+            && !reflexes.inShelter() && !reserveBankForWork(portalOptions.casting())
+            && !shoreExit.active() && !hunt.committed(tick) && !foodRecovery.meal.available()
+            && (fast.current() != null || !motor.isMining()) && safeForFood(player, tick)
+            && perception.canSurvey(player) && dryMiningRim(player.getBlockPos());
+    }
+
+    // A sighted but unfunded pool may coexist with a supply shortfall.
+    // Nearby dry opportunities remain useful until the setup is paid or
+    // ready. Every step still excludes the project and dangerous terrain.
+    static boolean reserveBankForWork(PortalCaster.Quote bank) {
+        return bank != null && (bank.inProgress() || PortalOptions.startable(bank));
+    }
+
+    boolean offerFast(String id, int basis, int tick) {
+        if (!fastIdle(tick)) return false;
+        return fast.select(id, basis, tick);
+    }
+
+    private FastSites fastSites(BlockPos feet) {
+        return new FastSites(perception, feet, p -> !reflexes.flood.near(p)
+            && !behindRetreat(feet, p) && !portal.protects(p) && !camp.owns(p)
+            && !portal.protects(p.down()) && !camp.owns(p.down()));
+    }
+
+    private FastSites.Needs fastNeeds(ClientPlayerEntity player, int tick) {
+        return FastSites.Needs.from(fast.intent(tick), GuiHands.countStone(player), GuiHands.countLogs(player),
+            GuiHands.countPlanks(player), GuiHands.countItem(player, Items.STICK),
+            GuiHands.countEdibleFood(player, false) + countRawMeat(player),
+            player.getHungerManager().getFoodLevel(), player.getHealth());
+    }
+
+    private boolean fastDrop(ItemEntity item, ClientPlayerEntity player, FastSites.Needs need) {
+        if (!item.isAlive() || !item.isOnGround() || item.isTouchingWater() || ignoredDrops.contains(item.getId())
+                || gui.discarded.near(item.getStack().getItem(), item.getBlockPos(), player.age)
+                || !canPickUp(player, item.getStack())) return false;
+        return need.food() && edibleDrop(player, item)
+            || need.stone() && item.getStack().isOf(Items.COBBLESTONE)
+            || need.wood() && item.getStack().isIn(ItemTags.LOGS);
+    }
+
+    private boolean fastResource(FastWork.Option option, ClientPlayerEntity player, int tick) {
+        BlockPos at = option.site();
+        if (blacklistedTargets.contains(at) || !canPickUp(player, option.output().getDefaultStack())
+                || !perception.witnessedSince(at, tick - 240) || portal.protects(at) || camp.owns(at)
+                || behindRetreat(player.getBlockPos(), at) || !safeQuarry(player, at)
+                || isLocalTaskOnCooldown(option.kind(), option.berry() ? "food" : option.target(), tick)) return false;
+        var pack = player.getInventory();
+        if (!option.berry() && (!safeMineSite(player, at)
+                || !FastSites.equipped(pack, pack.selectedSlot, option.witness()))) return false;
+        return !option.berry() || player.getMainHandStack().isEmpty()
+            || player.getMainHandStack().isIn(ItemTags.PICKAXES) || player.getMainHandStack().isIn(ItemTags.AXES);
+    }
+
+    com.google.gson.JsonArray fastOptions(ClientPlayerEntity player, int tick) {
+        fast.expire(tick);
+        if (!fast.available() || !fastBoundary(player, tick)) return fast.publish(List.of(), tick);
+        var sites = fastSites(player.getBlockPos());
+        var need = fastNeeds(player, tick);
+        var choices = new ArrayList<FastWork.Option>();
+        // Moving through a voluntary look can change which option scores
+        // highest. Keep the same ID while the actual site is still usable.
+        for (var option : fast.offered())
+            if (fastLive(option, sites, player, tick)) choices.add(option);
+        for (var item : perception.visibleDrops()) {
+            if (choices.stream().anyMatch(FastWork.Option::pickup)) break;
+            if (!sites.reaches(item.getBlockPos()) || !fastDrop(item, player, need)) continue;
+            var option = new FastWork.Option(TaskKind.COLLECT_DROPS, Registries.ITEM.getId(item.getStack().getItem()).getPath(),
+                item.getBlockPos(), item.getBlockPos(), null, null, null, item.getStack().getItem(), item.getId(),
+                "Useful drop on a reachable dry floor", 60);
+            if (fast.fresh(option, tick)) {
+                choices.add(option);
+                break;
+            }
+        }
+        sites.resources(need, choices, o -> fast.fresh(o, tick) && fastResource(o, player, tick));
+        if (choices.stream().noneMatch(FastWork.Option::view)) {
+            var view = sites.view(need, tick, player.getRotationVec(1), o -> fast.fresh(o, tick));
+            if (view != null) choices.add(view);
+        }
+        return fast.publish(choices, tick);
+    }
+
+    private boolean fastLive(FastWork.Option o, FastSites sites, ClientPlayerEntity player, int tick) {
+        if (!sites.reaches(o.stand())) return false;
+        var need = fastNeeds(player, tick);
+        if (o.view()) return sites.stillUseful(o, need, tick);
+        if (o.pickup()) {
+            for (var drop : perception.visibleDrops())
+                if (drop.getId() == o.entity() && drop.getBlockPos().equals(o.site())
+                        && drop.getStack().isOf(o.output()) && fastDrop(drop, player, need)) return true;
+            return false;
+        }
+        return o.equals(sites.resource(need, o.stand(), o.site())) && fastResource(o, player, tick);
+    }
+
+    private void fastReceipt(FastWork.Attempt run, String result, String evidence, int tick) {
+        var receipt = run.receipt(result, evidence, tick);
+        receiptObserver.accept(receipt);
+        if (tracer != null) tracer.event("fast_finish", "id", receipt.id(), "outcome", result, "detail", evidence);
+    }
+
+    private boolean finishFast(String outcome, String reason, int tick) {
+        var run = fast.current();
+        if (run == null) return false;
+        fast.finish();
+        if (motor != null && run.aim == motor.aimRevision()) motor.clearAim();
+        fastReceipt(run, outcome, reason, tick);
+        return false;
+    }
+
+    private void dismissFast(int tick, String reason) {
+        fast.invalidate();
+        var run = fast.current();
+        if (run == null) return;
+        // Do not hand the same item to incidental collecting on the
+        // next tick. A new explicit collection still has authority.
+        if (run.option.output() != null) {
+            releasedPickup = run.option;
+            releasedAt = tick;
+        }
+        // A release may arrive before the next break event. Never swing or
+        // steer again for this job. Reconcile only the issued effect.
+        if (run.committed >= 0 || run.lastSwing >= 0 && tick - run.lastSwing <= 2) {
+            fast.finish();
+            if (motor != null && run.aim == motor.aimRevision()) motor.clearAim();
+            settlingFast = run;
+            if (tracer != null) tracer.event("fast_release", "id", run.task.id(), "reason", reason);
+        } else finishFast("replaced", reason, tick);
+    }
+
+    private void fastBreak(FastWork.Attempt run) {
+        if (run.lastSwing >= 0 && run.committed < 0 && motor.lastBrokenTick() >= run.start
+                && run.option.site().equals(motor.lastBrokenBlock()) && motor.lastBrokenState() == run.option.witness())
+            run.committed = motor.lastBrokenTick();
+    }
+
+    private void settleFast(ClientPlayerEntity player, int tick) {
+        var run = settlingFast;
+        if (run == null) return;
+        fastBreak(run);
+        if (run.committed >= 0 && inventorySettled() && player.getBlockPos().getSquaredDistance(run.option.site()) <= 9
+                && run.gained(item -> GuiHands.countItem(player, item))) {
+            fastReceipt(run, "completed", "nearby inventory gain after release", tick);
+        } else if (run.committed >= 0 ? tick - run.committed > 20 : tick - run.lastSwing > 2) {
+            fastReceipt(run, "partial", "released without a confirmed pickup", tick);
+        } else return;
+        settlingFast = null;
+    }
+
+    private boolean tickFast(ClientPlayerEntity player, int tick) {
+        if (fast.current() == null && !fast.pending()) return false;
+        if (!fastBoundary(player, tick)) {
+            dismissFast(tick, "unsafe to start");
+            return false;
+        }
+        var feet = player.getBlockPos();
+        var sites = fastSites(feet);
+        var run = fast.current();
+        if (run == null) {
+            run = fast.claim(tick, o -> fastLive(o, sites, player, tick), item -> GuiHands.countItem(player, item));
+            if (run == null) return false;
+            route.clear();
+            if (tracer != null) tracer.event("fast_start", "id", run.task.id(), "kind", run.task.kind().name().toLowerCase(),
+                "target", run.task.target(), "pos", run.task.pos().toShortString());
+        }
+        effortTask = run.task;
+        boolean working = fastStep(run, sites, player, tick);
+        if (working) run.aim = motor.aimRevision();
+        return working;
+    }
+
+    private boolean fastStep(FastWork.Attempt run, FastSites sites, ClientPlayerEntity player, int tick) {
+        var option = run.option;
+        BlockPos at = option.site(), feet = player.getBlockPos();
+        fastBreak(run);
+        if (option.view() && perception.witnessedSince(option.focus(), run.start))
+            return finishFast("completed", "new cell witnessed", tick);
+        if (!option.view() && run.gained(i -> GuiHands.countItem(player, i))) {
+            if (at.getSquaredDistance(feet) > 9 || !option.pickup() && run.committed < 0)
+                return finishFast("partial", "inventory changed before collection", tick);
+            return finishFast("completed", "nearby inventory gain", tick);
+        }
+        if (tick - run.start >= option.maxTicks()) return finishFast("partial", "local attempt expired", tick);
+        if (run.committed >= 0) {
+            if (tick - run.committed > 20) return finishFast("partial", "pickup unconfirmed", tick);
+            statusText = "waiting for the harvested drop";
+            for (var drop : perception.visibleDrops()) {
+                if (!drop.isAlive() || !drop.getStack().isOf(option.output()) || !drop.isOnGround()
+                        || at.getSquaredDistance(drop.getBlockPos()) > 4 || !sites.reaches(drop.getBlockPos())
+                        || !safeDirectPickup(player, drop) || gui.discarded.near(option.output(), drop.getBlockPos(), player.age)) continue;
+                if (player.distanceTo(drop) > .65) motor.moveToward(drop.getPos(), false, false, false, true);
+                statusText = "collecting the harvested drop";
+                break;
+            }
+            return true;
+        }
+        if (!fastLive(option, sites, player, tick)) return finishFast("partial", "opportunity changed", tick);
+        if (!feet.equals(option.stand())) {
+            BlockPos step = sites.step(option.stand());
+            if (step == null || run.stalled(tick, player.getPos().distanceTo(Vec3d.ofBottomCenter(option.stand())))
+                    || !FastSites.dry(client.world.getBlockState(step.down()), client.world.getBlockState(step),
+                        client.world.getBlockState(step.up()))) return finishFast("blocked", "dry approach interrupted", tick);
+            motor.moveToward(Vec3d.ofBottomCenter(step), false, false, false, true);
+            statusText = option.view() ? "approaching a new viewpoint" : "approaching nearby supplies";
+            return true;
+        }
+        if (run.arrived < 0) run.arrived = tick;
+        if (option.view()) {
+            if (tick - run.arrived > 22) return finishFast("partial", "no new sight line", tick);
+            motor.lookAtPoint(Vec3d.ofCenter(option.focus()), Motor.LookMode.SCAN);
+            statusText = "checking beyond the observed approach";
+            return true;
+        }
+        if (option.pickup()) {
+            if (tick - run.arrived > 12) return finishFast("partial", "drop stayed out of reach", tick);
+            statusText = "collecting a nearby supply";
+            motor.moveToward(Vec3d.ofBottomCenter(at), false, false, false, true);
+            return true;
+        }
+        if (client.world.getBlockState(at) != option.witness() || !canAimAt(player, at))
+            return finishFast("blocked", "no safe contact", tick);
+        if (option.berry()) {
+            statusText = "picking ripe berries";
+            var ray = player.raycast(Math.min(player.getBlockInteractionRange(), Motor.REACH), 1, false);
+            if (ray instanceof net.minecraft.util.hit.BlockHitResult hit
+                    && ray.getType() == net.minecraft.util.hit.HitResult.Type.BLOCK && hit.getBlockPos().equals(at)) {
+                if (motor.interactBlock(at)) run.committed = tick;
+            } else motor.lookAtPoint(Vec3d.ofCenter(at), Motor.LookMode.FINE);
+            return true;
+        }
+        statusText = "gathering a nearby " + (option.kind() == TaskKind.MINE_STONE ? "stone block" : "log");
+        motor.minePassage(at, () -> fast.current() == run && fastIdle(tick)
+            && player.getBlockPos().equals(option.stand()) && canMineNow(player) && safeForFood(player, tick)
+            && safeMineSite(player, at) && !portal.protects(at) && FastSites.usableTool(player.getMainHandStack(), option.witness()));
+        if (motor.isMining()) run.lastSwing = tick;
+        return true;
+    }
+
     private static boolean conditionalTravel(Task work) {
         return work != null && "field".equals(work.source()) && FieldWork.travel(work);
     }
@@ -12743,6 +13019,11 @@ final class TaskRunner {
         return true;
     }
 
+    boolean releasedFastDrop(Item item, BlockPos at, int tick) {
+        return releasedPickup != null && tick - releasedAt <= 100 && item == releasedPickup.output()
+            && releasedPickup.site().getSquaredDistance(at) <= 9;
+    }
+
     private ItemEntity findNearbyValuableDrop(ClientPlayerEntity player, double radius) {
         if (perception.visibleDrops().isEmpty()) return null;
         double rSq = radius * radius;
@@ -12774,6 +13055,7 @@ final class TaskRunner {
             BlockPos dropPos = item.getBlockPos();
             if (LootOrder.applies(active) && !safeQuarry(player, dropPos)) continue;
             Item it = item.getStack().getItem();
+            if (releasedFastDrop(it, dropPos, lastTick) && !LootOrder.applies(active) && it != match) continue;
             boolean high = isHighValueDrop(it);
             boolean timber = woodTask() && item.getStack().isIn(ItemTags.LOGS);
             if (timber && (!TrunkAccess.atSite(dropPos, requestedGrove()) || !safeForFood(player, lastTick)
@@ -12889,6 +13171,7 @@ final class TaskRunner {
             seeks.finish(active, physical, travelProgress, activeTicks);
             if (physical != null) {
                 outcome = physical.outcome();
+                if (!retiring) fast.remember(active, physical);
                 if (!retiring) branches.finish(active, physical, queue);
                 if (branches.ready()) orders.forgetPartial();
                 // The ledger distinguishes a terminal miss from an interrupted

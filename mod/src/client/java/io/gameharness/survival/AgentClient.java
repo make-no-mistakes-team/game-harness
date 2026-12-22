@@ -141,7 +141,7 @@ public final class AgentClient implements ClientModInitializer {
         gui.attachTracer(tracer);
         pastime.attachTracer(tracer);
         tasks.attachTracer(tracer);
-        strategist = StrategistBridge.open(directory, goal);
+        strategist = StrategistBridge.open(directory, goal, prepared != null, diagnosticRevealOres);
         if (strategist == null) throw new IllegalStateException("No authorized work channel for this launch.");
         strategist.observations.attach(tasks, perception);
         pauses = new AgentPauseEpisodes(directory, 0);
@@ -179,6 +179,7 @@ public final class AgentClient implements ClientModInitializer {
                 || client.player.isRemoved() && !client.player.isDead() && !(client.currentScreen instanceof DeathScreen)) {
             if (motor != null) motor.releaseKeys();
             if (gui != null) gui.revoke();
+            if (strategist != null) strategist.invalidateFast((int) tick);
             return;
         }
 
@@ -188,6 +189,7 @@ public final class AgentClient implements ClientModInitializer {
 
         // 1. Handle death & vanilla respawn cleanly!
         if (player.isDead() || client.currentScreen instanceof DeathScreen) {
+            strategist.invalidateFast((int) tick);
             pastime.cancel();
             motor.releaseKeys();
             if (!wasDead) {
@@ -260,6 +262,7 @@ public final class AgentClient implements ClientModInitializer {
             return;
         }
         if (endCredits && client.currentScreen instanceof CreditsScreen credits) {
+            strategist.invalidateFast((int) tick);
             motor.releaseKeys();
             publishProgress(client, "viewing End credits", false, "playing");
             // Only a campaign stops at the poem. For other objectives use
@@ -320,6 +323,13 @@ public final class AgentClient implements ClientModInitializer {
             }
         }
 
+        // A fast reply selects only an offered fallback. Recheck it on the actor
+        // after macro admission and leave this tick's safety dispatch intact.
+        boolean allowFast = !decided && !respawned && !transferred && !arriving && !player.isSleeping()
+            && client.currentScreen == null && !gui.isBusy() && strategist.observations.canAdmit();
+        if (!allowFast) strategist.invalidateFast((int) tick);
+        else if (strategist.pollFast(tasks, tracer, life, visit, dimension.getValue().toString(), (int) tick)) decided = true;
+
         // 5. Run motor tick -> survival reflexes -> foreground tasks!
         if (!strategist.observations.canAdmit()) tasks.stopDispatch();
         motor.beginTick((int) tick);
@@ -367,7 +377,7 @@ public final class AgentClient implements ClientModInitializer {
         // 7. Periodically publish state to LLM strategist & progress.json to run.ts!
         boolean firstFooting = !arriving && !reflexActive && tasks.firstOpeningView((int) tick);
         if (firstFooting || decided || transferred || respawned || tick % 15 == 0 || tick <= 2 || strategist.observations.due())
-            publishStrategy(client);
+            publishStrategy(client, allowFast && !decided && !reflexActive && !settledShelter);
         long nowMs = System.currentTimeMillis();
         if (transferred || respawned || tick % 5 == 0 || nowMs - lastProgressWriteMs >= 250) {
             lastProgressWriteMs = nowMs;
@@ -378,12 +388,12 @@ public final class AgentClient implements ClientModInitializer {
 
     private void publishFinalStrategy(MinecraftClient client) {
         strategist.observations.terminal(client.player, tasks, perception);
-        publishStrategy(client);
+        publishStrategy(client, false);
     }
 
-    private void publishStrategy(MinecraftClient client) {
+    private void publishStrategy(MinecraftClient client, boolean allowFast) {
         strategist.publishState(client.player, client.world, perception, tasks, reflexes, descent, caves, portal,
-            deathMemory, progressMonitor, campaign, life, visit, tick);
+            deathMemory, progressMonitor, campaign, life, visit, tick, allowFast);
     }
 
     private boolean hasAchievedGoal(ClientPlayerEntity player) {

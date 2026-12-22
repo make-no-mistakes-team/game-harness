@@ -1,0 +1,145 @@
+import { randomUUID } from "node:crypto";
+import { rename, unlink, writeFile } from "node:fs/promises";
+import { join } from "node:path";
+import { z } from "zod";
+import type { SystemOneDecider, SystemOneInputState } from "./system-one.ts";
+
+const word = z.string().regex(/^[a-zA-Z0-9_-]{1,48}$/);
+const offer = z.strictObject({
+  id: z.string().regex(/^[a-zA-Z0-9_-]{1,96}$/).refine(v => v !== "wait"),
+  kind: word, target: z.string().regex(/^[a-zA-Z0-9_:-]{1,48}$/), count: z.int().min(0).max(64),
+  pos: z.tuple([z.int(),z.int(),z.int()]), maxTicks: z.int().positive().max(600),
+  reason: z.string().min(1).max(96).regex(/^[a-zA-Z0-9 ,.'()-]+$/),
+});
+const options = z.array(offer).min(1).max(8);
+type Option = z.infer<typeof offer>;
+interface Snapshot extends SystemOneInputState {
+  run: string;
+  visit?: number;
+  fastOptions?: unknown;
+}
+type RecordEvent = (type: string, fields: Record<string, unknown>) => Promise<void>;
+type Context = { run: string; life: number; visit: number; dimension: string; basisTick: number };
+
+function description({kind,target,count,pos,maxTicks,reason}: Option) {
+  return `${kind} ${target} x${count} at ${pos.join(", ")} for up to ${maxTicks} ticks. ${reason}`;
+}
+
+// The actor offers the operations. This object cannot invent a task, spend
+// from the macro queue, overwrite its mailbox or extend an expired offer.
+export class ImmediateWork {
+  private latest?: { st: Snapshot; options: Option[] };
+  private pending?: Promise<void>;
+  private cancel?: AbortController;
+  private reviewed = new Set<string>();
+  private readonly offeredAt = new Map<string, number>();
+  private scope = "";
+  private lastTick = -Infinity;
+  private retryAfter = 0;
+  private sequence = 0;
+
+  constructor(private readonly system: SystemOneDecider, private readonly dir: string,
+              private readonly signal: AbortSignal, private readonly event: RecordEvent) {}
+
+  busy() { return !!this.pending; }
+
+  stop() {
+    this.latest = undefined;
+    this.cancel?.abort();
+  }
+
+  async drain() {
+    this.stop();
+    await this.pending;
+  }
+
+  observe(st: Snapshot, allowed: boolean) {
+    if (!allowed || this.signal.aborted || !this.system.chooseWork || !this.system.enabled ||
+        !st.visit || st.goal === "custom" || !st.fastOptions || st.queuedTasks.length ||
+        st.activeTask && !(st.activeTask.source === "local" && st.activeTask.kind === "explore")) {
+      this.stop();
+      return;
+    }
+    const result = options.safeParse(st.fastOptions);
+    if (!result.success || new Set(result.data.map(x => x.id)).size !== result.data.length) {
+      this.stop();
+      return;
+    }
+    const scope = JSON.stringify([st.run, st.life, st.visit, st.dimension]);
+    if (this.scope !== scope) {
+      this.stop();
+      this.scope = scope;
+      this.reviewed.clear();
+      this.offeredAt.clear();
+      this.lastTick = -Infinity;
+    }
+    this.latest = {st,options:result.data};
+    if (this.pending || st.tick - this.lastTick < 10 || performance.now() < this.retryAfter) return;
+    // Atomic delivery does not imply consumption. A slow reply can pass
+    // the host's age check and expire between the two mailbox polls.
+    // Java retires every accepted ID. Only a still-offered ID is retryable.
+    for (const [id, basis] of this.offeredAt)
+      if (st.tick - basis > 35) this.offeredAt.delete(id);
+    const fresh = result.data.filter(c => !this.reviewed.has(c.id) && !this.offeredAt.has(c.id));
+    if (!fresh.length) return;
+    this.cancel = new AbortController();
+    this.lastTick = st.tick;
+
+    const context: Context = { run: st.run, life: st.life, visit: st.visit, dimension: st.dimension, basisTick: st.tick };
+    const signal = AbortSignal.any([this.cancel.signal, this.signal, AbortSignal.timeout(1050)]);
+    this.pending = this.request(st, fresh, context, signal).catch(async () => {
+      this.retryAfter = performance.now() + 2500;
+      await this.event("system1_work_error", { tick: st.tick });
+    }).finally(() => { this.pending = undefined; this.cancel = undefined; });
+  }
+
+  private same(c: Context, selected: Option) {
+    const current = this.latest;
+    if (!current) return false;
+    const {st,options} = current;
+    return c.run === st.run && c.life === st.life && c.visit === st.visit && c.dimension === st.dimension
+      && c.basisTick <= st.tick && st.tick <= c.basisTick + 35
+      && options.some(v => v.id === selected.id && v.kind === selected.kind && v.target === selected.target
+        && v.count === selected.count && v.pos.every((n,i) => n === selected.pos[i]));
+  }
+
+  private remember(offered: Option[]) {
+    for (const o of offered) this.reviewed.add(o.id);
+    while (this.reviewed.size > 64) this.reviewed.delete(this.reviewed.values().next().value!);
+  }
+
+  private async request(st: Snapshot, offered: Option[], context: Context, signal: AbortSignal) {
+    const request = ++this.sequence;
+    const choices = offered.map(o => ({id:o.id,description:description(o)}));
+    const details = { request, basisTick: st.tick, life: st.life, visit: st.visit,
+      candidates: offered.map(o => ({id:o.id,kind:o.kind,target:o.target})) };
+    const result = await this.system.chooseWork!(st, choices, signal);
+
+    const selected = offered.find(o => o.id === result?.id);
+    const record = (status:string) => this.event("system1_work", { ...details, status,
+      choice: selected?.id, latencyMs:result?.latencyMs, confidence:result?.confidence });
+    if (signal.aborted) {
+      if (signal.reason?.name === "TimeoutError") this.retryAfter = performance.now() + 3000;
+      return record("expired");
+    }
+    if (result?.id === "wait") {
+      this.remember(offered);
+      return record("wait");
+    }
+    if (!selected) {
+      this.retryAfter = performance.now() + 3000;
+      return record("unavailable");
+    }
+    if (!this.same(context, selected)) return record("stale");
+    const tmp = join(this.dir, ".fast-" + randomUUID());
+    try {
+      await writeFile(tmp, JSON.stringify({v:1,...context,id:selected.id}) + "\n", {mode:0o600,flag:"wx"});
+      if (signal.aborted || !this.same(context, selected)) return record("stale");
+      await rename(tmp, join(this.dir,"fast-work.json"));
+      this.offeredAt.set(selected.id, context.basisTick);
+      return record("offered");
+    } finally {
+      await unlink(tmp).catch(() => {});
+    }
+  }
+}

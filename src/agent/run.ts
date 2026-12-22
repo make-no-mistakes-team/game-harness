@@ -1090,7 +1090,9 @@ async function run(goal: Goal, parentRun: string | undefined, diagnostic: Diagno
     const memory = localOptions && !revealOres && !recovery ? collectWorldMemory() : undefined;
     let restored: Pick<WorldMemory, "initial" | "reconnect"> | undefined;
     const modelChannel = modelStopChannel(dir, signal, abort);
+    const immediateWork = !!localOptions && !diagnostic && !oreAssistance && !revealOres && goal !== "custom";
     const expeditionAdvisor = localOptions && composeMacroStrategist({
+      immediateWork,
       model: localOptions.model,
       ...(capture ? { elapsedMs: () => clock.stamp().elapsedMs } : {}),
       wiki, worldMemory: memory?.bridge,
@@ -1353,6 +1355,7 @@ async function run(goal: Goal, parentRun: string | undefined, diagnostic: Diagno
       const parentDeath = source?.parentDeath;
       const launched = await launcher.launchAgent({
         runtimeCache: RUNTIME, port, goal, evidenceDir: dir, ...display,
+        immediateWork: immediateWork && expeditionAdvisor?.outcome().systemOne.enabled === true,
         revealOresDiagnostic: revealOres,
         fresh: !source && !diagnostic,
         diagnosticOrder: trial?.command,

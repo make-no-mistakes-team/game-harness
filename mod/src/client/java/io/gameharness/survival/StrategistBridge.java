@@ -130,6 +130,7 @@ final class StrategistBridge {
     private final Path dir;
     private final Path stateFile;
     private final Path planFile;
+    private final FastWorkMailbox fast;
     private final String runId;
     private final String goal;
     private final ScheduledExecutorService io;
@@ -144,17 +145,23 @@ final class StrategistBridge {
     private volatile boolean closed;
 
     static StrategistBridge open(Path runDir, String goal) {
+        return open(runDir, goal, false, false);
+    }
+
+    static StrategistBridge open(Path runDir, String goal, boolean prepared, boolean revealed) {
         Path sub = runDir.resolve("strategist");
         if (!Files.isDirectory(sub, LinkOption.NOFOLLOW_LINKS)) {
             return null;
         }
-        return new StrategistBridge(sub, runDir.getFileName().toString(), goal);
+        return new StrategistBridge(sub, runDir.getFileName().toString(), goal,
+            FastWorkMailbox.enabled(goal, prepared, revealed, Boolean.getBoolean("gh.agent.immediate_work")));
     }
 
-    private StrategistBridge(Path dir, String runId, String goal) {
+    private StrategistBridge(Path dir, String runId, String goal, boolean enableFast) {
         this.dir = dir;
         this.stateFile = dir.resolve("state.json");
         this.planFile = dir.resolve("plan.json");
+        this.fast = enableFast ? new FastWorkMailbox(dir, runId, this::mayAdmitFast) : null;
         this.runId = runId;
         this.goal = goal;
         this.journal = new ActorJournal(dir, runId);
@@ -173,7 +180,7 @@ final class StrategistBridge {
     void publishState(ClientPlayerEntity player, ClientWorld world, Perception perception,
                       TaskRunner runner, SurvivalReflexes reflexes, SafeDescent descent, CaveExplorer caves,
                       PortalCaster portal, DeathMemory deathMemory, ProgressMonitor progressMonitor,
-                      CampaignProof campaign, int life, int visit, long tick) {
+                      CampaignProof campaign, int life, int visit, long tick, boolean allowFast) {
         if (closed || player == null || world == null) return;
         JsonObject root = new JsonObject();
         root.addProperty("v", 2);
@@ -640,6 +647,12 @@ final class StrategistBridge {
         }
 
         if (decision != null) root.add("appliedPlan", decision);
+        if (fast != null) {
+            JsonArray options = allowFast && observations.canAdmit()
+                ? runner.fastOptions(player, (int) tick) : new JsonArray();
+            fast.offered(options);
+            root.add("fastOptions", options);
+        }
 
         observations.snapshot(root);
         // All attached values are detached snapshots. Serialize only the
@@ -652,9 +665,29 @@ final class StrategistBridge {
         return p == null || p.planId().equals(decided) ? null : p;
     }
 
+    void invalidateFast(int tick) {
+        if (fast != null) fast.invalidate(tick);
+    }
+
+    private boolean mayAdmitFast() {
+        var pending = incomingPlan.get();
+        return !closed && (pending == null || pending.planId().equals(decided)) && observations.canAdmit();
+    }
+
+    boolean pollFast(TaskRunner runner, BehaviorTracer tracer, int life, int visit, String dimension, int tick) {
+        if (fast == null || closed) return false;
+        var choice = fast.poll(life, visit, dimension, tick);
+        if (choice == null) return false;
+        boolean accepted = runner.offerFast(choice.id(), choice.basisTick(), tick);
+        if (tracer != null) tracer.event("fast_work", "tick", tick, "id", choice.id(),
+            "basisTick", choice.basisTick(), "accepted", accepted);
+        return true;
+    }
+
     // The host waits for a decision, including for a rejected or superseded plan.
     // Snapshotting a file or parsing its contents does not admit a single order.
     void acknowledge(String planId, long tick, OrderLedger.Admission admission) {
+        invalidateFast((int) tick);
         JsonObject app = new JsonObject();
         app.addProperty("planId", planId);
         app.addProperty("tick", tick);
@@ -720,6 +753,7 @@ final class StrategistBridge {
                 try {
                     Files.writeString(tmp, state + "\n", StandardCharsets.UTF_8);
                     Files.move(tmp, stateFile, StandardCopyOption.ATOMIC_MOVE, StandardCopyOption.REPLACE_EXISTING);
+                    if (fast != null && !closed) fast.committed(state);
                 } finally {
                     Files.deleteIfExists(tmp);
                 }
@@ -735,6 +769,7 @@ final class StrategistBridge {
                 }
             } catch (IOException | RuntimeException ignored) {}
         }
+        if (fast != null && !closed) fast.exchange();
     }
 
     static IncomingPlan parsePlan(String raw, String runId) {

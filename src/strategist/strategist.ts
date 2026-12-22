@@ -1,3 +1,4 @@
+import { ImmediateWork } from "./immediate-work.ts";
 import { MinecraftReference, referencePrompt, type ReferenceView } from "./reference.ts";
 import { randomUUID } from "node:crypto";
 import { appendFile, lstat, mkdir, open, readFile, rename, unlink, writeFile } from "node:fs/promises";
@@ -46,6 +47,7 @@ export interface StrategistOptions {
   readonly authDirectory: string;
   readonly experiencePath?: string;
   readonly wiki?: boolean;
+  readonly immediateWork?: boolean;
   readonly worldMemory?: WorldMemory;
   readonly prepareOpening?: boolean;
   readonly reconnect?: boolean;
@@ -71,6 +73,7 @@ interface LiveState extends TravelSightings {
   status: string;
   canStart?: boolean;
   fieldDepartureTick?: number;
+  fastOptions?: unknown;
   facts?: { actor: string; through: number; failed: boolean; criticalLost: number };
   effort?: { owner: string; workId?: string; workTicks?: number; workStallTicks?: number; regionStallTicks?: number };
   effects?: { meal?: { needsProcurement?: boolean } };
@@ -351,6 +354,7 @@ export function composeMacroStrategist(options: StrategistOptions,
   const signal = AbortSignal.any([options.signal, shutdown.signal]);
   const guide = options.wiki ? new MinecraftReference({ signal }) : undefined;
   const decisionTool = guide ? wikiPlanTool : planTool;
+  let immediate: ImmediateWork | undefined;
   let advisor: ReturnType<typeof createSystemOneAdvisor> | undefined;
   let systemOne: SystemOneDecider = createSystemOneDecider(null);
   const experience = new ExpeditionExperience();
@@ -408,6 +412,11 @@ export function composeMacroStrategist(options: StrategistOptions,
       experience.observe(st);
       planning.observeTravel(st);
     }
+    // This also runs inside the inference sampler. An idle transition
+    // halfway through a long request cannot wait for the next poll loop.
+    immediate?.observe(st, !!plansApplied && !pending && !transportFailures && !criticalFailure
+      && !advisor?.busy() && !!st.facts
+      && !(options.goal === "nether_portal" && st.dimension === "minecraft:the_nether"));
     return st;
   }
 
@@ -715,6 +724,7 @@ export function composeMacroStrategist(options: StrategistOptions,
       basisVisit: st.visit, basisWorkIds, rationale: parsed.rationale, replaceQueue: parsed.replaceQueue,
       ...controls, goalComplete: parsed.goalComplete, appendIdle, fieldWork, tasks: parsed.tasks, ...conditional,
       ...(opening ? { opening: true } : {}) };
+    immediate?.stop();
     const tmp = join(stratDir, `.plan-${planId}.tmp`);
     try {
       await writeFile(tmp, JSON.stringify(wire) + "\n", {flag: "wx", mode: 0o600});
@@ -830,6 +840,7 @@ export function composeMacroStrategist(options: StrategistOptions,
       systemOne = createSystemOneDecider(sys1Config);
       if (systemOne.enabled) {
         advisor = createSystemOneAdvisor(systemOne, signal, logEvent);
+        if (options.immediateWork && options.goal !== "custom") immediate = new ImmediateWork(systemOne, stratDir, signal, logEvent);
         await logEvent("system1_enabled", { model: systemOne.model });
       }
     } catch {
@@ -1084,7 +1095,7 @@ export function composeMacroStrategist(options: StrategistOptions,
         } else if (advisor) {
           // Speculate only when a macro request is approaching its own cooldown.
           const salient = urgent || visibleHostiles > 0 || Boolean(st.descent?.nearbyDrop) || st.health < 14;
-          advisor.observe(st, eligible && salient && transportFailures < 2 && waitMs <= 5_000);
+          advisor.observe(st, !immediate?.busy() && eligible && salient && transportFailures < 2 && waitMs <= 5_000);
         }
       }
       await waitForPoll(signal).catch(() => {});
@@ -1129,7 +1140,7 @@ export function composeMacroStrategist(options: StrategistOptions,
       shutdown.abort();
       try {
         await loopTask;
-        await Promise.all([advisor?.drain(), maintenance?.drain(), guide?.close()]);
+        await Promise.all([immediate?.drain(), advisor?.drain(), maintenance?.drain(), guide?.close()]);
         const finalState = loopTask ? await readState() : null;
         if (finalState) await recordApplication(finalState);
         const closure = await memory.close(stratDir);

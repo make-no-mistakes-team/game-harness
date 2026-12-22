@@ -96,12 +96,19 @@ explicit proxy. Otherwise it picks the first nonempty value from
 `HTTPS_PROXY`, `https_proxy`, `HTTP_PROXY`, `http_proxy`. That selection
 doesn't consult `ALL_PROXY` or `NO_PROXY`.
 
-The strategist can ask about danger, a drop, death recovery or a stall while
-waiting for its own next request. It never waits for a Jev answer. Only one
-call can be pending. A matching answer can enter one prompt, within both
-100 game ticks and five seconds of starting the call. A pending answer misses
-that prompt and cannot carry over. Even a high interruption score cannot
-trigger a request or replace the queue.
+Jev can advise on danger, drops, recovery and stalls. The strategist can use
+an answer once within 100 ticks and five seconds. It never waits for advice.
+Only one tactical call can be pending.
+
+When planned work runs out, the player can also offer immediate tasks.
+Jev sees a bounded selection of the current observations, equipment, work
+and outcomes. It can wait or select one option. The actor rechecks the ID,
+life, visit, dimension, age (at most 35 ticks), footing and need. It can
+look from a new vantage, retrieve a drop or gather one nearby resource.
+Safety and the main plan take priority. Custom objectives, prepared orders
+and ore reveal disable this extra authority. A missing reply never holds
+the player. Compare `system1_work` with `fast_work`, `fast_start` and
+`fast_finish` in the behavior trace to check what actually happened.
 
 In the private strategist event log, match `system1_decision.decisionId` to
 the request's `systemOne.decisionId`. Status `included` means the host put

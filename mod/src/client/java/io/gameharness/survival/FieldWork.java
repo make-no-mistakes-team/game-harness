@@ -50,6 +50,7 @@ final class FieldWork {
                 case GATHER_FLINT -> stock && "flint".equals(target);
                 case FILL_WATER -> count == 1 && "water".equals(target);
                 case GATHER_FOOD -> when == When.IDLE && stock && "food".equals(target);
+                case HUNT_ENTITY -> when == When.NEARBY && count == 1 && "enderman".equals(target);
                 case SMELT -> when == When.IDLE && stock
                     && List.of("raw_iron", "raw_gold", "raw_copper", "raw_meat", "sand").contains(target);
                 case MINE_ORE -> stock && List.of("iron", "coal", "diamond").contains(target);

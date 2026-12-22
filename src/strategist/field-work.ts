@@ -1,7 +1,7 @@
 /** Conditional permissions attached to one accepted revision in one visit. */
 const kinds = [
   "gather_wood", "mine_stone", "mine_ore", "gather_flint", "fill_water",
-  "explore_cave", "explore", "gather_food", "cast_portal", "smelt", "navigate",
+  "explore_cave", "explore", "gather_food", "cast_portal", "smelt", "navigate", "hunt_entity",
 ] as const;
 
 export interface FieldRule {
@@ -41,6 +41,7 @@ function validRule(r: FieldRule) {
     && r.target.startsWith("seek:") && !!r.target.replace(/^seek:(?:surface:|underground:)?/, "").trim();
   const stock = r.count >= 1 && r.count <= 64;
   switch (r.kind) {
+    case "hunt_entity": return r.when === "nearby" && r.target === "enderman" && r.count === 1;
     case "gather_wood": return stock && r.target === "logs";
     case "mine_stone": return stock && r.target === "stone";
     case "mine_ore": return stock && ["iron", "coal", "diamond"].includes(r.target);

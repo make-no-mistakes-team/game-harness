@@ -176,15 +176,15 @@ final class BlazeCombatTest {
 
     @Test void swordSweepAtAClearCrosshairCanStillHitANeutralNeighbor() {
         var target = new Box(0, 0, 0, .6, 1.8, .6);
-        assertTrue(BlazeVolley.sweepRisk(target, target.offset(1.3, 0, 0), 6));
-        assertFalse(BlazeVolley.sweepRisk(target, target.offset(1.3, 0, 0), 12));
-        assertFalse(BlazeVolley.sweepRisk(target, target.offset(0, 3, 0), 6));
+        assertTrue(CombatWeapon.sweepRisk(target, target.offset(1.3, 0, 0), 6));
+        assertFalse(CombatWeapon.sweepRisk(target, target.offset(1.3, 0, 0), 12));
+        assertFalse(CombatWeapon.sweepRisk(target, target.offset(0, 3, 0), 6));
         var bar = new SimpleInventory(9);
         bar.setStack(0, new ItemStack(Items.DIAMOND_SWORD));
         bar.setStack(1, new ItemStack(Items.LAVA_BUCKET));
-        assertEquals(-1, BlazeVolley.singleTargetSlot(bar));
+        assertEquals(-1, CombatWeapon.singleTargetSlot(bar));
         bar.setStack(5, new ItemStack(Items.IRON_PICKAXE));
         bar.setStack(7, new ItemStack(Items.STONE_AXE));
-        assertEquals(7, BlazeVolley.singleTargetSlot(bar));
+        assertEquals(7, CombatWeapon.singleTargetSlot(bar));
     }
 }

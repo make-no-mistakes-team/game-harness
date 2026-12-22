@@ -2,9 +2,6 @@ package io.gameharness.survival;
 
 import static io.gameharness.survival.CombatPlanner.*;
 
-import net.minecraft.inventory.Inventory;
-import net.minecraft.item.SwordItem;
-import net.minecraft.util.math.Box;
 import net.minecraft.util.math.Vec3d;
 
 /** Time a counter from the visible flame pose, never the mob's private attack timer. */
@@ -59,26 +56,6 @@ final class BlazeVolley {
         // for arrow knockback inside the ordinary 18-block drop sight radius.
         return target.kind() == ThreatKind.BLAZE && target.entityId() == id && !target.occluded()
             && (!forLoot || target.dist() <= 16) && canCommit(tick, Math.max(0, 20 - drawn));
-    }
-
-    static boolean sweepRisk(Box target, Box other, double squaredDistance) {
-        return squaredDistance < 9 && target.expand(1, .25, 1).intersects(other);
-    }
-
-    /** A sword can hit a bystander even with the crosshair exactly on the Blaze. */
-    static int singleTargetSlot(Inventory inventory) {
-        int best = -1;
-        double score = 1;
-        for (int i = 0; i < 9; i++) {
-            var stack = inventory.getStack(i);
-            if (stack.getItem() instanceof SwordItem) continue;
-            double value = Motor.weaponScore(stack);
-            if (value > score) {
-                best = i;
-                score = value;
-            }
-        }
-        return best;
     }
 
     boolean guardStrike(int tick, ThreatInfo target) {

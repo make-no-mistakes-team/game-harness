@@ -28,6 +28,13 @@ test("a reply overtaken by a conditional start cannot replace the new action", (
   expect(unseenWork(snapshot, { ...current, activeTask: { id: "local-4", source: "local" } })).toBe(false);
 });
 
+test("a pass-by pearl hunt needs explicit one-shot permission", () => {
+  const hunt: FieldRule = { when: "nearby", kind: "hunt_entity", target: "enderman", count: 1 };
+  expect(parseFieldWork([{ ...hunt, bearing: null }])).toEqual([hunt]);
+  for (const change of [{ when: "idle" }, { when: "if_partial" }, { target: "piglin" }, { count: 2 }])
+    expect(typeof parseFieldWork([{ ...hunt, ...change }])).toBe("string");
+});
+
 test("only a single bounded search can be reserved for a partial result", () => {
   const search: FieldRule = { when: "if_partial", kind: "explore", target: "seek:underground:another gallery", count: 48 };
   expect(parseFieldWork([{ ...search, after: "invented" }])).toEqual([search]);

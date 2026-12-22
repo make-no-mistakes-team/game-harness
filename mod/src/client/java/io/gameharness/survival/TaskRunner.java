@@ -8102,6 +8102,14 @@ final class TaskRunner {
             finishActive("partial", loot.report() + ", no room for more", currentTick);
             return;
         }
+        if (loot.enderman != null && loot.enderman.pocket != null) {
+            tickHuntPocket(player, quarry, currentTick);
+            return;
+        }
+        if (loot.enderman != null && loot.enderman.build != null) {
+            tickEndermanRoof(player, quarry, currentTick);
+            return;
+        }
         var pursuit = loot.pursuit;
         if (quarry == null) {
             route.clear();
@@ -8139,7 +8147,7 @@ final class TaskRunner {
             return;
         }
         double reach = Motor.distanceToBox(player.getEyePos(), quarry.getBoundingBox());
-        if (!pursuit.closing(reach, currentTick)) {
+        if (!pursuit.closing(reach, currentTick) && !(loot.enderman != null && loot.enderman.building(currentTick))) {
             finishActive("partial", loot.report() + ", no progress against " + target, currentTick);
             return;
         }
@@ -8186,9 +8194,9 @@ final class TaskRunner {
         var gear = EndermanHunt.gear(player.getInventory(), player.getHealth(), player.getHungerManager().getFoodLevel(),
             player.getArmor(), player.getOffHandStack(), Motor.isShieldReady(player));
         var stance = endermanStance(feet);
-        var supply = EndermanHunt.supply(player.getInventory());
+        var supply = endermanSupply(player);
         boolean melee = reach <= 3 && player.canInteractWithEntityIn(mob.getBoundingBox(), 0);
-        if (!mob.isAngry() && !melee && gear.ready() && !stance.roof()) {
+        if (!mob.isAngry() && gear.ready() && !stance.roof()) {
             var roof = EndermanHunt.nearby(feet, perception::getObserved);
             if (roof != null && !reflexes.flood.near(roof) && !behindRetreat(feet, roof)
                     && !perception.isNearKnownLava(roof.getX(), roof.getY(), roof.getZ())) {
@@ -8197,6 +8205,22 @@ final class TaskRunner {
                 motor.moveToward(Vec3d.ofBottomCenter(roof), false, false, false, false);
                 statusText = "stepping under low cover";
                 return true;
+            }
+            if (!melee && EndermanHunt.canDraw(player, mob, perception) && safeForFood(player, tick)) {
+                if (!loot.enderman.triedPocket && hasAnyPickaxe(player)) {
+                    var pocket = HuntPocket.start(feet, mob.getPos(), perception::getObserved, this::endermanSite, tick);
+                    if (pocket != null) {
+                        loot.enderman.pocket = pocket;
+                        loot.enderman.triedPocket = true;
+                        tickHuntPocket(player, mob, tick);
+                        return true;
+                    }
+                }
+                if (stance.level() && stance.panel() == null && loot.enderman.startRoof(loot.owner,
+                        feet, mob.getPos(), perception::getObserved, this::endermanSite, supply.count(), tick)) {
+                    tickEndermanRoof(player, mob, tick);
+                    return true;
+                }
             }
         }
         var action = loot.enderman.choose(tick, gear, stance, supply.count(), EndermanHunt.centered(player.getPos()),
@@ -8211,7 +8235,13 @@ final class TaskRunner {
             }
             case PATCH -> extendEndermanCover(stance, supply, tick);
             case LOOK -> {
-                motor.selectBestWeapon();
+                int slot = CombatWeapon.challengeSlot(player.getInventory(),
+                    CombatWeapon.bystander(player, mob, perception, true), false);
+                if (slot < 0) {
+                    finishActive("partial", loot.report() + ", need a safe weapon clear of bystanders", tick);
+                    return true;
+                }
+                player.getInventory().selectedSlot = slot;
                 motor.lookAtPoint(mob.getEyePos(), Motor.LookMode.FINE);
                 statusText = "drawing the enderman in";
             }
@@ -8228,6 +8258,164 @@ final class TaskRunner {
             case STOP -> finishActive("partial", loot.report() + ", need a safe low roof or stronger gear for enderman", tick);
         }
         return true;
+    }
+
+    private int spareCover(Item item) {
+        int held = GuiHands.furnaceStock(client.player.getInventory(), item);
+        int reserve = item == Items.COBBLESTONE || item == Items.COBBLED_DEEPSLATE || item == Items.BLACKSTONE
+            ? InventoryTriage.STONE_RESERVE : 0;
+        String id = Registries.ITEM.getId(item).getPath();
+        for (Task task : queue) {
+            if (id.equals(FoodRecovery.target(task))) return 0;
+            if (reserve > 0 && task.kind() == TaskKind.MINE_STONE) reserve = Math.max(reserve, task.count());
+        }
+        return Math.max(0, held - reserve);
+    }
+
+    private EndermanHunt.Supply endermanSupply(ClientPlayerEntity player) {
+        return EndermanHunt.supply(player.getInventory(), this::spareCover);
+    }
+
+    private boolean readyCover() {
+        return gui.state() != GuiHands.State.FAILED && gui.startHotbarSwap(stack ->
+            EndermanHunt.disposable(stack) && spareCover(stack.getItem()) > 0);
+    }
+
+    private boolean endermanSite(BlockPos at) {
+        return !portal.protects(at) && !camp.owns(at) && !reflexes.flood.protects(at)
+            && !perception.isNearKnownLava(at.getX(), at.getY(), at.getZ());
+    }
+
+    /** A face can leave the quarry outside the camera. Finish that one aim
+     * only, then reacquire the same mob before starting another placement. */
+    private void tickEndermanRoof(ClientPlayerEntity player, LivingEntity quarry, int tick) {
+        var hunt = loot.enderman;
+        var roof = hunt.build;
+        var here = player.getBlockPos();
+        route.clear();
+        pursuitGoal = null;
+        if (combatOrder() != loot.owner || !roof.current(tick) || !hunt.waiting(tick)
+                || !safeForFood(player, tick) || !inventorySettled() || player.isUsingItem() || player.isTouchingWater()
+                || player.getHealth() < 14 || player.getHungerManager().getFoodLevel() <= 6
+                || reflexes.combatStance() == CombatPlanner.CombatStance.FLEE
+                || reflexes.combatStance() == CombatPlanner.CombatStance.SHELTER
+                || !endermanSite(roof.center) || !endermanSite(roof.stand)
+                || player.getPos().squaredDistanceTo(Vec3d.ofBottomCenter(roof.center)) > 6
+                || quarry != null && (quarry.squaredDistanceTo(player) > 20 * 20 || behindRetreat(here, quarry.getBlockPos()))) {
+            finishActive("partial", loot.report() + ", lost a safe stance for low cover", tick);
+            return;
+        }
+        var supply = endermanSupply(player);
+        if (roof.pending()) {
+            statusText = "checking the new cover block";
+            var placed = roof.next();
+            var state = client.world.getBlockState(placed);
+            if (!roof.observe(tick, supply.count(), state))
+                finishActive("partial", loot.report() + ", cover placement unconfirmed", tick);
+            else if (!roof.pending()) perception.recordObserved(placed, state, false);
+            return;
+        }
+        var next = roof.next();
+        var stand = next == null ? roof.center : roof.stand;
+        boolean jumping = roof.post.up(2).equals(next);
+        if (!player.isOnGround() && !jumping) {
+            statusText = "landing beside the new cover";
+            return;
+        }
+        if (!roof.funded(supply.count()) || next != null && !endermanSite(next)
+                || !dryApproach(here.withY(stand.getY()), stand) || behindRetreat(here, stand)) {
+            finishActive("partial", loot.report() + ", cover materials or footing changed", tick);
+            return;
+        }
+        if (next != null && quarry == null && !roof.aiming(tick)) {
+            motor.lookAtPoint(loot.pursuit.lastSeen().add(0, .8, 0), Motor.LookMode.NORMAL);
+            statusText = "checking the enderman before building further";
+            return;
+        }
+        if (!here.withY(stand.getY()).equals(stand) || !EndermanHunt.centered(player.getPos())) {
+            if (player.isOnGround()) motor.moveToward(Vec3d.ofBottomCenter(stand), false, false, false, false);
+            statusText = next == null ? "moving under the finished roof" : "stepping back for a low roof";
+            return;
+        }
+        if (next == null) {
+            if (EndermanHunt.stance(here, perception::getObserved, p -> false).roof()) hunt.sheltered(tick);
+            else finishActive("partial", loot.report() + ", cover still has a gap", tick);
+            return;
+        }
+        if (supply.slot() < 0) {
+            statusText = "readying blocks for low cover";
+            if (!readyCover())
+                finishActive("partial", loot.report() + ", no ready blocks for low cover", tick);
+            return;
+        }
+        if (!roof.aim(tick, quarry != null) || !client.world.getBlockState(next).isAir()
+                || player.getBoundingBox().intersects(new net.minecraft.util.math.Box(next))) {
+            finishActive("partial", loot.report() + ", cover face obstructed", tick);
+            return;
+        }
+        statusText = jumping ? "raising the corner support" : "building low cover for enderman";
+        if (jumping && player.isOnGround()) {
+            // The top of a two-block post is above a standing player's
+            // eyes. Line up the descending ray before jumping in place.
+            motor.lookAtPoint(Vec3d.ofBottomCenter(next).add(0, -1.1, 0), Motor.LookMode.FINE);
+            if (motor.hasJumpHeadroom(player) && player.getVelocity().horizontalLengthSquared() < .001
+                    && motor.currentAimErrorDeg() < 5 && roof.jump(tick)) motor.requestJump();
+            return;
+        }
+        var hit = motor.findPlacementHit(next);
+        if (hit == null || !endermanSite(hit.support())) return;
+        var support = perception.getObserved(hit.support());
+        if (support == null || support.hasBlockEntity() || SurvivalReflexes.isInteractiveBlockForUse(support)
+                || support != client.world.getBlockState(hit.support())) return;
+        if (motor.placeBlockAgainst(hit.support(), hit.face(), hit.point(), supply.slot()))
+            roof.placed(tick, supply.count());
+    }
+
+    private void tickHuntPocket(ClientPlayerEntity player, LivingEntity quarry, int tick) {
+        var hunt = loot.enderman;
+        var pocket = hunt.pocket;
+        var feet = player.getBlockPos();
+        route.clear();
+        pursuitGoal = null;
+        if (combatOrder() != loot.owner || !pocket.current(tick) || !safeForFood(player, tick)
+                || !player.isOnGround() || player.isTouchingWater() || player.isUsingItem()
+                || player.getHealth() < 14 || player.getHungerManager().getFoodLevel() <= 6
+                || reflexes.combatStance() == CombatPlanner.CombatStance.FLEE
+                || reflexes.combatStance() == CombatPlanner.CombatStance.SHELTER) {
+            finishActive("partial", loot.report() + ", interrupted while making low cover", tick);
+            return;
+        }
+        var action = pocket.next(feet, player.getPos(), perception::getObserved, this::endermanSite);
+        if (action == null) {
+            finishActive("partial", loot.report() + ", no safe space behind the opening", tick);
+            return;
+        }
+        var at = action.at();
+        switch (action.kind()) {
+            case STEP -> {
+                motor.moveToward(Vec3d.ofBottomCenter(at), false, false, false, false);
+                statusText = "stepping under low cover";
+            }
+            case CUT -> {
+                var job = active;
+                if (!hasAnyPickaxe(player) || !HuntPocket.rock(client.world.getBlockState(at))) {
+                    finishActive("partial", loot.report() + ", cover wall changed", tick);
+                    return;
+                }
+                motor.minePassage(at, () -> combatOrder() == job && safeForFood(player, tick)
+                    && endermanSite(at) && HuntPocket.rock(client.world.getBlockState(at)));
+                statusText = "cutting a two-high pocket";
+            }
+            case CHECK -> {
+                motor.lookAtPoint(pocket.look(), Motor.LookMode.NORMAL);
+                statusText = "checking the opening from cover";
+                pocket.checking(tick);
+                if (quarry != null) {
+                    hunt.sheltered(tick);
+                    loot.pursuit.contact(tick);
+                }
+            }
+        }
     }
 
     private EndermanHunt.Stance endermanStance(BlockPos feet) {
@@ -8247,7 +8435,7 @@ final class TaskRunner {
                 || player.isUsingItem() || player.getHealth() < 14 || reflexes.flood.near(player.getBlockPos())
                 || perception.hasIncomingArrow() || !perception.activeThreats(player).isEmpty()) return false;
         var stance = endermanStance(player.getBlockPos());
-        var supply = EndermanHunt.supply(player.getInventory());
+        var supply = endermanSupply(player);
         if (!loot.enderman.finishPanel(tick, stance, supply.count())) return false;
         extendEndermanCover(stance, supply, tick);
         return true;
@@ -8256,7 +8444,7 @@ final class TaskRunner {
     private void extendEndermanCover(EndermanHunt.Stance stance, EndermanHunt.Supply supply, int tick) {
         statusText = "extending low cover for enderman";
         if (supply.slot() >= 0) motor.placeBlockAt(stance.panel(), supply.slot());
-        else if (!gui.startHotbarSwap(EndermanHunt::disposable))
+        else if (!readyCover())
             finishActive("partial", loot.report() + ", no ready blocks for low cover", tick);
     }
 
@@ -9177,6 +9365,15 @@ final class TaskRunner {
         var feet = player.getBlockPos();
         BlockPos at;
         switch (task.kind()) {
+            case HUNT_ENTITY -> {
+                if (!EndermanHunt.ordered(task) || !safeForFood(player, tick)
+                        || reflexes.combatStance() == CombatPlanner.CombatStance.FLEE
+                        || reflexes.combatStance() == CombatPlanner.CombatStance.SHELTER
+                        || !canPickUp(player, Items.ENDER_PEARL.getDefaultStack())
+                        || Pathfinder.besideCliff(perception, feet)) return null;
+                at = EndermanHunt.nearbyQuarry(player, perception,
+                    candidate -> !behindRetreat(feet, candidate) && safeQuarry(player, candidate));
+            }
             case NAVIGATE -> at = perception.outlook.returnPoint(feet);
             case SMELT -> {
                 return suppliedBatch(player, task.target(), task.count(), tick) ? task : null;

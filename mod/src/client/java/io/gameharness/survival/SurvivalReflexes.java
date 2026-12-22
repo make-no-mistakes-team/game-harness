@@ -2045,12 +2045,7 @@ final class SurvivalReflexes {
     }
 
     private boolean sweepRisk(ClientPlayerEntity player, LivingEntity target) {
-        for (LivingEntity other : perception.visibleLiving()) {
-            if (other == target || !other.isAlive() || other.isSpectator()) continue;
-            if (BlazeVolley.sweepRisk(target.getBoundingBox(), other.getBoundingBox(), player.squaredDistanceTo(other))
-                    && !perception.visibleHostiles().contains(other)) return true;
-        }
-        return false;
+        return CombatWeapon.bystander(player, target, perception, false);
     }
 
     private void executeMeleeFight(
@@ -2091,7 +2086,7 @@ final class SurvivalReflexes {
         boolean isRanged = primary.kind().isRanged();
         boolean blaze = primary.kind() == CombatPlanner.ThreatKind.BLAZE;
         boolean avoidSweep = blaze && sweepRisk(player, target);
-        int singleTarget = avoidSweep ? BlazeVolley.singleTargetSlot(player.getInventory()) : -1;
+        int singleTarget = avoidSweep ? CombatWeapon.singleTargetSlot(player.getInventory()) : -1;
         double boxDist = Motor.distanceToBox(player.getEyePos(), target.getBoundingBox());
         // Even while charging the next swing, do not give an archer a free retreat out of reach.
         float cooldown = player.getAttackCooldownProgress(0.5f);

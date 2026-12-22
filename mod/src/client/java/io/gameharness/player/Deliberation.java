@@ -158,6 +158,24 @@ final class Deliberation {
         for(var drop:intentions.drops()) if(Provision.matches(item,drop.drop()))
             add("recover",drop.drop(),drop.position().cell(),drop.id(),"collect requested stock",value+30-s.position().distance(drop.position()));
         var table = memory.nearest(s.feet(),v->v.id().equals("crafting_table"),12,1);
+        if(depth==0 && heat.activeProduct()==null && Provisioning.units(item,"iron_ingot")>0) {
+            var furnace=memory.nearest(s.feet(),v->v.id().equals("furnace"),14,1);
+            var trip=Provisioning.metal(s,p,item,count,!table.isEmpty(),!furnace.isEmpty());
+            if(trip!=null) {
+                // Pick up affordable local materials while the opportunity
+                // is here. Missing backup stock never blocks a productive
+                // mine, craft or already funded batch.
+                if(trip.boards()>0 && (Provision.stock(s,"logs")>0 ||
+                        !memory.nearest(s.feet(),v->wood(v.id()),8,1).isEmpty())) {
+                    stock(s,p,"planks",Provision.stock(s,"planks")+trip.boards(),value+3,depth+1);
+                }
+                if(trip.stone()>0 && pick(s,"stone")!=null &&
+                        !memory.nearest(s.feet(),v->source("stone",v.id()),12,1).isEmpty())
+                    stock(s,p,"stone",Provision.stock(s,"stone")+trip.stone(),value+1,depth+1);
+                if(trip.ore()>0 && pick(s,"iron_ore")!=null)
+                    stock(s,p,"raw_iron",s.count("raw_iron")+trip.ore(),value+8,depth+1);
+            }
+        }
         var need=Provision.forStock(s,p,item,count,!table.isEmpty());
         String subject=need.subject();
         switch (need.action()) {
@@ -170,7 +188,13 @@ final class Deliberation {
             case "smelt" -> {
                 if(heat.activeProduct()==null) {
                     var hearth=memory.nearest(s.feet(),v->v.id().equals("furnace"),16,1);
-                    prepare(s,p,heat.next(s,p,subject,need.count(),hearth.isEmpty()?null:hearth.getFirst()),value,depth);
+                    var batch=heat.next(s,p,subject,need.count(),hearth.isEmpty()?null:hearth.getFirst());
+                    if(batch.action().equals("stock") && batch.subject().equals("coal")
+                            && memory.nearest(s.feet(),v->source("coal",v.id()),20,1).isEmpty()) {
+                        int fuel=(2*(need.count()-s.count(subject))+2)/3;
+                        stock(s,p,"planks",Provision.stock(s,"planks")+fuel,value,depth+1);
+                    }
+                    prepare(s,p,batch,value,depth);
                 }
                 return;
             }

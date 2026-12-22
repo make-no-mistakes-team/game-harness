@@ -105,7 +105,7 @@ final class GroundCheck {
             entry=feet;started=s.tick();depth=0;
             dx=start.x()-entry.x();dz=start.z()-entry.z();probe=start;
         }
-        if(s.tick()-started>230 || depth>=3)return stop();
+        if(s.tick()-started>310 || depth>=5)return stop();
         var origin=entry.plus(dx*depth,-depth,dz*depth);
         // The centre may cross the edge one tick before gravity takes
         // over. Keep steering to the verified lower step until touchdown.
@@ -118,7 +118,7 @@ final class GroundCheck {
         if(feet.equals(probe.down())) {
             if(!Navigation.passable(read,feet,origin))return stop();
             depth++;
-            if(depth>=3)return stop();
+            if(depth>=5)return stop();
             probe=feet.plus(dx,0,dz);
             return act(s,policy,read,start);
         }

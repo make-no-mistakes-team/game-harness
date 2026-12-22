@@ -8,7 +8,7 @@ import { savedWorld } from "../agent/run.ts";
 import { isCustomObjective, isReasoningLevel, SURVIVAL_AGENT_GOALS, type SurvivalAgentGoal, type SurvivalSlot } from "../shared/goals.ts";
 import type { SurvivalReplay, SurvivalReplayPoint, SurvivalRun } from "../shared/gui.ts";
 import { planRevisionSchema, type PlanRevision } from "../shared/plan.ts";
-import { displayThought } from "../strategist/thought-text.ts";
+import { displayThought } from "../agent/thought-text.ts";
 import { ThoughtLog } from "./thoughts.ts";
 import { closedModelStop } from "./reconnect.ts";
 

@@ -3,7 +3,7 @@ import { mkdtemp, readFile, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { planRevisionSchema } from "../src/shared/plan.ts";
-import { PlanTimeline, unseenWork } from "../src/strategist/plan-timeline.ts";
+import { PlanTimeline, unseenWork } from "../src/agent/plan-timeline.ts";
 
 const idle = { life: 1, dimension: "minecraft:overworld", tick: 10, queuedTasks: [], recentReceipts: [] };
 const dig = { id: "route-1", source: "model" };

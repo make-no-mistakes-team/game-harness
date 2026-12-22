@@ -5,7 +5,7 @@ import { realpathSync } from "node:fs";
 import { join } from "node:path";
 import { createApplication } from "../src/server/index.ts";
 import { RunHistory, slots, videoRange } from "../src/server/history.ts";
-import { PlanTimeline } from "../src/strategist/plan-timeline.ts";
+import { PlanTimeline } from "../src/agent/plan-timeline.ts";
 import type { PlanRevision } from "../src/shared/plan.ts";
 
 // macOS exposes temporary paths through the /var symlink.
@@ -355,7 +355,7 @@ for (const environment of [false, true]) {
     const source = `
       import assert from "node:assert/strict";
       import { chmod, readFile, stat, symlink, unlink, writeFile } from "node:fs/promises";
-      import { resolveSystemOneConfig } from ${JSON.stringify(new URL("../src/strategist/system-one.ts", import.meta.url).href)};
+      import { resolveSystemOneConfig } from ${JSON.stringify(new URL("../src/player/advice.ts", import.meta.url).href)};
       import { join } from "node:path";
       import { createApplication } from ${JSON.stringify(new URL("../src/server/index.ts", import.meta.url).href)};
       const root = process.env.GUI_JEV_FIXTURE_ROOT;

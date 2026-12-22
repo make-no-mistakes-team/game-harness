@@ -10,7 +10,7 @@ import { privateJson } from "../minecraft/client.ts";
 import { prepareAgentServerArtifact } from "../minecraft/server-artifact.ts";
 import { REASONING_LEVELS, SURVIVAL_AGENT_GOALS } from "../shared/goals.ts";
 import { modelPreferences } from "../shared/model-preferences.ts";
-import { resolveSystemOneConfig } from "../strategist/system-one.ts";
+import { resolveSystemOneConfig } from "../player/advice.ts";
 import { GameArt } from "./game-art.ts";
 import { AgentRequestFault, SurvivalAgent, validateStart } from "./survival-agent.ts";
 import { HistoryFault, RunHistory, runNameValid } from "./history.ts";

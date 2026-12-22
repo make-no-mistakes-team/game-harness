@@ -409,7 +409,6 @@ export class MinecraftClient {
       fresh?: boolean;
       continuationOpening?: boolean;
       immediateWork?: boolean;
-      continuous?: boolean;
       diagnosticOrder?: string;
       onSetup?: (phase: "client_session_check" | "client_dependencies" | "client_startup") => void;
       beforeConnect?: (profileName: string) => Promise<void>;
@@ -456,16 +455,11 @@ export class MinecraftClient {
       "-Djava.awt.headless=true",
       `-Duser.home=${this.directory}`,
       `-Djava.io.tmpdir=${tmp}`,
-      ...(config.continuous ? ["-Dgh.agent.continuous=true"] : []),
+      "-Dgh.agent.continuous=true",
       `-Dgh.agent.dir=${config.evidenceDir}`,
       `-Dgh.agent.goal=${config.goal}`,
       ...(process.env.GAMEHARNESS_GUI_TELEMETRY === "1" ? ["-Dgh.agent.gui_slots=true"] : []),
       ...(config.revealOresDiagnostic ? ["-Dgh.agent.reveal_ores=true"] : []),
-      ...(config.immediateWork && !config.diagnosticOrder && !config.revealOresDiagnostic
-        ? ["-Dgh.agent.immediate_work=true"] : []),
-      ...(config.continuationOpening && !config.fresh && !config.diagnosticOrder && !config.revealOresDiagnostic
-        ? ["-Dgh.agent.continuation_opening=true"] : []),
-      ...(config.fresh && !config.diagnosticOrder && !config.revealOresDiagnostic ? ["-Dgh.agent.fresh=true"] : []),
       ...(config.diagnosticOrder ? [`-Dgh.agent.diagnostic_order=${config.diagnosticOrder}`] : []),
       // Every caller starts this exact loopback server with max-players=1.
       `-Dgh.agent.ownedSinglePlayerPort=${config.port}`,

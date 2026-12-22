@@ -5,7 +5,7 @@ import { realpathSync } from "node:fs";
 import { join } from "node:path";
 import { preservePortalWorld, savedWorld } from "../src/agent/run.ts";
 import { closedWorldMemory, collectWorldMemory } from "../src/agent/world-memory.ts";
-import { ObservationMemory, type ObservationHistory } from "../src/strategist/observation.ts";
+import { isObservationHistory, type ObservationHistory } from "../src/agent/save-schema.ts";
 import { RunHistory } from "../src/server/history.ts";
 import { canSelectGoal } from "../src/shared/goals.ts";
 
@@ -193,14 +193,10 @@ test("the optional history follows a rotated portal checkpoint only for the exac
     };
     const restore = () => source.memory?.restore(reader, copy, "primary", signal);
     expect(await restore()).toEqual(observations);
-    const child = new ObservationMemory();
-    expect(child.importHistory(await restore())).toBe(true);
-    child.observe({ run: "child", tick: 1, visit: 1, life: 1, dimension: "minecraft:the_nether",
-      x: 3, y: 64, z: 2, health: 20, food: 20, inventory: {} });
-    const view = child.view();
-    expect(view.returnAnchor).toMatchObject({ subject: "arrival", pos: [2, 64, 3],
-      source: "parent", presence: "historical", ageTicks: null });
-    expect(view.unsettled).toEqual([]);
+    const view = await restore();
+    expect(isObservationHistory(view)).toBe(true);
+    expect(view?.places[0]).toMatchObject({kind:"arrival",x:2,y:64,z:3});
+    expect(view).not.toHaveProperty("unsettled");
     expect(JSON.stringify(view)).not.toContain(portalName);
     expect(JSON.stringify(view)).not.toContain(proof.save);
     expect(await source.memory?.restore(reader, copy, "parallel", signal)).toBeUndefined();

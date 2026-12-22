@@ -6,7 +6,7 @@ import { modelStopChannel, reconnectSource, savedWorld } from "../src/agent/run.
 import { collectWorldMemory, MODEL_STOP } from "../src/agent/world-memory.ts";
 import { closedModelStop, reconnectLaunch, retryParent } from "../src/server/reconnect.ts";
 import { survivalArguments } from "../src/server/survival-agent.ts";
-import type { ObservationHistory } from "../src/strategist/observation-schema.ts";
+import type { ObservationHistory } from "../src/agent/save-schema.ts";
 
 const name = "2026-11-23T14-05-01.000Z-custom-Ab1Cd2";
 const account = "f".repeat(64), other = "a".repeat(64);

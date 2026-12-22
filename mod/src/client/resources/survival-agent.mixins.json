@@ -3,22 +3,11 @@
   "package": "io.gameharness.survival.mixin",
   "compatibilityLevel": "JAVA_21",
   "client": [
-    "AgentRenderMixin",
     "PrivateClientMixin",
     "PrivateCursorMixin",
-    "PrivateWindowMixin",
-    "AgentHandledScreenAccess",
-    "AgentMerchantAccess",
-    "AgentMouseAccess",
-    "AgentKeyboardAccess",
-    "AgentSprintAccess",
-    "AgentCraftScreenMixin",
-    "AgentMiningAccess",
-    "AgentHeldMiningMixin",
-    "AgentFurnaceSyncMixin",
-    "AgentSpriteContentsAccess",
-    "AgentMultipartModelAccess",
-    "AgentTextureFilterAccess"
+    "PrivateWindowMixin"
   ],
-  "injectors": { "defaultRequire": 1 }
+  "injectors": {
+    "defaultRequire": 1
+  }
 }

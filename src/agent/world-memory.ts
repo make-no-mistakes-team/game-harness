@@ -7,8 +7,8 @@ import { macOS } from "./platform.ts";
 import { basename, join } from "node:path";
 import { z } from "zod";
 import { REASONING_LEVELS, SURVIVAL_AGENT_GOALS, survivalModelIdentity } from "../shared/goals.ts";
-import { strategicReconnect, type StrategicReconnect } from "../strategist/conversation.ts";
-import { dimensions, isObservationHistory, type ObservationHistory } from "../strategist/observation-schema.ts";
+import { strategicReconnect, dimensions, isObservationHistory, type StrategicReconnect,
+  type ObservationHistory } from "./save-schema.ts";
 import type { StrategyOptions } from "./strategy-options.ts";
 
 const FILE = "world-memory.json";

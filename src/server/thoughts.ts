@@ -2,7 +2,7 @@ import { openEntry } from "../agent/directory.ts";
 import path from "node:path";
 import { StringDecoder } from "node:string_decoder";
 import type { SurvivalThought } from "../shared/goals.ts";
-import { displayThought } from "../strategist/thought-text.ts";
+import { displayThought } from "../agent/thought-text.ts";
 
 
 /** Wall-clock start encoded in a run directory name such as 2026-12-07T03-22-42.241Z-goal-abc123. */

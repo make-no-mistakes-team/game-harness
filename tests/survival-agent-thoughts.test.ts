@@ -5,7 +5,7 @@ import { join } from "node:path";
 import { ThoughtLog } from "../src/server/thoughts.ts";
 import { SurvivalAgent } from "../src/server/survival-agent.ts";
 import { AgentVideo } from "../src/server/video.ts";
-import { displayThought } from "../src/strategist/thought-text.ts";
+import { displayThought } from "../src/agent/thought-text.ts";
 
 const start = Date.parse("2026-12-01T10:00:00.000Z");
 const line = (n: number, text = `Thought ${n}`) => JSON.stringify({ event: "plan_published", at: new Date(start + n).toISOString(), rationale: text }) + "\n";

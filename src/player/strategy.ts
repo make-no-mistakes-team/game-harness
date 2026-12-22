@@ -42,11 +42,6 @@ export interface PlayerStrategyOptions {
   reconnectScope?: (account?: string) => boolean;
   elapsedMs?: () => number;
   startedAt?: string;
-  // Credentials, recovery and run clocks belong to the launcher. No
-  // experience path is ever read by the player.
-  experiencePath?: string;
-  prepareOpening?: string | boolean;
-  immediateWork?: boolean;
 }
 
 export function failureKind(status?: number): Failure {

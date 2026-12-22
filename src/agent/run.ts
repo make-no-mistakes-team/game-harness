@@ -20,7 +20,7 @@ import { ModelActorCompatibilityError } from "../minecraft/mod-artifact.ts";
 import { composePlayerStrategy } from "../player/strategy.ts";
 import { PlayerTransport } from "../player/transport.ts";
 import { explicitLimits } from "../player/strategy-policy.ts";
-import { composeMacroStrategist, type StrategistOptions } from "../strategist/strategist.ts";
+import type { PlayerStrategyOptions as StrategistOptions } from "../player/strategy.ts";
 import { DiagnosticTrial, diagnosticOrderFor, type DiagnosticOrder } from "../diagnostics/orders.ts";
 import { offlineUuid, poolDiagnosticServerProperties, poolDiagnosticWorld, provisionPoolDiagnostic } from "../diagnostics/pool.ts";
 import { closedParentDeath, LIFE_RECEIPTS, LifeLedger, lifeReceiptReader,
@@ -981,6 +981,7 @@ async function run(goal: Goal, parentRun: string | undefined, diagnostic: Diagno
     throw new Error("Choose an explicit model for ordinary play or one isolated diagnostic order.");
   assertLaunchMemory();
   const x11 = macOS ? null : await isolatedDisplay();
+  if (diagnostic || revealOres) throw new Error("Old prepared actor orders and ore reveal are retired. Use a model-led Survival world.");
   const actorJar = AGENT_JAR;
   const localOptions = strategyOptions;
   const { java, ffmpeg } = await verifyInputs(actorJar);
@@ -1093,30 +1094,21 @@ async function run(goal: Goal, parentRun: string | undefined, diagnostic: Diagno
     const memory = localOptions && !revealOres && !recovery ? collectWorldMemory() : undefined;
     let restored: Pick<WorldMemory, "initial" | "reconnect"> | undefined;
     const modelChannel = modelStopChannel(dir, signal, abort);
-    const immediateWork = !!localOptions && !diagnostic && !oreAssistance && !revealOres;
-    const continuationOpening = !!localOptions && !!source && !diagnostic && !oreAssistance && !revealOres
-      && !recovery && !reconnect && !source.parentDeath;
-    const continuous = immediateWork && process.env.GAMEHARNESS_PLAYER === "continuous";
-    const link = continuous ? new PlayerTransport(dir, signal, process.env.GAMEHARNESS_DATA_DIR ?? RUNTIME,
-      explicitLimits(localOptions?.task ?? ""), reason => modelChannel.onFailure(reason, "evidence")) : undefined;
-    const strategyOptionsForRun: StrategistOptions | undefined = localOptions && {
-      immediateWork,
+    const link = localOptions ? new PlayerTransport(dir, signal, process.env.GAMEHARNESS_DATA_DIR ?? RUNTIME,
+      explicitLimits(localOptions.task ?? ""), reason => modelChannel.onFailure(reason, "evidence")) : undefined;
+    const expeditionAdvisor = localOptions && link && composePlayerStrategy({
+      link, systemOne:()=>link.stats(),
       model: localOptions.model,
       ...(capture ? { elapsedMs: () => clock.stamp().elapsedMs } : {}),
       wiki, worldMemory: memory?.bridge,
       reconnect, reconnectScope,
-      prepareOpening: continuationOpening ? "continuation" : !source && !revealOres,
       onFailure: modelChannel.onFailure,
       dir, goal, startedAt, objective: localOptions.task ?? "", authDirectory: process.env.GAMEHARNESS_DATA_DIR ?? RUNTIME,
-      ...(!revealOres ? { experiencePath: path.join(AGENT_LOCAL, `experience-${executionSlot}.json`) } : {}),
       signal,
       assertDisplay: () => {
         if (!display.stillOwned()) throw new Error("The run no longer owns its private Minecraft display.");
       },
-    };
-    const expeditionAdvisor = strategyOptionsForRun && (link
-      ? composePlayerStrategy({...strategyOptionsForRun,link, systemOne:()=>link.stats()})
-      : composeMacroStrategist(strategyOptionsForRun));
+    });
     const world = diagnostic === "pool" ? poolDiagnosticWorld : {
       type: diagnostic === "incident-replay" ? "vanilla-incident-replay" : "vanilla",
       mode: "survival", difficulty: "normal",
@@ -1191,7 +1183,7 @@ async function run(goal: Goal, parentRun: string | undefined, diagnostic: Diagno
         ...(diagnosticOrder ? { diagnosticOrder, campaignProof: false } : {}),
         ...(oreAssistance ? { assistance: oreAssistance, campaignProof: false } : {}),
         ...(executionSlot ? { executionSlot } : {}),
-        ...(continuous ? {playerArchitecture:"continuous-v1"} : {}),
+        playerArchitecture:"continuous-v1",
         pauseDiagnostics: PAUSE_DIAGNOSTICS,
         ...(benchmark ? { benchmark, strategy: expeditionAdvisor?.declaration } : {}),
         inactivity: { unchangedMs: STALL_MS, ...(goal === "custom" ? {} : { noGoalMilestoneMs: GOAL_STALL_MS }),
@@ -1366,10 +1358,7 @@ async function run(goal: Goal, parentRun: string | undefined, diagnostic: Diagno
       });
       const parentDeath = source?.parentDeath;
       const launched = await launcher.launchAgent({
-        runtimeCache: RUNTIME, port, goal, evidenceDir: dir, continuous, ...display,
-        immediateWork: immediateWork && expeditionAdvisor?.outcome().systemOne.enabled === true,
-        revealOresDiagnostic: revealOres,
-        fresh: !source && !diagnostic, continuationOpening,
+        runtimeCache: RUNTIME, port, goal, evidenceDir: dir, ...display,
         diagnosticOrder: trial?.command,
         onSetup: (phase) => { stage = phase; },
         beforeConnect: provisioned ? async (profileName) => {

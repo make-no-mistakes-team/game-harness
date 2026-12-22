@@ -52,6 +52,11 @@ function keyFromFile(dir: string): string | undefined {
   }
 }
 
+export function resolveSystemOneConfig(authDirectory: string) {
+  const config = configuration({authDirectory});
+  return config ? {apiKey:config.key} : null;
+}
+
 function configuration(options: Options) {
   const env = options.env ?? process.env;
   const dir = options.authDirectory ?? env.GAMEHARNESS_DATA_DIR ?? join(import.meta.dir, "../../local/runtime");

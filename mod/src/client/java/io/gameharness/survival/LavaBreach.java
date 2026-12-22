@@ -73,6 +73,10 @@ final class LavaBreach {
             BlockPos body = feet.up(dy);
             BlockState here = sight.apply(body);
             if (lava(here)) return body;
+            // Mining and menu callbacks supply the raw block position.
+            // A recessed floor in that cell is not a roof over the player.
+            if (dy == 0 && Perception.isSolidSupport(here)
+                    && Pathfinder.surface(body, here) < body.getY() + 1) continue;
             // Wading through water at boot level does not shield the head.
             if (dy == 0 && here != null && here.getFluidState().isIn(FluidTags.WATER)) continue;
             if (!open(here)) break;
@@ -106,7 +110,7 @@ final class LavaBreach {
     /** Keep steering until the whole player has left the previous column. Reject a
      * vanished floor or newly obstructed head space even halfway down the stair. */
     Escape escape(Vec3d pos, boolean grounded, Function<BlockPos, BlockState> sight, boolean ultrawarm) {
-        BlockPos feet = BlockPos.ofFloored(pos);
+        BlockPos feet = grounded ? FootingGuard.groundedCell(pos, sight) : BlockPos.ofFloored(pos);
         BlockPos hazard = threat(feet, sight, HEIGHT, ultrawarm);
         BlockPos blocked = null;
         if (destination != null && reachable(feet, destination, sight)) {
@@ -131,6 +135,7 @@ final class LavaBreach {
             int score = (next.getX() - hazard.getX()) * d.getOffsetX()
                 + (next.getZ() - hazard.getZ()) * d.getOffsetZ();
             if (threat(next, sight, HEIGHT, ultrawarm) == null) score += 5;
+            else if (wayOut(feet, next, sight, ultrawarm)) score += 3;
             if (next.getY() == feet.getY()) score++;
             if (score > best) {
                 destination = next;
@@ -140,6 +145,20 @@ final class LavaBreach {
             }
         }
         return new Escape(hazard, destination);
+    }
+
+    // A spill in the current column can spread to both neighboring
+    // squares. Prefer the one leading through the doorway to dry shelter.
+    // Authorize only the first step, then recheck from the new footing.
+    private static boolean wayOut(BlockPos feet, BlockPos next, Function<BlockPos, BlockState> sight,
+                                  boolean ultrawarm) {
+        for (Direction side : Direction.Type.HORIZONTAL) {
+            var beyond = next.offset(side);
+            if (beyond.getX() == feet.getX() && beyond.getZ() == feet.getZ()) continue;
+            if (!Perception.isSolidSupport(sight.apply(beyond.down()))) beyond = beyond.down();
+            if (reachable(next, beyond, sight) && threat(beyond, sight, HEIGHT, ultrawarm) == null) return true;
+        }
+        return false;
     }
 
     private static boolean reachable(BlockPos feet, BlockPos next, Function<BlockPos, BlockState> sight) {

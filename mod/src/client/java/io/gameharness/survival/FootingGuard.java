@@ -45,6 +45,16 @@ final class FootingGuard {
     BlockPos waterContact() { return waterContact; }
     Vec3d steering() { return steering; }
 
+    // On soul sand or a bottom slab the floored position is the solid
+    // tread. Only count it as such when it really touches the player's feet.
+    static BlockPos groundedCell(Vec3d pos, Function<BlockPos, BlockState> read) {
+        var cell = BlockPos.ofFloored(pos);
+        if (pos.y - cell.getY() < .5) return cell;
+        var state = read.apply(cell);
+        return Perception.isSolidSupport(state) && Math.abs(Pathfinder.surface(cell, state) - pos.y) < 1e-5
+            ? cell.up() : cell;
+    }
+
     Action check(Vec3d pos, Vec3d velocity, double dx, double dz, boolean wet, boolean jump, BlockPos landing,
                  boolean grounded, float health) {
         // Sneak can stop a fall, but walking in a crouch still enters a
@@ -55,13 +65,14 @@ final class FootingGuard {
         if (!grounded && !wet) return flight(pos, velocity, dx, dz);
         // Vanilla can still report grounded (or wet) when only the back edge of the body
         // touches the block. The center and the outgoing stride both have to be safe.
-        BlockPos feet = BlockPos.ofFloored(pos);
+        BlockPos feet = wet ? BlockPos.ofFloored(pos) : groundedCell(pos, local);
         double lead = wet ? 4 : 2.5;
         double x = velocity.x * lead + dx * .62;
         double z = velocity.z * lead + dz * .62;
         double scale = Math.max(1, Math.max(Math.abs(x), Math.abs(z)) / .95);
-        BlockPos next = BlockPos.ofFloored(pos.x + x / scale, pos.y, pos.z + z / scale);
-        if (landing != null && health <= 10 && feet.getY() - landing.getY() > 3) landing = null;
+        BlockPos next = BlockPos.ofFloored(pos.x + x / scale, feet.getY(), pos.z + z / scale);
+        if (landing != null && health <= 10
+                && pos.y - Pathfinder.surface(landing.down(), seen.apply(landing.down())) > 3) landing = null;
         BlockPos ahead = footing(next, landing);
         if (wet) {
             reset();
@@ -85,7 +96,7 @@ final class FootingGuard {
 
         // A turn can put this tick's stride in a different column from the longer
         // projection. Do not skip a missing corner on the way to a good endpoint.
-        BlockPos stride = BlockPos.ofFloored(pos.x + velocity.x + .1 * dx, pos.y, pos.z + velocity.z + .1 * dz);
+        BlockPos stride = BlockPos.ofFloored(pos.x + velocity.x + .1 * dx, feet.getY(), pos.z + velocity.z + .1 * dz);
         if (!stride.equals(feet) && !stride.equals(next) && footing(stride, landing) == null) return Action.EDGE;
         // When only the trailing foot is on the lip, sneaking pins us there.
         // Finish a witnessed descent; the airborne guard brakes over its tread.
@@ -103,7 +114,7 @@ final class FootingGuard {
         if (jump && (dx != 0 || dz != 0)) {
             // A sprint jump carries several blocks. A one-block rise is not proof of runout.
             for (double d = 1.5; d <= 3; d += .75) {
-                BlockPos beyond = BlockPos.ofFloored(pos.x + dx * d, pos.y, pos.z + dz * d);
+                BlockPos beyond = BlockPos.ofFloored(pos.x + dx * d, feet.getY(), pos.z + dz * d);
                 if (!Perception.isSolidSupport(seen.apply(beyond))
                         && !Perception.isSolidSupport(seen.apply(beyond.down()))) {
                     // Keep the jump for an actual riser, not a hop off a level lip.
@@ -188,7 +199,8 @@ final class FootingGuard {
                     var feet = new BlockPos(bx, (int) Math.floor(pos.y), bz);
                     if (!overlap && (FireContact.flame(local.apply(feet)) || FireContact.flame(local.apply(feet.up()))))
                         return true;
-                    if (jump && FireContact.flame(local.apply(feet.up(2)))) return true;
+                    if ((jump || !overlap && pos.y + 1.799 > feet.getY() + 2)
+                            && FireContact.flame(local.apply(feet.up(2)))) return true;
                 }
             }
         }
@@ -207,7 +219,8 @@ final class FootingGuard {
                 for (int bz = (int) Math.floor(cz - .299); bz <= (int) Math.floor(cz + .299); bz++) {
                     if (Math.abs(bx + .5 - pos.x) < .799 && Math.abs(bz + .5 - pos.z) < .799) continue;
                     var feet = new BlockPos(bx, (int) Math.floor(pos.y), bz);
-                    if (lava(local.apply(feet)) || lava(local.apply(feet.up()))) return true;
+                    if (lava(local.apply(feet)) || lava(local.apply(feet.up()))
+                            || pos.y + 1.799 > feet.getY() + 2 && lava(local.apply(feet.up(2)))) return true;
                 }
             }
         }

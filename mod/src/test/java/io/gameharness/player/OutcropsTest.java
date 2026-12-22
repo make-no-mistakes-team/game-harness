@@ -21,6 +21,7 @@ class OutcropsTest {
         assertEquals(AT.plus(0,0,22),choice);
         index.retire(choice,1);
         assertNull(index.choose(s,map,"raw_iron"));
+        assertNull(index.choose(ExecutiveTest.sample(3000,AT.base(),List.of(),Map.of()),map,"raw_iron"));
         index.reset();
         assertNull(index.choose(s,map,"raw_iron"));
     }

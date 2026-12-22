@@ -21,7 +21,7 @@ final class Outcrops {
         static Region of(Cell at) {return new Region(at.x()>>3,at.y()>>3,at.z()>>3);}
     }
     private final Map<Region,Face> faces=new HashMap<>();
-    private final Map<Region,Integer> checked=new HashMap<>();
+    private final java.util.Set<Region> checked=new java.util.HashSet<>();
     private Cell held;
     private double remaining;
     private int advanced;
@@ -38,8 +38,8 @@ final class Outcrops {
 
     void observe(Scene s) {
         if(s.grounded() && !s.menu()) {
-            checked.put(Region.of(s.feet().down()),s.tick());
-            checked.put(Region.of(s.feet()),s.tick());
+            checked.add(Region.of(s.feet().down()));
+            checked.add(Region.of(s.feet()));
         }
         for(var sample:s.observations()) {
             if(!rock(sample.block().id()))continue;
@@ -51,7 +51,7 @@ final class Outcrops {
 
     void retire(Cell at,int tick) {
         var region=Region.of(at);
-        checked.put(region,tick);
+        checked.add(region);
         if(at.equals(held))held=null;
     }
 
@@ -71,7 +71,9 @@ final class Outcrops {
         Cell answer=null;
         for(var entry:faces.entrySet()) {
             Face face=entry.getValue();
-            if(s.tick()-checked.getOrDefault(entry.getKey(),-10000)<2400)continue;
+            // Passage survey and newly observed ore have their own
+            // opportunities. Time alone adds no value to this rock face.
+            if(checked.contains(entry.getKey()))continue;
             // Flat, tiny patches are weak evidence. Price a larger wall
             // or an opening below the approach before a bare pebble.
             int span=face.high-face.low;

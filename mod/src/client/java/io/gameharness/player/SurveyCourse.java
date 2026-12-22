@@ -92,8 +92,12 @@ final class SurveyCourse {
             double gap=p.horizontal(here);
             if(gap<8 || visited.contains(region(p)))continue;
             double height=Math.abs(p.y()-here.y());
+            double forward=(here.horizontal(fallback)-p.horizontal(fallback))/gap;
+            // Keep the search on a coherent course across short legs.
+            // A slight slope behind us cannot reverse the whole trip.
+            if(forward<-.15 && !rock(memory.read(p)))continue;
             double score=(rock(memory.read(p))?6:1)+Math.min(10,height*.65)+Math.min(3,gap*.1)
-                + (here.horizontal(fallback)-p.horizontal(fallback))/gap;
+                + forward*4;
             if(score>best) {best=score;inland=p;}
         }
         return inland==null?fallback:inland;

@@ -33,10 +33,10 @@ final class CombatPlanner {
     }
 
     enum ThreatKind {
-        CREEPER, BABY_ZOMBIE, SKELETON, BLAZE, TRIDENT_DROWNED, SPIDER, ZOMBIE, RANGED_OTHER, MELEE_OTHER;
+        CREEPER, BABY_ZOMBIE, SKELETON, BLAZE, TRIDENT_DROWNED, SPIDER, ZOMBIE, CROSSBOW_PIGLIN, RANGED_OTHER, MELEE_OTHER;
 
         boolean isRanged() {
-            return this == SKELETON || this == BLAZE || this == TRIDENT_DROWNED || this == RANGED_OTHER;
+            return this == SKELETON || this == BLAZE || this == TRIDENT_DROWNED || this == CROSSBOW_PIGLIN || this == RANGED_OTHER;
         }
 
         boolean isFast() {
@@ -102,6 +102,10 @@ final class CombatPlanner {
         }
 
         boolean firingLine() {
+            // A piglin can hold a charged crossbow across a gully indefinitely.
+            // Its attack task checks the weapon's eight-block range every tick.
+            // Leave two blocks for closure while raising the shield.
+            if (kind == ThreatKind.CROSSBOW_PIGLIN) return dist <= 10;
             return kind.isRanged() && dist <= (kind == ThreatKind.BLAZE ? BlazeVolley.RANGE : 18);
         }
 
@@ -228,7 +232,7 @@ final class CombatPlanner {
             double weight = switch (t.kind()) {
                 case CREEPER -> (t.creeperSwelling() || t.creeperFuse() > 0.05f) ? 2.0 : 1.35;
                 case BABY_ZOMBIE -> 1.65;
-                case SKELETON, BLAZE, TRIDENT_DROWNED, RANGED_OTHER -> 1.25;
+                case SKELETON, BLAZE, TRIDENT_DROWNED, CROSSBOW_PIGLIN, RANGED_OTHER -> 1.25;
                 case SPIDER -> 1.15;
                 default -> 1.0;
             };
@@ -1034,7 +1038,7 @@ final class CombatPlanner {
                 case CREEPER -> 2.4;
                 case BABY_ZOMBIE -> 1.7;
                 case SPIDER -> 1.3;
-                case SKELETON, BLAZE, TRIDENT_DROWNED, RANGED_OTHER -> 0.85;
+                case SKELETON, BLAZE, TRIDENT_DROWNED, CROSSBOW_PIGLIN, RANGED_OTHER -> 0.85;
                 default -> 1.25;
             };
             double w = kindW / (d * d);

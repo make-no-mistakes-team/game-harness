@@ -989,6 +989,7 @@ final class SurvivalReflexes {
             return t.memoryAgeTicks() <= 12 && d <= (t.kind().isRanged() && t.rangedDrawing() ? 9 : 4.5);
         }
         if (t.kind() == CombatPlanner.ThreatKind.CREEPER) return d <= 6 || (t.primed() && d <= 7.5);
+        if (t.kind() == CombatPlanner.ThreatKind.CROSSBOW_PIGLIN) return t.firingLine();
         if (t.kind() == CombatPlanner.ThreatKind.BLAZE && t.rangedDrawing()) return t.firingLine();
         if (t.kind().isRanged()) return d <= (t.rangedDrawing() ? 18 : recentlyHurt ? 16 : 10);
         double limit = t.kind().isFast() ? 8.5 : openOutdoors ? 6.5 : 7;
@@ -1926,7 +1927,8 @@ final class SurvivalReflexes {
     private boolean allReloading(List<CombatPlanner.ThreatInfo> threats) {
         if (threats.isEmpty()) return false;
         for (var t : threats) {
-            if (t.occluded() || t.kind() != CombatPlanner.ThreatKind.RANGED_OTHER) return false;
+            if (t.occluded() || t.kind() != CombatPlanner.ThreatKind.RANGED_OTHER
+                    && t.kind() != CombatPlanner.ThreatKind.CROSSBOW_PIGLIN) return false;
             LivingEntity mob = perception.findVisibleHostileById(t.entityId());
             if (mob == null || !mob.getActiveItem().isOf(Items.CROSSBOW)) return false;
         }

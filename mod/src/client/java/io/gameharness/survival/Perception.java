@@ -1028,8 +1028,8 @@ final class Perception {
                 ? CombatPlanner.ThreatKind.SKELETON : CombatPlanner.ThreatKind.MELEE_OTHER;
         }
         if (mob instanceof BlazeEntity) return CombatPlanner.ThreatKind.BLAZE;
-        if (mob instanceof PillagerEntity || mob instanceof WitchEntity
-                || mob instanceof GhastEntity || mob instanceof PiglinEntity && mob.isHolding(Items.CROSSBOW)) {
+        if (mob instanceof PiglinEntity && mob.isHolding(Items.CROSSBOW)) return CombatPlanner.ThreatKind.CROSSBOW_PIGLIN;
+        if (mob instanceof PillagerEntity || mob instanceof WitchEntity || mob instanceof GhastEntity) {
             return CombatPlanner.ThreatKind.RANGED_OTHER;
         }
         if (mob instanceof SpiderEntity) return CombatPlanner.ThreatKind.SPIDER;

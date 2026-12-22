@@ -24,6 +24,23 @@ final class ArcherDefenseTest {
     }
 
     @Test
+    void aLoadedPiglinCrossbowCannotPinThePlayerAcrossAnOutOfRangeGully() {
+        var piglin = archer(1, ThreatKind.CROSSBOW_PIGLIN, 0, 12, true);
+        var close = archer(2, ThreatKind.CROSSBOW_PIGLIN, 0, 9.5, true);
+        var skeleton = archer(3, ThreatKind.SKELETON, 0, 12, true);
+        var pillager = archer(4, ThreatKind.RANGED_OTHER, 0, 12, true);
+        assertNull(firingThreat(List.of(piglin)));
+        assertFalse(SurvivalReflexes.shouldPreemptForThreat(piglin, false, true, 10));
+        for (var active : List.of(close, skeleton, pillager)) {
+            var threats = List.of(piglin, active);
+            assertEquals(active, firingThreat(threats));
+            assertEquals(List.of(active), SurvivalReflexes.combatContacts(threats, 0, 0, 0, false, false, 20, FLAT));
+        }
+        assertFalse(canFinishBite(.5, 0, .5, List.of(piglin), FLAT, 32, false));
+        assertFalse(canFinishBite(.5, 0, .5, List.of(), FLAT, 10, true));
+    }
+
+    @Test
     void anIsolatedCounterNeedsAWeaponAndFootingNotJustArmorOrAnAggressiveOrder() {
         var skeleton = archer(1, ThreatKind.SKELETON, 0, 11.5, true);
         var alone = List.of(skeleton);

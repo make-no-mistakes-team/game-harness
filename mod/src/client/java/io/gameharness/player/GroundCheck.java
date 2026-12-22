@@ -107,6 +107,12 @@ final class GroundCheck {
         }
         if(s.tick()-started>230 || depth>=3)return stop();
         var origin=entry.plus(dx*depth,-depth,dz*depth);
+        // The centre may cross the edge one tick before gravity takes
+        // over. Keep steering to the verified lower step until touchdown.
+        if(feet.equals(probe) && Navigation.passable(read,origin,probe.down())) {
+            target=probe.down();reason="finish crossing the lip";
+            return new Frame(target.base(),false,false,false,probe.down().center(),Frame.Mode.INSPECT,Frame.Action.NONE,null,null,-1);
+        }
         if(!feet.equals(origin) && !feet.equals(probe.down()))return stop();
         if(!dry(read,probe) || !dry(read,probe.down()))return stop();
         if(feet.equals(probe.down())) {

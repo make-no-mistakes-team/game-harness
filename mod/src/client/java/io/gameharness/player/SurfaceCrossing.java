@@ -1,0 +1,106 @@
+package io.gameharness.player;
+
+import java.util.function.Function;
+
+/** An observed destination can justify crossing a stretch of open
+ * water. Aim along the crossing. Choose each stroke using the surface
+ * and clearance actually observed. Preserve a return to the entry bank. */
+final class SurfaceCrossing {
+    private Cell entry,goal,water,landing,question;
+    private double best;
+    private int advanced;
+    private boolean returning;
+    private String reason;
+
+    String reason(){return reason;}
+    Cell question(){return question;}
+    boolean active(){return goal!=null;}
+    void reset(){entry=goal=water=landing=question=null;returning=false;}
+
+    static boolean surface(Function<Cell,Scene.Voxel> read,Cell at) {
+        var liquid=read.apply(at);
+        var head=read.apply(at.up());
+        var high=read.apply(at.up().up());
+        return liquid!=null && liquid.surface()==Scene.Surface.WATER && head!=null && head.clear()
+            && high!=null && high.clear();
+    }
+
+    private static double distance(Cell p,Point to){return p.base().horizontal(to);}
+
+    boolean begin(Scene s,Function<Cell,Scene.Voxel> read,Cell target) {
+        if(target==null || s.health()<10 || s.burning() || s.wet() || !s.grounded()
+                || s.hurt() || s.food()<6 || !Navigation.safe(read,s.feet())
+                || target.horizontal(s.feet())<3 || target.horizontal(s.feet())>145
+                || s.contacts().stream().anyMatch(c->c.hostile() && c.position().distance(s.position())<13))return false;
+        Cell found=null;
+        double gain=.38;
+        for(int[] d:DIR) {
+            for(int y=1;y<=2;y++) {
+                Cell adjacent=s.feet().plus(d[0],-y,d[1]);
+                if(!surface(read,adjacent))continue;
+                double amount=s.feet().horizontal(target)-adjacent.horizontal(target);
+                if(amount>gain){found=adjacent;gain=amount;}
+            }
+        }
+        if(found==null)return false;
+        entry=s.feet();goal=target;water=found;advanced=s.tick();
+        best=distance(goal,s.position());returning=false;landing=null;
+        return true;
+    }
+
+    private static final int[][] DIR={{0,1},{0,-1},{1,0},{-1,0}};
+    private static boolean exit(Function<Cell,Scene.Voxel> read,Cell foot) {
+        if(!Navigation.safe(read,foot))return false;
+        for(var d:DIR) {
+            var adjacent=foot.plus(d[0],0,d[1]);
+            if(Navigation.passable(read,foot,adjacent) || Navigation.passable(read,foot,adjacent.up()))return true;
+        }
+        return false;
+    }
+
+    Frame tick(Scene s,Function<Cell,Scene.Voxel> read,boolean permitted) {
+        if(!active())return null;
+        if(!permitted){reset();return null;}
+        double fromBank=entry.base().horizontal(s.position());
+        if(s.grounded() && !s.wet() && (landing!=null || fromBank>1.8 || returning)) {
+            reset();return null;
+        }
+        if(s.hurt() || s.health()<8 || s.tick()-advanced>50) {
+            if(returning && s.tick()-advanced>100) {reset();return null;}
+            if(!returning) {returning=true;advanced=s.tick();best=fromBank;landing=null;}
+        }
+        Cell aim=returning?entry:goal;
+        double remaining=distance(aim,s.position());
+        if(remaining+.4<best){best=remaining;advanced=s.tick();}
+        if(!s.wet() && s.grounded() && fromBank<1.6 && !returning) {
+            if(!surface(read,water)){reset();return null;}
+            question=water;
+            reason="enter an observed open crossing";
+            return new Frame(water.base(),false,false,false,aim.base(),Frame.Mode.TRAVEL,
+                Frame.Action.NONE,null,null,-1);
+        }
+
+        Cell center=new Cell(s.position().cell().x(),water.y(),s.position().cell().z());
+        Cell next=null,bank=null,unknown=null;
+        double shortest=remaining+.15,nearest=remaining+1.5,unseen=remaining;
+        for(var d:DIR) {
+            var tile=center.plus(d[0],0,d[1]);
+            double gap=tile.horizontal(aim);
+            if(exit(read,tile.up()) && gap<nearest && (fromBank>2 || returning)
+                    && (returning || tile.up().horizontal(entry)>2)) {
+                bank=tile.up();nearest=gap;
+            } else if(surface(read,tile) && gap<shortest) {
+                next=tile;shortest=gap;
+            } else if((read.apply(tile)==null || read.apply(tile.up())==null || read.apply(tile.up().up())==null) && gap<unseen){unknown=tile;unseen=gap;}
+        }
+        if(landing!=null && !exit(read,landing))landing=null;
+        if(landing==null && bank!=null && (returning || nearest<remaining || next==null))landing=bank;
+        if(landing!=null)next=landing;
+        reason=landing!=null ? "climb onto a dry bank" : returning ? "return to visible entry"
+            : next!=null ? "surface crossing toward the sighting" : "check the next stretch of water";
+        question=next==null?unknown:next;
+        Point gaze=next==null && unknown!=null?unknown.center():aim.base().plus(0,1,0);
+        return new Frame(next==null?null:next.base(),false,true,false,gaze,
+            next==null?Frame.Mode.INSPECT:Frame.Mode.TRAVEL,Frame.Action.NONE,null,null,-1);
+    }
+}

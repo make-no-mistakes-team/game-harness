@@ -44,6 +44,7 @@ public final class Executive implements AutoCloseable {
     Progress.Result movement() {return movement.result();}
     private int divertUntil;
     private Cell lead;
+    private final SurfaceCrossing crossing=new SurfaceCrossing();
     private final Descent descent=new Descent();
     private Descent.Lip lip;
     private int lipAt;
@@ -77,6 +78,7 @@ public final class Executive implements AutoCloseable {
     }
 
     Cell question() {
+        if(crossing.active())return crossing.question();
         if(last==null || last.frame().action()!=NONE || last.frame().gaze()==null)return null;
         return switch(last.frame().mode()) {
             case TRAVEL -> focus!=null ? focus : last.frame().gaze().cell();
@@ -137,7 +139,7 @@ public final class Executive implements AutoCloseable {
         avoid.clear();viewed.clear();failures.clear();walked.clear();defense.reset();
         barter.reset();planner.heat.reset();planner.intentions.reset();
         current=advice="";clearRoute();last=null;previous=null;outsideMenu=null;evaluated=-100;
-        planner.survey.reset();
+        planner.survey.reset();crossing.reset();
         life=s.life();visit=s.visit();dimension=s.dimension();lastProgress=s.tick();
         if (revision>0 && changing) {
             var durable=policy.goals().stream().filter(g->g.at()==null).toList();
@@ -214,6 +216,11 @@ public final class Executive implements AutoCloseable {
         }
         Frame exchange=barter.consider(s,policy);
         if(exchange!=null)return decision(exchange,"trade",barter.reason(),null,"",null);
+        if(crossing.active()) {
+            var next=crossing.tick(s,memory::geometry,policy.permits("travel"));
+            if(next!=null)return swimming(s,next);
+            clearRoute();evaluated=-100;
+        }
         if(s.wet())return decision(new Frame(null,false,true,false,null,DEFEND,NONE,null,null,-1),
             "surface","regain breathable footing",null,"",null);
         if(!s.grounded() && expected!=null && last!=null && last.frame().move()!=null) {
@@ -297,6 +304,12 @@ public final class Executive implements AutoCloseable {
                 || item.verb().equals("recover") || item.verb().equals("mine") || item.verb().equals("travel"))) {
             var lower=descend(s,item);
             if(lower!=null)return lower;
+        }
+        if(p!=null && policy.permits("travel") && (item.verb().equals("approach")
+                || item.verb().equals("inspect") && planner.cues.active(p,item.subject())
+                || item.verb().equals("travel")) && crossing.begin(s,memory::geometry,p)) {
+            var step=crossing.tick(s,memory::geometry,true);
+            if(step!=null){clearRoute();return swimming(s,step);}
         }
         if(item.id().equals("inspect-stone-soil")) {
             var work=planner.ground;
@@ -417,6 +430,14 @@ public final class Executive implements AutoCloseable {
         double radius=switch(item.verb()) {case "hunt","mine","inspect","craft" -> 2.7;
             case "recover","enter" -> .8;default -> 1.2;};
         return approach(s,p,radius);
+    }
+
+    private Decision swimming(Scene s,Frame step) {
+        if(step.move()!=null && !step.move().cell().equals(expected)) {
+            expected=step.move().cell();
+            bestDistance=s.position().horizontal(expected.base());
+        }
+        return decision(step,"swim",crossing.reason(),crossing.question(),"",null);
     }
 
     private Decision descend(Scene s,Deliberation.Option item) {

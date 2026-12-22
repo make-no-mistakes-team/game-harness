@@ -66,6 +66,12 @@ final class MotionTest {
         }
     }
 
+    @Test void fullCollisionRatherThanOpaqueSolidSidesSupportsAWorkstation() {
+        assertTrue(Motion.supportsStation(net.minecraft.util.shape.VoxelShapes.fullCube()));
+        assertFalse(Motion.supportsStation(net.minecraft.util.shape.VoxelShapes.empty()));
+        assertFalse(Motion.supportsStation(net.minecraft.util.shape.VoxelShapes.cuboid(0,0,0,1,.5,1)));
+    }
+
     @Test void leavingRoomForAPlacedTableRequiresTheActualTopFace() {
         var pos=new BlockPos(0,69,0);
         var hit=new BlockHitResult(Vec3d.ofCenter(pos),Direction.UP,pos,false);

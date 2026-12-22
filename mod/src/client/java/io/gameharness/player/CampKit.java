@@ -8,10 +8,26 @@ import java.util.function.Function;
  * historical table may be used, but its presence is not ownership. */
 final class CampKit {
     private static final int[][] SIDES={{1,0},{-1,0},{0,1},{0,-1}};
+    private final java.util.Map<Cell,Integer> refused=new java.util.HashMap<>();
     private Cell issued,owned,collect;
+    private Cell candidate;
+    private int attempts;
+
+    void feedback(Frame order,Motion.Applied actual,int tick) {
+        if(order.action()!=Frame.Action.USE || order.item()==null || order.block()==null
+                || !("crafting_table".equals(order.item()) || "furnace".equals(order.item()))) {
+            candidate=null;attempts=0;return;
+        }
+        Cell site=order.block().up();
+        if(!site.equals(candidate)) {candidate=site;attempts=0;}
+        if(actual.action()==Frame.Action.USE) {attempts=0;return;}
+        if(++attempts>=26 || actual.result().equals("placement occupied") || actual.result().equals("missing support"))
+            refused.put(site,tick+180);
+    }
+    boolean available(Cell site,int tick) {return refused.getOrDefault(site,0)<=tick;}
     private int original,at,until;
 
-    void reset(){issued=owned=collect=null;}
+    void reset(){issued=owned=collect=candidate=null;attempts=0;refused.clear();}
     Cell table(){return owned;}
     Cell pickup(){return collect;}
 

@@ -180,7 +180,9 @@ public final class PlayerClient implements ClientModInitializer {
         motion.apply(client,scene,input);
     }
     private void end(MinecraftClient client) {
-        if(!done && decision!=null)
+        if(!done && decision!=null) {
+            executive.feedback(decision.frame(),motion.applied(),tick);
             link.publish(scene,executive,decision,motion.applied(),motion.takeSamples(),workshop.busy()?workshop.status():"",project);
+        }
     }
 }

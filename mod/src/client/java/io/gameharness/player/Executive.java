@@ -196,6 +196,10 @@ public final class Executive implements AutoCloseable {
         return price;
     }
 
+    void feedback(Frame request,Motion.Applied actual,int tick) {
+        planner.kit.feedback(request,actual,tick);
+    }
+
     public Decision tick(Scene s) {
         if(life!=s.life() || visit!=s.visit() || !s.dimension().equals(dimension))resetScope(s);
         memory.update(s);heatGuard.update(s);
@@ -468,7 +472,7 @@ public final class Executive implements AutoCloseable {
                 if(s.grounded() && (mine ? selected!=null || p.equals(s.hit()) : gap<=4.2)) {
                     if(mine && (p.equals(s.feet().down()) || !safeToCut(p,s))) {blocked="unsafe face";return null;}
                     String tool=mine?Deliberation.pick(s,block.id()):place?item.subject():null;
-                    if(place&&(!policy.permits("build")||policy.spare(s,item.subject())<1||!CampKit.positions(memory::geometry,s.feet()).contains(p.up())))return null;
+                    if(place&&(!planner.kit.available(p.up(),s.tick()) || !policy.permits("build")||policy.spare(s,item.subject())<1||!CampKit.positions(memory::geometry,s.feet()).contains(p.up())))return null;
                     Point aim=selected!=null ? selected : p.center().plus(0,place?.499:0,0);
                     if(!mine && !p.equals(s.hit()) && s.tick()-committedAt>18 && s.hit()!=null && gap>2.65) {
                         var closer=approach(s,p,1.8);

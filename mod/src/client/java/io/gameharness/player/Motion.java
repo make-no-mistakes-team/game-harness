@@ -2,6 +2,8 @@ package io.gameharness.player;
 
 import java.util.Objects;
 import net.minecraft.block.Blocks;
+import net.minecraft.block.Block;
+import net.minecraft.util.shape.VoxelShape;
 import net.minecraft.client.MinecraftClient;
 import net.minecraft.client.network.ClientPlayerEntity;
 import net.minecraft.client.option.KeyBinding;
@@ -209,6 +211,10 @@ public final class Motion {
             && !body.intersects(new Box(target.getBlockPos().up()));
     }
 
+    static boolean supportsStation(VoxelShape collision) {
+        return Block.isFaceFullSquare(collision,Direction.UP);
+    }
+
     private Applied hands(MinecraftClient client, Frame frame) {
         if (used != null) return applied.hands(NONE,"already issued");
         var hand=select(frame);
@@ -250,11 +256,15 @@ public final class Motion {
                 if (freeUse) result = interaction.interactItem(owner,hand);
                 else if (client.crosshairTarget instanceof BlockHitResult b) {
                     var support=b.getBlockPos();
-                    if (frame.item()!=null && (owner.getStackInHand(hand).isOf(Items.CRAFTING_TABLE) || owner.getStackInHand(hand).isOf(Items.FURNACE))
-                            && (!owner.isOnGround() || !clearTop(b,owner.getBoundingBox())
-                                || !client.world.getBlockState(support.up()).isAir()
-                                || !client.world.getBlockState(support).isSideSolidFullSquare(client.world,support,Direction.UP)))
-                        return applied.hands(NONE,"table needs a clear supporting face");
+                    if (frame.item()!=null && (owner.getStackInHand(hand).isOf(Items.CRAFTING_TABLE) || owner.getStackInHand(hand).isOf(Items.FURNACE))) {
+                        var base=client.world.getBlockState(support);
+                        if (!owner.isOnGround() || !clearTop(b,owner.getBoundingBox()))
+                            return applied.hands(NONE,"need unobstructed top contact");
+                        if (!client.world.getBlockState(support.up()).isAir())
+                            return applied.hands(NONE,"placement occupied");
+                        if (!base.getFluidState().isEmpty() || !supportsStation(base.getCollisionShape(client.world,support)))
+                            return applied.hands(NONE,"missing support");
+                    }
                     if (frame.item()==null && !client.world.getBlockState(support).isOf(Blocks.CRAFTING_TABLE)
                             && !client.world.getBlockState(support).isOf(Blocks.FURNACE))
                         return applied.hands(NONE,"station changed");

@@ -19,6 +19,19 @@ class CampKitTest {
     private void floor(Cell cell) {
         map.put(cell.down(),ROCK);map.put(cell,AIR);map.put(cell.up(),AIR);
     }
+    @Test void aRejectedFootprintSurvivesFreshLabelsAndSelectsADifferentSite() {
+        floor(AT);floor(exit);floor(AT.plus(1,0,0));
+        var kit=Map.of("wooden_pickaxe",1,"crafting_table",1,"cobblestone",3,"stick",2);
+        try(var world=new WorldMemory();var actor=new Executive(world,"stone_pickaxe",Set.of())) {
+            var first=actor.tick(scene(1,kit));
+            assertEquals("place",first.method());
+            actor.feedback(first.frame(),new Motion.Applied(0,0,false,false,false,Frame.Action.NONE,"missing support"),1);
+            var second=actor.tick(scene(2,kit));
+            assertEquals("place",second.method());
+            assertNotEquals(first.frame().block(),second.frame().block());
+        }
+    }
+
     @Test void lowCeilingAndOneExitRequireASideBayOrAnotherWorkPosition() {
         floor(AT);floor(exit);floor(exit.plus(0,0,1));
         map.put(AT.up().up(),ROCK);

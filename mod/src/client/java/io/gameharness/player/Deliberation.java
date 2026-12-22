@@ -163,6 +163,7 @@ final class Deliberation {
         for(var feet:sites.stances()) {
             if(!feet.equals(s.feet()) && !p.permits("travel"))break;
             var options=CampKit.positions(memory::geometry,feet);
+            options.removeIf(spot->!kit.available(spot,s.tick()));
             if(options.isEmpty())continue;
             if(!feet.equals(s.feet()))
                 add("workspace",need.subject(),feet,-1,"move to a site with a free exit",value+7);

@@ -67,6 +67,19 @@ final class StrongholdRoofTest {
         assertEquals(2, probe.attempts());
     }
 
+    @Test void rememberedMasonryCanGuideTravelButCannotAuthorizeAnUnseenCut() {
+        var sight = new Perception(null, false);
+        sight.enterDimension(World.OVERWORLD);
+        var at = new BlockPos(4, 25, -5);
+        var brick = Blocks.STONE_BRICKS.getDefaultState();
+        sight.recordObserved(at, brick, false);
+        assertTrue(StrongholdRooms.witnessedCut(sight, at, 2, p -> true));
+        assertFalse(StrongholdRooms.witnessedCut(sight, at, 3, p -> true));
+        assertFalse(StrongholdRooms.witnessedCut(sight, at, 1, p -> false));
+        sight.recordObserved(at, Blocks.LAVA.getDefaultState(), false);
+        assertFalse(StrongholdRooms.witnessedCut(sight, at, 1, p -> true));
+    }
+
     @Test void noDropWithoutTheEntireColumnAndAReachableFloor() {
         var top = BlockPos.ORIGIN;
         var cells = new HashMap<BlockPos, BlockState>();

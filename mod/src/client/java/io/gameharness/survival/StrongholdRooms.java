@@ -115,6 +115,10 @@ final class StrongholdRooms {
             && step.equals(RoomTrail.edge(from, step.direction(), live));
     }
 
+    static boolean witnessedCut(Perception sight, BlockPos cut, int tick, Predicate<BlockPos> permitted) {
+        return sight.witnessedSince(cut, tick - 2) && RoomTrail.brick(sight.remembered(cut)) && permitted.test(cut);
+    }
+
     private boolean mayCut(BlockPos cut, BlockPos feet, Perception sight, Predicate<BlockPos> permitted) {
         return entrance != null && (cut.equals(entrance) || cut.equals(entrance.up()))
             && from.equals(feet) && RoomTrail.brick(sight.remembered(cut))
@@ -122,7 +126,10 @@ final class StrongholdRooms {
     }
 
     String tick(TaskRunner.Task task, ClientPlayerEntity player, ClientWorld world, Perception sight, Motor motor,
-                int tick, EndBranches branches, BooleanSupplier current, Predicate<BlockPos> permitted) {
+                int tick, EndBranches branches, BooleanSupplier current, Predicate<BlockPos> canMine) {
+        // A remembered site licenses only the walk back. The actual column
+        // must have been observed again, even for an already admitted grant.
+        Predicate<BlockPos> permitted = p -> witnessedCut(sight, p, lastTick, canMine);
         if (!(authorized(task) || branches.authorizesRoom(task)) || !current.getAsBoolean() || world.getRegistryKey() != World.OVERWORLD)
             return stop("blocked", "need a current Overworld room survey");
         if (player.hasVehicle() || player.isTouchingWater() || player.isInLava() || player.isOnFire())

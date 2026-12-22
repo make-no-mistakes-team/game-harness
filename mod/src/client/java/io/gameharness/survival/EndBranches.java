@@ -148,6 +148,27 @@ final class EndBranches {
             : "omitted alternative " + String.join(", ", omitted));
     }
 
+    // A reply may be extending work that is still live or has just
+    // finished. Keep the primary departure in either case. A child
+    // repeating the original payment can be omitted without granting
+    // a different route, an implicit clear, or a duplicate effect.
+    Selection amendment(List<Rule> offer, List<Task> jobs, boolean replacing, int basis) {
+        if (offer == null || offer.isEmpty() || replacing) return new Selection(offer, "");
+        Task live = tail(null, jobs);
+        Task parent = live != null ? live : terminal != null && terminal.tick > basis ? terminal.work : null;
+        if (parent == null || offer.stream().anyMatch(rule -> !rule.job.equals(parent.id())))
+            return new Selection(offer, "");
+        var kept = new ArrayList<Rule>();
+        boolean omitted = false;
+        for (var option : offer) {
+            var children = option.after.stream().filter(r -> !r.repeats(parent)).toList();
+            omitted |= children.size() != option.after.size();
+            kept.add(children.size() == option.after.size() ? option : option.withChildren(children));
+        }
+        return new Selection(List.copyOf(kept), omitted
+            ? "omitted alternative repeating the original approach after a departure" : "");
+    }
+
     private record Terminal(Task work, String result, int tick) {}
     private record Decision(Rule rule, String result, String reason, int tick) {}
     private List<Rule> rules = List.of();

@@ -1294,7 +1294,8 @@ final class TaskRunner {
                 Task newTail = !jobs.isEmpty() && slots.stream().anyMatch(d ->
                     "waiting".equals(d.status()) && d.id().equals(jobs.getLast().id())) ? jobs.getLast() : null;
                 boolean keepField = plan.appendIdle() || !replacing && plan.fieldWork() == null;
-                var selection = EndBranches.independent(alternatives, newTail,
+                var selection = newTail == null ? branches.amendment(alternatives, jobs, replacing, basisTick)
+                    : EndBranches.independent(alternatives, newTail,
                     rule -> fieldWork.repeats(rule, plan.fieldWork(), keepField),
                     id -> plan.basisWorkIds().contains(id) && jobs.stream().noneMatch(t -> t.id().equals(id))
                         && recentReceipts.stream().anyMatch(r -> r.id().equals(id) && r.tick() > basisTick

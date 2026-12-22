@@ -284,6 +284,31 @@ final class EndBranchesTest {
         assertNull(dispatch(376), "the omitted second permission cannot buy another cut");
     }
 
+    @Test void anAmendmentToALiveOrJustSettledJobKeepsTheAlternativeWithoutItsRepeatedPayment() throws Exception {
+        for (boolean settled : List.of(false,true)) {
+            var s = new EndBranchesTest();
+            s.mark();
+            String open = wire("p", 3, "", PROBE, "null").replace("the_nether", "overworld");
+            var first = StrategistBridge.parsePlan(open, "run").admit(s.actor,2,"minecraft:overworld",4,10);
+            assertTrue(first.accepted(), first.reason());
+            s.active(s.dispatch(11));
+            if (settled) s.finish("partial", 40);
+            String change = wire("q", 20, "p-1", "",
+                "[" + option("q", 1, "p-1", "stopped", REACH)
+                    + "," + option("q", 2, "q-end-1", "success", PROBE) + "]").replace("the_nether","overworld");
+            var result = StrategistBridge.parsePlan(change, "run").admit(s.actor,2,"minecraft:overworld",4,60);
+            assertTrue(result.accepted(), result.reason());
+            assertTrue(result.reason().contains("repeating the original"));
+            if (!settled) s.finish("partial",65);
+            var exit = s.dispatch(66);
+            assertNotNull(exit);
+            assertEquals("q-end-1",exit.id());
+            s.active(exit);
+            s.finish("completed",80);
+            assertNull(s.dispatch(81));
+        }
+    }
+
     @Test void staleAlternativeIsNeverTransferredToTheNewJob() throws Exception {
         permit(wire("first", 1, "", SURVEY, "null"), 4);
         active(dispatch(5));

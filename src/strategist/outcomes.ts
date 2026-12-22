@@ -1,6 +1,7 @@
 import { parseReference, referenceParameter, type ReferenceRequest } from "./reference.ts";
 import type { Tool } from "@oh-my-pi/pi-ai";
 import { z } from "zod";
+import { standing } from "./standing.ts";
 import { describeToolIssue } from "../shared/tool-issue.ts";
 import { fieldItems, parseFieldWork, type FieldRule } from "./field-work.ts";
 import { observationParameter, parseObservation, type ObservationRequest } from "./observation-schema.ts";
@@ -183,6 +184,7 @@ const revision = z.strictObject({
   descentMethod: descend, waitStyle: z.enum(["auto","still","inspect","admire","playful"]),
   goalComplete: z.boolean(),
   tasks: z.array(action).max(5),
+  standing,
   fieldWork: permissions,
   onEnd: z.array(branch).max(3).nullable().describe("Pre-authorize a next route now for a short or dependent chain. Use stopped for any unsuccessful exit and success separately. Null keeps existing rules on append."),
   encounter: encounter.nullable(),
@@ -203,7 +205,8 @@ export const planTool: Tool = {
 export const wikiPlanTool: Tool = { ...planTool, parameters: parameters(true) };
 type Activity = ReturnType<typeof physical>;
 export type Alternatives = { job: string; when: z.infer<typeof branch>["when"]; next: Activity }[];
-export type Plan = Omit<Revision, "tasks" | "fieldWork" | "onEnd"> & {
+export type Plan = Omit<Revision, "tasks" | "fieldWork" | "onEnd" | "standing"> & {
+  standing?: Revision["standing"];
   tasks: (Activity & Omit<z.infer<typeof action>, "result">)[];
   fieldWork: FieldRule[] | null;
   onEnd: Alternatives | null;
@@ -222,7 +225,7 @@ export function parsePlan(value: Record<string, unknown>, hasWork: boolean, cust
   if (!wiki && "reference" in value) return "Reference lookups are disabled.";
   const reference = parseReference(lookup);
   if (typeof reference === "string") return reference;
-  const parsed = revision.safeParse(rest);
+  const parsed = revision.safeParse({ standing: null, ...rest });
   if (!parsed.success) return describeToolIssue(planTool.parameters, parsed.error.issues[0]!);
   const observation = parseObservation(asked);
   if (typeof observation === "string") return observation;

@@ -349,6 +349,8 @@ final class ActorObservations {
         }
     }
 
+    WorkEffort effort() { return effort; }
+
     void snapshot(JsonObject root) {
         finishScan();
         if (sight != null) rememberReports(root);

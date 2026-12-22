@@ -24,7 +24,7 @@ export function submission(data: Record<string,unknown>) {
   const {tasks,fieldWork,...args} = data;
   return {rationale:"Plan next work", memoryNotes:"", excavationMode:"safe_staircase", combatStance:"auto",
     descentMethod:"auto", waitStyle:"auto", replaceQueue:false, goalComplete:false, observation:null,
-    onEnd:null, encounter:null, ...args,
+    onEnd:null, encounter:null, standing:null, ...args,
     tasks: Array.isArray(tasks) ? tasks.map(t => ({path:["Gather"],label:t.target,dependsOnPrevious:false,result:result(t)})) : [],
     fieldWork: Array.isArray(fieldWork) ? fieldWork.map(t => ({when:t.when,result:result(t)})) : null};
 }

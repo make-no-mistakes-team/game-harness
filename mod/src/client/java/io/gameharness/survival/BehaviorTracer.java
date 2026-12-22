@@ -37,6 +37,19 @@ final class BehaviorTracer {
     private long lastTick;
     private FootingGuard.Action lastGuard;
     private final MovementTrace movement = new MovementTrace();
+    private final ContinuityWatch continuity = new ContinuityWatch();
+
+    void checkContinuity(long tick, int life, int visit, WorkEffort effort, TaskRunner tasks, String ownerStatus,
+                         boolean safety, boolean mining, boolean gui, boolean smelting, boolean landing) {
+        if (writer == null || failed || effort == null) return;
+        var evidence = continuity.inspect(System.nanoTime(), life, visit, effort, safety, ownerStatus,
+            mining, gui, smelting, landing);
+        if (evidence == null) return;
+        var row = base("continuity", tick);
+        for (var entry : evidence.entrySet()) row.add(entry.getKey(), entry.getValue());
+        tasks.explainDispatch(row);
+        writeLine(row, evidence.get("alertSeconds").getAsInt() >= 3);
+    }
 
     // Last-seen transition state
     private String lastTaskKey = "";

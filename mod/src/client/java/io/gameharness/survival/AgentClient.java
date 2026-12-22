@@ -376,6 +376,9 @@ public final class AgentClient implements ClientModInitializer {
         // 6. Publish pause-timeline evidence & structured behavior trace
         samplePauseTimeline(player, reflexActive);
         if (tracer != null) {
+            tracer.checkContinuity(tick, life, visit, strategist.observations.effort(), tasks,
+                reflexActive ? reflexes.activeStatus() : tasks.statusText(), reflexActive, motor.isMining(),
+                gui.isBusy(), tasks.confirmedSmeltWait((int) tick), arriving || player.isSleeping());
             tracer.sample(client, player, perception, tasks, reflexes, caves, portal, motor.locomotion(),
                 reflexActive, life, visit, tick);
         }

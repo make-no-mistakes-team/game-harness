@@ -1,4 +1,5 @@
 import type { FieldRule } from "./field-work.ts";
+import { RecoveryWindow, type RecoveryReview, type Standby } from "./standing.ts";
 
 export interface Order {
   id: string;
@@ -24,6 +25,7 @@ export interface Expedition {
 }
 
 interface Snapshot {
+  standby?: Standby;
   activeTask?: Order | null;
   queuedTasks: Order[];
   modelOrders?: { workId: string }[];
@@ -129,6 +131,7 @@ function reserve(rule: FieldRule, state: Snapshot, orders: Order[]) {
 }
 
 export interface WorkBuffer {
+  recovery?: RecoveryReview;
   state: "empty" | "uncovered" | "buffered" | "cooking";
   leadSec: number;
   orders: number;
@@ -253,6 +256,7 @@ function approachingEnd(snapshot: Snapshot, orders: Order[], leadSec: number, ar
 /** One per model session. Learn from actual order replies, since a short
  * preference-only reply can be much faster than preparing the next orders. */
 export class PlanningWindow {
+  private readonly recovery = new RecoveryWindow();
   private samples: number[] = [];
   private distances: { id: string; tick: number; left: number }[] = [];
   private askedTail?: string;
@@ -366,6 +370,8 @@ export class PlanningWindow {
     const ending = risk?.reason === "probe" ? "blind" : risk ? "blocked"
       : handoff?.reason === "partial" ? "partial" : handoff ? "success" : undefined;
     const stopped = options.some(branch => branch.when === "stopped");
+    const recovery = !independent && !(stopped && options.some(branch => branch.when === "success"))
+      ? this.recovery.inspect(snapshot.standby, active, leadSec) : undefined;
     // A landing, retreat or new hazard can invalidate a previously granted
     // route without changing the queue ID. A jump on its own does not.
     const exits = snapshot.onEnd?.filter(o => o.job === tail?.id) ?? [];
@@ -390,6 +396,7 @@ export class PlanningWindow {
       ? snapshot.fieldWork?.find(rule => rule.when === "idle" && rule.kind === "craft") : undefined;
     const checkAfterSec = left !== undefined && speed && left > 0 ? Math.floor(left / speed) : undefined;
     return { state, leadSec, orders: orders.length, idleOptions, tailId: tail?.id,
+      ...(recovery ? { recovery } : {}),
       ...(lostExit ? {lostExit} : {}),
       ...(tail?.kind === "search_rooms" || tail?.kind === "explore" && tail.target === "seek:Nearby exits"
         ? { nearSite: true } : {}),
@@ -405,7 +412,7 @@ export class PlanningWindow {
   // Reads take an additional inference. Require useful physical work during
   // both replies. The next control basis is always sampled again.
   canInspect(b: WorkBuffer, state: Snapshot) {
-    if (b.discovery || b.handoff || b.routeRisk || b.lostExit || state.tools?.stable === false ||
+    if (state.standby || b.discovery || b.handoff || b.routeRisk || b.lostExit || state.tools?.stable === false ||
         state.effort && (state.effort.owner !== "work" || (state.effort.workStallTicks ?? 0) > 40)) return false;
     const need = 2 * b.leadSec + 2;
     if (b.state === "cooking") return (state.activeFurnace?.remainingSec ?? 0) > need;
@@ -416,7 +423,7 @@ export class PlanningWindow {
   // exposed tail, even as the head changes or a local prerequisite runs.
   schedule(buffer: WorkBuffer) {
     if (buffer.state === "cooking" || buffer.state === "buffered") this.askedTail = undefined;
-    const replenish = !!buffer.discovery || !!buffer.handoff || !!buffer.routeRisk || !!buffer.lostExit
+    const replenish = !!buffer.recovery || !!buffer.discovery || !!buffer.handoff || !!buffer.routeRisk || !!buffer.lostExit
       || buffer.state === "uncovered" && !buffer.deferRefill && (buffer.tailId !== this.askedTail
         || !!buffer.depositId && buffer.depositId !== this.askedDeposit);
     return {
@@ -427,6 +434,7 @@ export class PlanningWindow {
   }
 
   requested(buffer: WorkBuffer) {
+    if (buffer.recovery) this.recovery.acknowledge(buffer.recovery);
     this.askedTail = buffer.state === "uncovered" ? buffer.tailId : undefined;
     if (buffer.depositId) this.askedDeposit = buffer.depositId;
     if (buffer.discovery) this.askedDiscovery = buffer.discovery.id;
@@ -436,6 +444,7 @@ export class PlanningWindow {
   }
 
   reset() {
+    this.recovery.reset();
     this.distances = [];
     this.transfer = undefined;
     this.askedExit = {};
@@ -444,6 +453,15 @@ export class PlanningWindow {
 }
 
 export function continuityPrompt(buffer: WorkBuffer) {
+  if (buffer.recovery) {
+    const situation = buffer.recovery.why === "exhausted" ? "Local recovery has ended."
+      : buffer.recovery.why === "expiring" ? "Local recovery may expire before your reply."
+      : buffer.recovery.why === "repeated" ? "The player has tried several local approaches."
+      : "The player is trying to recover the current goal locally.";
+    return situation + " Check standby, the last real gain and current terrain. Decide whether the same outcome is still useful. "
+      + "Prepare the next independent step now or change method if the evidence warrants it. A keep supplies no successor. "
+      + "Do not repeat a paid action or rely on another local attempt.";
+  }
   if (buffer.lostExit) {
     const { id, when } = buffer.lostExit;
     return `The ${when} exit for ${id} is no longer available. Check onEnd reasons now. `

@@ -44,7 +44,7 @@ function scope({life, visit, dimension}: Basis) {
 
 export function summarize(plan: Plan) {
   const work = plan.tasks.map(t => [t.kind, t.target, t.count, ...(t.x === null ? [] : [t.x,t.y,t.z])]);
-  return JSON.stringify({ work, replace: plan.replaceQueue, field: plan.fieldWork ?? undefined,
+  return JSON.stringify({ work, replace: plan.replaceQueue, standing: plan.standing ?? undefined, field: plan.fieldWork ?? undefined,
     alternatives: plan.onEnd ?? undefined, encounter: plan.encounter ?? undefined, stance: plan.combatStance,
     purpose: plan.rationale });
 }

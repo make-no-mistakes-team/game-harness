@@ -416,6 +416,9 @@ final class TaskRunner {
     }
 
     private void resetWork(boolean respawned, PortalCaster.ShoreSite entered) {
+        standing.reset();
+        acceptedOrdinaryWork = false;
+        nextOptions = 0;
         openingFollowup = null;
         openingWalkOnly = false;
         reflexes.cancelShelterRequest();
@@ -545,6 +548,68 @@ final class TaskRunner {
     void setSafeExcavationMode(boolean safe) { this.safeExcavationMode = safe; }
     boolean isSafeExcavationMode() { return safeExcavationMode; }
     String statusText() { return statusText; }
+
+    // Only copy checks already performed for a real dispatch. A diagnostic
+    // must not launch its own search, consume a rule or retire a sighting.
+    private final StandingWork standing = new StandingWork();
+    private final boolean rankAdvice = Boolean.getBoolean("gh.agent.immediate_work");
+    private boolean acceptedOrdinaryWork;
+    private int nextOptions;
+    private String dispatchReason = "not sampled";
+
+    void publishStanding(JsonObject root, int tick) {
+        var running = standing.current(active);
+        if (running != null) root.add("standby", running.snapshot(tick));
+        if (standing.armed(active)) root.addProperty("delegatedJob", active.id());
+        var safety = reflexes.safetyProgress();
+        if (safety.active()) {
+            var guard = new JsonObject();
+            guard.addProperty("method", safety.method());
+            guard.addProperty("effect", safety.effect());
+            guard.addProperty("effectTick", safety.effectTick());
+            guard.addProperty("stalledTicks", safety.stalledTicks());
+            guard.addProperty("revisions", safety.revisions());
+            guard.addProperty("reconsider", safety.reconsider());
+            guard.addProperty("urgent", safety.urgent());
+            root.add("safetyProgress", guard);
+        }
+        var measured = motor.locomotion().outcome();
+        if (measured != null && measured.progress().status() != MotionProgress.Status.CLEAR) {
+            var sample = measured.progress();
+            var motion = new JsonObject();
+            motion.addProperty("status", sample.status().name());
+            motion.addProperty("contacts", sample.contacts());
+            motion.addProperty("vetoes", sample.vetoes());
+            motion.addProperty("pathMm", Math.round(1000 * sample.path()));
+            motion.addProperty("netMm", Math.round(1000 * sample.net()));
+            motion.addProperty("reflex", measured.reflex());
+            root.add("motionProgress", motion);
+        }
+    }
+    void explainDispatch(com.google.gson.JsonObject row) {
+        row.addProperty("dispatch", row.get("safety").getAsBoolean() ? "reflex" : dispatchReason);
+        publishStanding(row, lastTick);
+        row.addProperty("queueDepth", queue.size());
+        if (!queue.isEmpty()) row.addProperty("queueHead", queue.getFirst().id());
+        row.addProperty("fieldPending", fieldWork.pending());
+        row.addProperty("branchPending", branches.pending());
+        row.addProperty("branchReady", branches.ready());
+        row.addProperty("branchDeferred", branches.deferred());
+        row.addProperty("fastPending", fast.pending());
+        row.addProperty("fastChoices", fast.offered().size());
+        row.addProperty("switching", changingPlan);
+        row.addProperty("stopped", dispatchStopped);
+    }
+
+    void traceOptions(com.google.gson.JsonObject snapshot, int tick) {
+        if (tracer == null) return;
+        var choices = new com.google.gson.JsonObject();
+        choices.addProperty("tick", tick);
+        choices.addProperty("monoNs", Long.toString(System.nanoTime()));
+        for (String key : List.of("onEnd", "lastBranch", "fieldWork", "fastOptions", "appliedPlan"))
+            if (snapshot.has(key)) choices.add(key, snapshot.get(key));
+        tracer.event("dispatch_options", choices);
+    }
     void arriving(String status) { statusText = status; }
     Task activeTask() { return active != null ? active : fast.task(); }
     // A critical observation gap invalidates all future work, including
@@ -723,6 +788,7 @@ final class TaskRunner {
     /** Revisit a replacement delayed by an airborne tick even if combat
      * still owns movement on landing. Keep all normal commitment checks. */
     Task beforeReflexes(int tick) {
+        if (standing.visitStart < 0) standing.visitStart = tick;
         if (changingPlan && !dispatchStopped && !queue.isEmpty() && (queue.getFirst().kind() == TaskKind.BUILD_SHELTER
                 || BlazeVolley.hunting(queue.getFirst()) || encounters.follows(queue.getFirst())))
             yieldToPlan(tick);
@@ -734,6 +800,14 @@ final class TaskRunner {
             observeEncounter(client.player, physicalOrder(), tick);
         encounterReceipt(tick);
         var work = combatOrder();
+        if (standing.current(work) != null) {
+            // The retained order may still receive a late pickup, but a
+            // search for evidence cannot start an offensive action.
+            reflexes.followHunt(null, null);
+            reflexes.enderman = null;
+            releaseEncounterAim();
+            return null;
+        }
         var scoped = encounters.owns(work);
         if (!scoped) releaseEncounterAim();
         reflexes.followHunt(work, scoped ? encounters : null);
@@ -1234,6 +1308,11 @@ final class TaskRunner {
                     fieldWork.conditional() && keepField, newTail);
             });
         if (!change.admission().accepted()) return change.admission();
+        if (!diagnosticOrderOnly() && (perception == null || !perception.isDiagnosticRevealOres())) {
+            standing.admit(plan == null ? List.of() : plan.intents(), change, queue);
+            if (plan != null && !plan.prepared() && !plan.intents().isEmpty() && change.admission().addsOrders())
+                acceptedOrdinaryWork = true;
+        }
         dismissFast(currentTick, "strategic revision");
         if (change.replacing() || change.admission().addsOrders()) fast.supersede();
         openingAvailable = false;
@@ -1623,6 +1702,7 @@ final class TaskRunner {
     }
 
     void tick(int currentTick) {
+        dispatchReason = active == null ? "settling_or_recovery" : "foreground";
         effortTick = currentTick;
         effortTask = active;
         var player = client.player;
@@ -1671,6 +1751,10 @@ final class TaskRunner {
         if (finishingLanding()) {
             route.tick(currentTick, true);
             statusText = "finishing the step down";
+            return;
+        }
+        if (!changingPlan && !dispatchStopped && standing.current(active) != null) {
+            tickStanding(player, currentTick);
             return;
         }
         if (changingPlan && active != null && active.kind() == TaskKind.CAST_PORTAL) {
@@ -1900,6 +1984,13 @@ final class TaskRunner {
                     + " opportunity", currentTick);
             }
         }
+        if (acceptedOrdinaryWork && !fast.pending() && FieldWork.unassigned(active, queue.isEmpty())
+                && fast.available() && currentTick >= nextOptions && fastBoundary(player, currentTick)) {
+            nextOptions = currentTick + 5;
+            fastOptions(player, currentTick);
+            var sites = fastSites(perception.walkingFeet(player));
+            fast.selectLocal(currentTick, rankAdvice, option -> fastLive(option, sites, player, currentTick));
+        }
         if (fast.pending() && FieldWork.unassigned(active, queue.isEmpty()) && fastBoundary(player, currentTick)) {
             var sites = fastSites(perception.walkingFeet(player));
             var option = fast.pendingOption();
@@ -1916,20 +2007,31 @@ final class TaskRunner {
                 active = fieldTask(player, currentTick, false);
             }
             if (active == null) active = dispatchOrder(currentTick, () -> handoff(player, currentTick));
-            if (active == null && branches.ready() && !branches.deferred()) return;
+            if (active == null && branches.ready() && !branches.deferred()) {
+                dispatchReason = "awaiting_safe_departure";
+                return;
+            }
             if (active == null && fieldWork.pending()) active = fieldTask(player, currentTick, true);
             if (branches.deferred()) {
                 if (active == null) {
+                    dispatchReason = "departure_deferred_by_threat";
                     seekScreen(player, currentTick);
                     return;
                 }
                 if ("field".equals(active.source())) branches.supersedeHeld(currentTick);
             }
             if (active != null) dismissFast(currentTick, "earlier work is ready");
-            else if (tickFast(player, currentTick)) return;
+            else if (tickFast(player, currentTick)) {
+                dispatchReason = "tactical";
+                return;
+            }
             if (active == null && tryBoatReturn(player, currentTick)) return;
-            if (active == null) active = observeWhileWaiting(player);
+            if (active == null) {
+                dispatchReason = "no_executable_order";
+                active = observeWhileWaiting(player);
+            }
             if (active == null) return;
+            dispatchReason = active.source();
             if (active != null && active.kind() == TaskKind.FILL_WATER)
                 active = waterSearch.admit(active, perception, travelProgress, player.getPos(),
                     !isUndergroundOrRoofed(player, world), currentTick);
@@ -10573,7 +10675,8 @@ final class TaskRunner {
                 if (player.getRotationVec(1).dotProduct(direction) < .94) choices.add(check);
             }
         }
-        return fast.publish(choices, tick);
+        fast.publish(choices, tick);
+        return fast.rankingOptions();
     }
 
     private boolean fastLive(FastWork.Option o, FastSites sites, ClientPlayerEntity player, int tick) {
@@ -10682,19 +10785,29 @@ final class TaskRunner {
     private boolean tickFast(ClientPlayerEntity player, int tick) {
         boolean local = fast.current() == null && !fast.pending();
         if (local && seekScreen(player, tick)) return true;
-        if (local && (!fast.canContinue(tick) || active != null)) return false;
+        if (local && active != null) return false;
+        // A missing adviser never disables consideration of approved local
+        // opportunities. Observe only on an ordinary, admitted visit.
+        if (local && acceptedOrdinaryWork && fast.available() && tick >= nextOptions) {
+            nextOptions = tick + 5;
+            fastOptions(player, tick);
+        }
+        if (local && !fast.canContinue(tick) && fast.offered().isEmpty()) return false;
         if (!fastBoundary(player, tick)) {
             if (!local) dismissFast(tick, "unsafe to start");
             return false;
         }
         var feet = perception.walkingFeet(player);
         var sites = fastSites(feet);
-        if (local && (!fastCanWalk(player, tick) || !perception.visibleDrops().isEmpty()
+        if (local && !fast.selectLocal(tick, rankAdvice, option -> (acceptedOrdinaryWork || option.inspection())
+                && fastLive(option, sites, player, tick))
+                && (!fastCanWalk(player, tick) || !perception.visibleDrops().isEmpty()
                 || !fast.continueRoute(sites, player.getRotationVec(1), tick, o -> !behindRetreat(feet, o.focus())
                     && sites.ahead(o, player.getVelocity(), false)))) return false;
         var run = fast.current();
         if (run == null) {
             String pending = fast.pendingId();
+            boolean advised = fast.advised();
             run = fast.claim(tick, o -> fastLive(o, sites, player, tick), item -> GuiHands.countItem(player, item));
             if (run == null) {
                 if (tracer != null) tracer.event("fast_withdrawn", "tick", tick, "id", pending, "reason", "opportunity changed");
@@ -10705,7 +10818,7 @@ final class TaskRunner {
                 var start = new com.google.gson.JsonObject();
                 start.addProperty("tick", tick);
                 start.addProperty("id", run.task.id());
-                start.addProperty("selectedBy", local ? "actor" : "adviser");
+                start.addProperty("selectedBy", advised ? "adviser" : "actor");
                 start.addProperty("kind", run.task.kind().name().toLowerCase());
                 start.addProperty("target", run.task.target());
                 start.addProperty("pos", run.task.pos().toShortString());
@@ -14417,7 +14530,143 @@ final class TaskRunner {
             "macroDeg", Math.round(Math.toDegrees(wrapAngleRad(surfaceMacroHeadingRad))));
     }
 
+    private StandingActions opportunities(StandingWork.Session session, ClientPlayerEntity player) {
+        Item drop = switch (session.work.kind()) {
+            case MINE_STONE -> Items.COBBLESTONE;
+            case GATHER_FLINT -> Items.FLINT;
+            case MINE_ORE -> gatheredOreDrop(session.work.target());
+            case HUNT_ENTITY, COLLECT_DROPS -> loot != null && loot.owner == session.work ? loot.item() : null;
+            default -> null;
+        };
+        return new StandingActions(standing, perception, pathfinder, player,
+            p -> !reflexes.flood.near(p) && !behindRetreat(session.origin, p)
+                && !portal.protects(p) && !camp.owns(p),
+            e -> !ignoredDrops.contains(e.getId()) && canPickUp(player, e.getStack())
+                && !gui.discarded.near(e.getStack().getItem(), e.getBlockPos(), player.age), drop);
+    }
+
+    private boolean freeForStanding(ClientPlayerEntity player, int tick) {
+        return !changingPlan && !dispatchStopped && !diagnosticOrderOnly() && !perception.isDiagnosticRevealOres()
+            && !encounters.bound() && !mustFinishAction(tick) && !motor.isMining()
+            && !player.isTouchingWater() && !player.hasVehicle() && !player.isOnFire() && !player.isInLava()
+            && !player.isUsingItem() && player.getHealth() >= 14 && player.getHungerManager().getFoodLevel() >= 10
+            && !portal.isActive() && !camp.active() && !reflexes.inShelter() && !shoreExit.active()
+            && inventorySettled() && client.currentScreen == null && perception.canSurvey(player)
+            && safeForFood(player, tick);
+    }
+
+    private void traceStanding(StandingWork.Session session, int tick) {
+        if (tracer == null) return;
+        var state = session.snapshot(tick);
+        state.addProperty("tick", tick);
+        state.addProperty("monoNs", Long.toString(System.nanoTime()));
+        if (session.current != null) state.addProperty("to", session.current.at().toShortString());
+        tracer.event("intent", state);
+    }
+
+    // Only the active physical job can change methods. A new task has
+    // priority over a recovery, as does a specific paid handoff.
+    private boolean tryStanding(String outcome, String detail, int tick) {
+        if (active == null || !standing.armed(active) || effortTick != tick || active != physicalOrder()
+                || StandingWork.hasIndependentWork(active, queue) || changingPlan || dispatchStopped
+                || client == null || client.player == null || encounters.bound()
+                || active.id().equals(openingSurvey) && (LocalObservation.FOOTING.equals(active.target())
+                    || LocalObservation.EXITS.equals(active.target()))
+                || !freeForStanding(client.player, tick) || !client.player.isOnGround()
+                || satisfiedNow(active)) return false;
+        var session = standing.begin(active, perception.walkingFeet(client.player), tick, outcome, detail);
+        if (session == null) return false;
+        // Never allow an unsuccessful alternative to clear the original
+        // physical receipt or manufacture a stock delta.
+        route.clear();
+        tickStanding(client.player, tick);
+        return true;
+    }
+
+    private void tickStanding(ClientPlayerEntity player, int tick) {
+        var session = standing.current(active);
+        dispatchReason = "standing";
+        if (session == null) return;
+        var feet = perception.walkingFeet(player);
+        if (satisfiedNow(active)) {
+            finishActive("completed", "confirmed original target after an alternate approach", tick);
+            return;
+        }
+        if (loot != null && loot.owner == active && inventorySettled()
+                && settleLoot(active, item -> GuiHands.countItem(player, item), tick)) return;
+        if (!player.isOnGround() && session.current != null && route.hasPlan()
+                && route.currentPlan() == session.current.path() && !player.hasVehicle() && !player.isTouchingWater()) {
+            route.tick(tick, false);
+            return;
+        }
+        if (StandingWork.hasIndependentWork(active, queue) || !player.isOnGround() || !freeForStanding(player, tick)) {
+            session.exhaust("handoff or unsafe stance");
+        } else {
+            var options = opportunities(session, player);
+            // A rejected method releases the hands immediately. Try a
+            // different physical option in this same tick if one exists.
+            for (int i = 0; i < 3; i++) {
+                var old = session.current;
+                if (old != null && old.view() != null && standing.views.gained(old.view(), perception, session.issued + 1)) {
+                    route.clear();
+                    session.reject("view confirmed");
+                    traceStanding(session, tick);
+                    // An observed passage can now be searched under the
+                    // original walk-only grant. Never renew a paid probe.
+                    if (active.kind() == TaskKind.SEARCH_ROOMS && active.target().equals("portal_room")) {
+                        standing.resume();
+                        return;
+                    }
+                }
+                if (!session.choose(options, feet, tick)) break;
+                var next = session.current;
+                if (next != old) {
+                    if (next.view() != null) standing.views.start(next.view());
+                    route.setPlan(next.path());
+                    traceStanding(session, tick);
+                }
+                if (next.at().equals(feet)) {
+                    if (session.arrived < 0) session.arrived = tick;
+                    if (next.view() != null && tick - session.arrived < 16) {
+                        session.phase = StandingWork.Phase.OBSERVING;
+                        statusText = "checking past the obstruction";
+                        var focus = Vec3d.ofCenter(next.view().focus());
+                        motor.lookAtPoint(focus, Motor.LookMode.SCAN);
+                        perception.inspectChannelPoint(focus);
+                        return;
+                    }
+                    if (next.entity() >= 0 && tick - session.arrived < 8) {
+                        statusText = "closing the last step to a witnessed drop";
+                        motor.moveToward(Vec3d.ofBottomCenter(feet), false, false, false, false);
+                        return;
+                    }
+                    session.reject("no change at destination");
+                } else if (session.stalled(tick, player.getPos(), player.isOnGround())
+                        || route.currentPlan() != next.path()) {
+                    session.reject("lost approach");
+                } else {
+                    statusText = switch (next.method()) {
+                        case INSPECT -> "walking to check the other side of a corner";
+                        case REACH -> "trying another supported approach to the waypoint";
+                        case RECOVER_DROP -> "recovering requested material";
+                    };
+                    var result = route.tick(tick, false);
+                    if (result == RouteExecutor.Status.RUNNING) return;
+                    session.reject("route " + result.name());
+                }
+                route.clear();
+                traceStanding(session, tick);
+            }
+        }
+        if (session.phase != StandingWork.Phase.EXHAUSTED) session.exhaust("no remaining route");
+        traceStanding(session, tick);
+        route.clear();
+        finishActive(session.original.outcome(), session.original.detail() + ", recovery: " + session.reason, tick);
+    }
+
     private void finishActive(String outcome, String detail, int tick) {
+        if (tryStanding(outcome, detail, tick)) return;
+        if (active != null && !queue.contains(active)) standing.finish(active);
         boolean retiring = changingPlan;
         placementClearance.clear();
         if (active != null && active.kind() == TaskKind.BUILD_SHELTER) reflexes.cancelShelterRequest();

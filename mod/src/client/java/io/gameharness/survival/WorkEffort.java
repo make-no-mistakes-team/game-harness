@@ -32,6 +32,8 @@ final class WorkEffort {
         bodyTick = regionTick = ownerSince = now = start;
     }
 
+    boolean bodyAdvanced() { return bodyTick == now; }
+    boolean regionAdvanced() { return regionTick == now; }
     String owner() { return owner; }
     String workId() { return foreground == null ? null : foreground.id(); }
 

@@ -61,6 +61,7 @@ final class StrategistBridge {
         Encounter.Grant encounter,
         boolean opening,
         OpeningStock openingStock,
+        List<StandingWork.Grant> intents,
         String invalid
     ) {
         boolean matches(int life, String dimension, int visit) {
@@ -673,6 +674,8 @@ final class StrategistBridge {
             root.add("fastOptions", options);
         }
 
+        runner.publishStanding(root, (int) tick);
+        runner.traceOptions(root, (int) tick);
         observations.snapshot(root);
         // All attached values are detached snapshots. Serialize only the
         // newest complete tree on the mailbox thread.
@@ -802,7 +805,7 @@ final class StrategistBridge {
             // An acknowledged rejection lets the producer correct an invalid
             // envelope. Never shift ordinals by dropping one task and using the rest.
             return new IncomingPlan(planId, -1, -1, "", -1, Set.of(), "", false, null, "",
-                null, "", false, List.of(), null, false, null, null, false, null, "invalid plan envelope or task");
+                null, "", false, List.of(), null, false, null, null, false, null, List.of(), "invalid plan envelope or task");
         }
     }
 
@@ -928,7 +931,8 @@ final class StrategistBridge {
         }
         return new IncomingPlan(planId, integer(obj, "basisTick"), integer(obj, "basisLife"), str(obj, "basisDimension"),
             integer(obj, "basisVisit"), Set.copyOf(seen), rationale, replace, safeMode, combatStance, descentMethod,
-            str(obj, "waitStyle"), goalComplete, List.copyOf(tasks), field, appendIdle, branches, encounter, opening, stock, "");
+            str(obj, "waitStyle"), goalComplete, List.copyOf(tasks), field, appendIdle, branches, encounter, opening, stock,
+            StandingWork.parse(obj.get("intents"), tasks, "diagnostic".equals(planId) || goalComplete), "");
     }
 
     private static TaskRunner.Task decodeTask(JsonObject task, String id, Boolean safeMode,

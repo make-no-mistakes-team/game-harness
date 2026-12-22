@@ -41,6 +41,17 @@ for (const wiki of [false, true]) {
     expect(findStrictToolSchemaViolation(adapted.schema)).toBeNull();
   });
 
+  test(variant + " standing authority cannot add actions or spend through a new job", () => {
+    const valid = { radius:24, ticks:1200, cuts:0, placements:0 };
+    check({standing:null}, true);
+    check({standing:"off"}, true);
+    check({standing:valid}, true);
+    check({standing:{...valid,radius:1,ticks:1}}, true);
+    for (const change of [{radius:0},{radius:25},{cuts:1},{placements:1},{attack:true},{job:"existing"}])
+      check({standing:{...valid,...change}}, false);
+    for (const ticks of [0,1201,1.5]) check({standing:{...valid,ticks}}, false, false);
+  });
+
   test(variant + " direct orders expose short names and counts through strict adaptation", () => {
     const task = (result: object) => ({ result, path: ["Explore"], label: "Reach", dependsOnPrevious: false });
     const reach = { outcome: "reach", landmark: "ledge", at: point, radius: 3 };

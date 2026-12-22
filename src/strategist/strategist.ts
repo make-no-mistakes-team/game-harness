@@ -1,5 +1,6 @@
 import { SearchHistory } from "./search-history.ts";
 import { ImmediateWork } from "./immediate-work.ts";
+import { compileIntents, type Standby } from "./standing.ts";
 import { MinecraftReference, referencePrompt, type ReferenceView } from "./reference.ts";
 import { randomUUID } from "node:crypto";
 import { appendFile, lstat, mkdir, open, readFile, rename, unlink, writeFile } from "node:fs/promises";
@@ -73,6 +74,11 @@ interface LiveState extends TravelSightings {
   z: number;
   dimension: string;
   status: string;
+  diagnosticOreReveal?: boolean;
+  standby?: Standby;
+  delegatedJob?: string;
+  safetyProgress?: { reconsider: boolean; stalledTicks: number };
+  motionProgress?: { status: string; reflex: boolean };
   canStart?: boolean;
   openingContact?: boolean;
   fieldDepartureTick?: number;
@@ -331,6 +337,7 @@ export function composeMacroStrategist(options: StrategistOptions,
   let historyRead = false;
   let safetyRecovery = false;
   let hadCover = false;
+  let recoveringJob: string | undefined;
   let latestTick = -1;
   const memory = new ObservationMemory();
   const usage = new UsageTotals();
@@ -348,6 +355,7 @@ export function composeMacroStrategist(options: StrategistOptions,
   let visibleHostilesReported = false;
   let mealReported = false;
   let lastHandledStallSeq = 0;
+  let handledObstruction = false;
   let lastHandledMacroLoopSeq = 0;
   let lastHandledDeathLife = 0;
   let transportFailures = 0;
@@ -385,7 +393,7 @@ export function composeMacroStrategist(options: StrategistOptions,
 
   let writes = Promise.resolve();
   function logEvent(event: string, fields: Record<string, unknown> = {}) {
-    const line = JSON.stringify({ at: new Date().toISOString(), event, hostSeq: ++hostSeq, ...fields }) + "\n";
+    const line = JSON.stringify({ at: new Date().toISOString(), event, hostSeq: ++hostSeq, monoNs: osMonotonicNs().toString(), ...fields }) + "\n";
     writes = writes.then(() => appendFile(eventsPath, line, { mode: 0o600 }))
       .catch(() => fail("Strategist evidence could not be recorded."));
     return writes;
@@ -543,7 +551,7 @@ export function composeMacroStrategist(options: StrategistOptions,
 
   // Every strategic provider call owns one transport and one timing record.
   // Never recover with a different model, an unaudited resend or local play.
-  async function invoke(turn: PreparedTurn, request: Meta, purpose: Reason): Promise<Response | undefined> {
+  async function invoke(turn: PreparedTurn, request: Meta, purpose: Reason, delegated?: string): Promise<Response | undefined> {
     const handle = authHandle!;
     options.assertDisplay();
     const startedNs = osMonotonicNs();
@@ -554,6 +562,7 @@ export function composeMacroStrategist(options: StrategistOptions,
     let obsolete = false;
     let finished = false;
     let departure: LiveState | undefined;
+    let exhausted: LiveState | undefined;
     let sampling: Promise<void> | undefined;
     let firstMs: number | undefined;
     let thinking = "";
@@ -571,11 +580,24 @@ export function composeMacroStrategist(options: StrategistOptions,
           // preparing another from the actual new work or its receipt.
           departure = s;
           reqAbort.abort();
+        } else if (delegated && !transportFailures && s.tick > old.tick && !s.activeTask && !s.queuedTasks.length
+            && (!s.effort || s.effort.owner === "idle") && !s.onEnd?.some(option => option.ready && option.eligible)
+            && s.recentReceipts.some(receipt => receipt.id === delegated && receipt.tick > old.tick
+              && ["partial", "failed", "blocked", "timeout", "refused"].includes(receipt.outcome))) {
+          // The live job being revised has actually ended. A pending
+          // revision of that job no longer covers the empty hands. A new
+          // decision starts only after this transport has drained.
+          exhausted = s;
+          reqAbort.abort();
         }
       }).catch(() => fail("Strategist could not follow the observation journal."))
         .finally(() => { sampling = undefined; });
     }, POLL_MS);
     const spanIndex = spans.length;
+    // The ordered writer runs alongside inference. Never log the prompt,
+    // a provider body, or a token to reconstruct decision latency.
+    void logEvent("decision_started", { request: request.request, purpose, basisTick: request.basisTick,
+      basisLife: request.basisLife, monoNs: startedNs.toString() });
     try {
       preview?.publish("", false);
       result = await handle.track(inferConversation(handle.session, turn.context, {
@@ -593,8 +615,11 @@ export function composeMacroStrategist(options: StrategistOptions,
       finished = true;
       clearTimeout(timer);
       clearInterval(sampler);
-      spans.push({ startNs: startedNs, endNs: osMonotonicNs(), terminalObserved: !!result?.message,
+      const endedNs = osMonotonicNs();
+      spans.push({ startNs: startedNs, endNs: endedNs, terminalObserved: !!result?.message,
         stage: opening ? "pre_spawn_goal_only" : "live_observation", purpose });
+      void logEvent("decision_returned", { request: request.request, purpose, basisTick: request.basisTick,
+        monoNs: endedNs.toString(), terminalObserved: !!result?.message, aborted: reqSignal.aborted });
       await sampling;
       preview?.publish("", true);
     }
@@ -614,6 +639,14 @@ export function composeMacroStrategist(options: StrategistOptions,
     if (obsolete || signal.aborted) {
       await logEvent(obsolete ? "plan_discarded" : "plan_cancelled",
         { ...request, category: obsolete ? "context_changed" : "cancelled" });
+      return;
+    }
+    if (exhausted) {
+      conversation.recover("stale");
+      safetyRecovery = true;
+      reconsiderFallback = true;
+      await logEvent("plan_discarded", { ...request, category: "work_changed", reason: "goal_exhausted",
+        currentTick: exhausted.tick, job: delegated });
       return;
     }
     if (departure) {
@@ -761,9 +794,12 @@ export function composeMacroStrategist(options: StrategistOptions,
     };
     const openingStock = opening && options.prepareOpening === "continuation"
       ? { armor: st.combat?.armor, meals: st.combat?.foodCount } : undefined;
+    // The launcher grants ordinary play independently of adviser availability.
+    const recovery = compileIntents(parsed, planId, itinerary(current),
+      options.immediateWork === true && !st.diagnosticOreReveal && !current.diagnosticOreReveal);
     const wire = { v: 2, run: runId, planId, basisTick: st.tick, basisLife: st.life, basisDimension: st.dimension,
       basisVisit: st.visit, basisWorkIds, rationale: parsed.rationale, replaceQueue: parsed.replaceQueue,
-      ...controls, goalComplete: parsed.goalComplete, appendIdle, fieldWork, tasks: parsed.tasks, ...conditional,
+      ...controls, goalComplete: parsed.goalComplete, appendIdle, fieldWork, tasks: parsed.tasks, ...conditional, ...recovery,
       ...(opening ? { opening: true, openingStock } : {}) };
     immediate?.stop();
     const tmp = join(stratDir, `.plan-${planId}.tmp`);
@@ -784,7 +820,7 @@ export function composeMacroStrategist(options: StrategistOptions,
     pending = { plan: parsed, observation: view, referenceView, response, hadFallback };
     await logEvent("plan_published", { elapsedMs: options.elapsedMs?.(),
       ...request, planId, replaceQueue: parsed.replaceQueue, rationale: displayThought(parsed.rationale),
-      ...controls, appendIdle, fieldWork, tasks: parsed.tasks, ...conditional,
+      ...controls, appendIdle, fieldWork, tasks: parsed.tasks, ...conditional, ...recovery,
       ...(opening ? { opening: true, openingStock } : {}), ...(response.summary ? { summary: response.summary } : {}),
     });
     return pending;
@@ -815,6 +851,8 @@ export function composeMacroStrategist(options: StrategistOptions,
       parts.push("Only when the requested outcome is achieved, send goalComplete=true with an empty task list and evidence.");
     const continuity = continuityPrompt(buffer);
     if (continuity) parts.push(continuity);
+    if (st.safetyProgress?.reconsider || st.motionProgress && st.motionProgress.status !== "CONTACT")
+      parts.push("The player is reconsidering a stalled method. Check measured movement and safety effects. Prepare a different safe approach or a successor that can start when danger clears.");
     if (preparingTail)
       parts.push("Descent under way. Preserve active controls and set replaceQueue=false. Append independent tasks or idle permissions only. Null onEnd and encounter.");
     if (travel) parts.push("Review the yield of this trip and the best alternative. " + JSON.stringify(travel));
@@ -849,7 +887,9 @@ export function composeMacroStrategist(options: StrategistOptions,
     // Spend this credit once. A distinct departure during the call can
     // leave the player idle again before the next ordinary poll.
     safetyRecovery = false;
-    const response = await invoke(turn, request, purpose);
+    const response = await invoke(turn, request, purpose,
+      !followingRead && st.activeTask?.source === "model" && st.activeTask.id === (st.standby?.job ?? st.delegatedJob)
+        ? st.activeTask.id : undefined);
     if (!response || signal.aborted) return;
     const {call} = response.exchange;
     if (call.name === inspectWorldTool.name && mayInspect) {
@@ -958,6 +998,7 @@ export function composeMacroStrategist(options: StrategistOptions,
           lastTriggerKey = "";
           lastHandledFailedReceiptKey = "";
           lastHandledStallSeq = lastHandledMacroLoopSeq = 0;
+          handledObstruction = false;
           reportedSignals.clear();
           reportedBiomes.clear();
           biomeOrder = undefined;
@@ -968,6 +1009,7 @@ export function composeMacroStrategist(options: StrategistOptions,
           mealReported = false;
           invalidOrder = "";
           hadCover = safetyRecovery = inspectionPending = false;
+          recoveringJob = undefined;
         }
 
         const key = computeTriggerKey(st);
@@ -1017,6 +1059,15 @@ export function composeMacroStrategist(options: StrategistOptions,
         const freshMeal = needsMeal && !mealReported;
         const onLocalIdle = buffer.state === "empty"
           && !(needsMeal && st.activeTask?.kind === "gather_food");
+        // A recovery attempt is not evidence of productive work. Track its
+        // physical receipt separately so a recent keep cannot delay the
+        // first fresh decision if the allowance runs out between polls.
+        if (st.standby && st.activeTask?.source === "model" && st.standby.job === st.activeTask.id)
+          recoveringJob = st.standby.job;
+        if (recoveringJob && st.recentReceipts.some(r => r.id === recoveringJob && r.outcome !== "interrupted")) {
+          if (onLocalIdle) safetyRecovery = true;
+          recoveringJob = undefined;
+        }
         // Escape a stale routine cooldown exactly once when useful cover
         // ends. A new task label or another refusal cannot rearm this credit.
         if (onLocalIdle) {
@@ -1040,6 +1091,12 @@ export function composeMacroStrategist(options: StrategistOptions,
         const freshFailure = Boolean(lastFailedKey && lastFailedKey !== lastHandledFailedReceiptKey);
         const freshStall = Boolean(st.stallAlert?.active && st.stallAlert.seq > lastHandledStallSeq
           && (!st.effort || st.stallAlert.loopDetected || st.effort.owner !== "work" || (st.effort.workTicks ?? 0) >= 40));
+        // Local avoidance and reflexes keep control. Prepare another
+        // method once per sustained obstruction, independent of order IDs.
+        const obstructed = st.safetyProgress?.reconsider === true || !!st.motionProgress
+          && !st.motionProgress.reflex && ["PINNED", "CIRCLING", "GUARDED"].includes(st.motionProgress.status);
+        if (!obstructed) handledObstruction = false;
+        const freshObstruction = obstructed && !handledObstruction;
         const freshMacroLoop = Boolean(st.macroLoopAlert?.active && st.macroLoopAlert.seq > lastHandledMacroLoopSeq);
         const freshDeath = Boolean(st.lastDeath && !st.lastDeath.recovered && st.lastDeath.life > lastHandledDeathLife);
         const visibleHostiles = st.combat?.visibleThreatCount ?? 0;
@@ -1102,9 +1159,9 @@ export function composeMacroStrategist(options: StrategistOptions,
         const newSignal = st.tools?.stable && (newBiome || signals.some(s => !reportedSignals.has(s)));
         const discoveries = journey.discoveries(st);
         const travel = journey.due(st.tick) ? journey.assess(st) : undefined;
-        const urgent = criticalCombat || freshFailure || freshHostileOnset || freshStall || freshMacroLoop || freshDeath || freshMeal;
-        const fast = (memory.pending() || guide?.pending() || firstCriticalCombat || freshHostileOnset || freshStall || freshMacroLoop || freshDeath || freshMeal
-          || onLocalIdle || reconsiderFallback || buffer.exposedChain && schedule.replenish || !!buffer.handoff || !!buffer.routeRisk || !!buffer.lostExit || !!buffer.production
+        const urgent = freshObstruction || criticalCombat || freshFailure || freshHostileOnset || freshStall || freshMacroLoop || freshDeath || freshMeal;
+        const fast = (freshObstruction || memory.pending() || guide?.pending() || firstCriticalCombat || freshHostileOnset || freshStall || freshMacroLoop || freshDeath || freshMeal
+          || onLocalIdle || reconsiderFallback || !!buffer.recovery || buffer.exposedChain && schedule.replenish || !!buffer.handoff || !!buffer.routeRisk || !!buffer.lostExit || !!buffer.production
           || discoveries.length > 0 || newSignal && price === "funded");
         const cooldownMs = fast ? MIN_COOLDOWN_MS
           : criticalCombat ? 16_000 : freshFailure || newSignal || travel || invalidOrder ? 8_000
@@ -1112,7 +1169,7 @@ export function composeMacroStrategist(options: StrategistOptions,
         // Avoid pricing ordinary reserves against transient GUI contents.
         // A final authorized field recipe needs a successor even mid-craft.
         const replenish = schedule.replenish && (st.tools?.stable !== false || !!buffer.discovery || !!buffer.handoff
-          || !!buffer.depositId || !!buffer.lostExit || !!buffer.production || requests === 0);
+          || !!buffer.recovery || !!buffer.depositId || !!buffer.lostExit || !!buffer.production || requests === 0);
         const prefetch = midDescent && !urgent && replenish;
         // An unchanged queue or continuing journey alone is not a reason
         // to poll. Retain the review if a verified climb stops or reverses.
@@ -1121,7 +1178,7 @@ export function composeMacroStrategist(options: StrategistOptions,
         const ascentStopped = !climbing && !!climbingOrder;
         const eligible = transportFailures === 1 || inspectionPending || (!midDescent || urgent || prefetch)
           && (requests === 0 || memory.pending() || guide?.pending() || onLocalIdle || newSignal || travel || !!invalidOrder || freshFailure || freshHostileOnset
-              || replenish || reconsiderFallback || discoveries.length > 0 || (urgent && key !== lastTriggerKey)
+              || freshObstruction || replenish || reconsiderFallback || discoveries.length > 0 || (urgent && key !== lastTriggerKey)
               || ((ascentStopped || !!st.stallAlert?.active || !!st.macroLoopAlert?.active)
                 && now - lastRequestAt >= schedule.reviewMs));
 
@@ -1143,7 +1200,7 @@ export function composeMacroStrategist(options: StrategistOptions,
         // before a routine stock review could arrive. Keep genuine alerts,
         // corrections, retries and all other watch notifications live.
         const hold = eligible && waitMs <= 0 && !awaitingAck && requests > 0
-          && !urgent && !newSignal && !travel && !discoveries.length && !buffer.discovery && !buffer.lostExit
+          && !urgent && !newSignal && !travel && !discoveries.length && !buffer.discovery && !buffer.lostExit && !buffer.recovery
           && !inspectionPending && !transportFailures && !invalidOrder && !guide?.pending()
           && !st.stallAlert?.active && !st.macroLoopAlert?.active && st.effort?.owner !== "safety"
           && planning.coalesce(st, buffer, now, () => memory.pending() ? memory.view().notices : []);
@@ -1161,6 +1218,7 @@ export function composeMacroStrategist(options: StrategistOptions,
             visibleHostilesReported = visibleHostiles > 0;
             if (travel) journey.reported(st);
             lastTriggerKey = key;
+            if (freshObstruction) handledObstruction = true;
             mealReported = needsMeal;
             if (st.tools?.stable) {
               observedPicks = st.tools.pickaxes;

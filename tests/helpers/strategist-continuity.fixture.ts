@@ -48,7 +48,8 @@ const field = { ...nearby, source: "field" };
 const append = { tasks: [{ kind: "craft", target: "furnace", count: 1, x: null, y: null, z: null }] };
 
 async function scenario(name: string, initial: Data,
-    reply: (save: (patch: Data) => Promise<void>, signal: AbortSignal) => Promise<Data | null>, resume = false) {
+    reply: (save: (patch: Data) => Promise<void>, signal: AbortSignal) => Promise<Data | null>, resume = false,
+    ordinary = resume) {
   const dir = join(root, name);
   const mailbox = join(dir, "strategist");
   await mkdir(mailbox, { recursive: true });
@@ -61,7 +62,7 @@ async function scenario(name: string, initial: Data,
   answer = signal => reply(save, signal);
   await save({});
   const strategist = composeMacroStrategist({ model, dir, goal: resume ? "custom" : "diamond",
-    objective: resume ? "Find a fortress" : "", prepareOpening: resume ? "continuation" : false,
+    objective: resume ? "Find a fortress" : "", prepareOpening: resume ? "continuation" : false, immediateWork: ordinary,
     authDirectory: root, signal, assertDisplay() {} }, waitForPoll);
   await strategist.start();
   await poll.promise;
@@ -126,6 +127,38 @@ try {
     await run.stop();
   }
   const tools = { stable: true, pickaxes: 1, pickUses: 90, woodPlanks: 10 };
+  for (const mode of ["diagnostic","revealed","keep","alias","mixed","scoped"]) {
+    const activeTask = { ...route, kind:"explore", target:"seek:passage", count:24 };
+    const other = { ...activeTask, target:"seek:next" };
+    const run = await scenario("standing-" + mode, { activeTask,tools,diagnosticOreReveal:mode==="revealed" },
+      async () => ({ tasks:mode==="keep" ? [] : mode==="alias" ? [activeTask] : mode==="mixed" ? [activeTask,other] : [other],
+        standing:mode==="scoped" ? {radius:9,ticks:300,cuts:0,placements:0} : null }),false,mode!=="diagnostic");
+    const plan = await run.readPlan();
+    if (mode==="alias") assert.deepEqual(plan.intents,[]);
+    else if (mode==="mixed") assert.deepEqual(plan.intents,[{job:plan.planId+"-2",radius:16,ticks:900,cuts:0,placements:0}]);
+    else if (mode==="scoped") assert.deepEqual(plan.intents,[{job:plan.planId+"-1",radius:9,ticks:300,cuts:0,placements:0}]);
+    else assert.equal(plan.intents,undefined);
+    await run.stop();
+  }
+  {
+    let turns = 0;
+    const activeTask = { ...route, id:"recovering" };
+    const run = await scenario("recovery-exhausted", { activeTask, tools,
+      standby: { job:activeTask.id, radius:12, ticksLeft:8, attempts:2, phase:"observing", reason:"checking approach" },
+      effort:{owner:"idle",workTicks:0} }, async () => ++turns === 1 ? {} : append);
+    assert(prompt.includes("expire before your reply"));
+    await run.ack();
+    const ended = { activeTask:null, standby:undefined, recentReceipts:[
+      { ...activeTask, outcome:"partial",tick:28,detail:"no safe continuation" }] };
+    await run.advance(450,ended);
+    assert.equal(turns,2,"a keep must not impose another cooldown on exhausted recovery");
+    const plan = await run.readPlan();
+    assert.equal(plan.basisTick,29);
+    await run.ack();
+    await run.advance(200,ended);
+    assert.equal(turns,2,"the same receipt cannot renew credit");
+    await run.stop();
+  }
   {
     let turns = 0;
     const run = await scenario("passage", { goal: "custom", activeTask: null,
@@ -142,6 +175,7 @@ try {
     assert.equal(start.tasks[0].target, "seek:Nearby exits");
     assert.equal(start.tasks[1].target, "portal_room");
     assert.equal(start.tasks[1].dependsOnPrevious, true);
+    assert.deepEqual(start.intents,[1,2].map(n=>({job:start.planId+"-"+n,radius:16,ticks:900,cuts:0,placements:0})));
     await run.ack();
     const jobs = start.tasks.map((t: Data, i: number) => ({...t,id:start.planId + "-" + (i + 1),source:"model"}));
     await run.advance(250, {activeTask:jobs[0],queuedTasks:[{...jobs[1],prerequisite:jobs[0].id}],canStart:false});
@@ -943,6 +977,22 @@ try {
       await run.advance(4000);
       assert.equal(run.result().requests, 3, "a new encounter can have the same trigger key");
     }
+    await run.stop();
+  }
+
+  for (const [mode, patch] of Object.entries({
+    guard: { safetyProgress: { reconsider:true, stalledTicks:40 } },
+    contact: { motionProgress: { status:"PINNED", reflex:false } },
+    loop: { motionProgress: { status:"CIRCLING", reflex:false } },
+  })) {
+    const run = await scenario("blocked-" + mode, { queuedTasks:[{ ...route,kind:"craft",target:"stick" }] }, async () => ({}));
+    await run.ack();
+    await run.advance(4000, patch);
+    assert.equal(run.result().requests,2,mode);
+    assert(prompt.includes("reconsidering a stalled method"));
+    await run.ack();
+    await run.advance(4000, patch);
+    assert.equal(run.result().requests,2,"a sustained obstruction only wakes the planner once");
     await run.stop();
   }
 

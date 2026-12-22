@@ -416,7 +416,7 @@ class ChannelSwimTest {
                 1, WELL, river, p -> fail("no approach needed")));
             assertTrue(course.preparingSwim());
             assertEquals(HOME.east(11), course.swimTarget(at(0, 0), true, 1, river));
-            if (wet) assertNotNull(course.swimTarget(at(2, 0), false, 8, river));
+            if (wet) assertNotNull(course.swimTarget(at(2, 0), false, true, 8, river));
             var log = TaskRunner.launchTrunk(course, wood, true, 9, site -> HOME.west());
             assertEquals(wet ? null : HOME.west(), log);
             assertEquals(wet, course.swimming());

@@ -4,6 +4,7 @@ import io.gameharness.survival.TaskRunner.Task;
 import java.util.Arrays;
 import java.util.Objects;
 import net.minecraft.util.math.BlockPos;
+import net.minecraft.util.math.Direction;
 import net.minecraft.util.math.Vec3d;
 
 /** Physical travel memory. Reissuing an order neither erases a failure nor counts as progress. */
@@ -110,8 +111,9 @@ final class SurfaceCourse {
 
     final ChannelSwim channel = new ChannelSwim();
     final BankWalk bankWalk = new BankWalk();
+    final Shoreline shoreline = new Shoreline();
     private BlockPos takeoff, landing;
-    private boolean dryApproach;
+    private boolean dryApproach, touchedWater;
     private double across;
     private int waterY;
     private int swimRetry, lastGain;
@@ -125,6 +127,7 @@ final class SurfaceCourse {
         pursuit = takeoff = landing = null;
         channel.reset();
         bankWalk.reset();
+        shoreline.reset();
         leg = null;
         legStart = lastStride = null;
         repairs = 0;
@@ -209,6 +212,7 @@ final class SurfaceCourse {
     }
 
     void crossed() {
+        shoreline.reset();
         clearPocket();
         loopStart = samples;
     }
@@ -457,7 +461,8 @@ final class SurfaceCourse {
             double rad = heading + (i % 2 == 0 ? 1 : -1) * ((i + 1) / 2) * Math.PI / 32;
             if (!allowsWater(origin, rad, tick)) continue;
             BlockPos bank = crossing(feet, rad, probe);
-            if (bank == null || revisits(bank, tick) && ShoreExit.dry(feet, probe)) continue;
+            if (bank == null || ShoreExit.dry(feet, probe)
+                    && (revisits(bank, tick) || !clearsLip(feet, bank, heading, probe))) continue;
             if (destination != null && !ChannelSwim.usefulStop(feet, destination, bank, probe)) continue;
             double actual = Math.atan2(bank.getZ() - feet.getZ(), bank.getX() - feet.getX());
             if (Math.cos(actual - heading) < 0.70 || !allowsWater(origin, actual, tick)
@@ -469,10 +474,26 @@ final class SurfaceCourse {
             break;
         }
         if (landing == null) return false;
-        dryApproach = destination != null && ShoreExit.dry(feet, probe);
+        dryApproach = ShoreExit.dry(feet, probe);
+        touchedWater = false;
         swimDistance = Double.POSITIVE_INFINITY;
         lastGain = tick;
         return true;
+    }
+
+    /** A diagonal across one wet corner can end back on the same beach.
+     * For a very short gap, require onward steps on the requested bearing.
+     * This never rules out an exit for a player already in the water. */
+    private static boolean clearsLip(BlockPos feet, BlockPos bank, double heading, ShoreExit.Probe probe) {
+        double advance = TerrainPassage.gain(feet, bank, heading);
+        if (advance >= 3) return true;
+        for (Direction dir : Direction.Type.HORIZONTAL) {
+            BlockPos next = ShoreExit.tread(bank, dir, probe);
+            if (next != null && TerrainPassage.gain(bank, next, heading) > .25
+                    && TerrainPassage.gain(feet, next, heading) >= 3 - 1e-6
+                    && ShoreExit.continuation(next, heading, probe)) return true;
+        }
+        return false;
     }
 
     private BlockPos crossing(BlockPos feet, double rad, ShoreExit.Probe probe) {
@@ -513,10 +534,22 @@ final class SurfaceCourse {
     }
 
     BlockPos swimTarget(Vec3d pos, boolean dryGround, int tick, ShoreExit.Probe probe) {
+        return swimTarget(pos, dryGround, false, tick, probe);
+    }
+
+    boolean landedAfterSwim(BlockPos feet, BlockPos bank, ShoreExit.Probe probe) {
+        return touchedWater && feet.equals(bank) && ShoreExit.dry(bank, probe);
+    }
+
+    BlockPos swimTarget(Vec3d pos, boolean dryGround, boolean wet, int tick, ShoreExit.Probe probe) {
         if (landing == null) return null;
-        if (!dryGround) dryApproach = false;
+        if (wet) {
+            touchedWater = true;
+            dryApproach = false;
+        }
         double d = Math.hypot(pos.x - landing.getX() - 0.5, pos.z - landing.getZ() - 0.5);
-        if (dryGround && d < 0.8 || d > Math.hypot(landing.getX() - takeoff.getX(), landing.getZ() - takeoff.getZ()) + 2
+        if (dryGround && landing.equals(BlockPos.ofFloored(pos))
+                || d > Math.hypot(landing.getX() - takeoff.getX(), landing.getZ() - takeoff.getZ()) + 2
                 || tick - lastGain >= 36 || !ShoreExit.dry(landing, probe)
                 || !ShoreExit.continuation(landing, across, probe)
                 || !ShoreExit.clearLane(pos, Vec3d.ofBottomCenter(landing), waterY, 0.3, false, probe)) {

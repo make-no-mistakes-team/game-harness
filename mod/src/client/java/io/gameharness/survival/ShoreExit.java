@@ -4,6 +4,8 @@ import java.util.HashMap;
 import java.util.Map;
 import java.util.HashSet;
 import java.util.Set;
+import java.util.function.Consumer;
+import java.util.function.Predicate;
 import net.minecraft.util.math.BlockPos;
 import net.minecraft.util.math.Direction;
 import net.minecraft.util.math.Vec3d;
@@ -43,6 +45,7 @@ final class ShoreExit {
     private BlockPos entry;
     private int entryTick;
     private int glanceUntil, nextGlance;
+    private boolean checkedLaunch;
     private int scanRow;
     private double glanceBearing;
     private BlockPos glanceFrom;
@@ -111,11 +114,18 @@ final class ShoreExit {
 
     /** A few surface samples justify looking at the far lip, never walking into the gap. */
     Vec3d survey(BlockPos feet, double bearing, int tick, Probe probe) {
+        return survey(feet, bearing, tick, probe, false);
+    }
+
+    Vec3d survey(BlockPos feet, double bearing, int tick, Probe probe, boolean boat) {
         if (surveying(tick)) return runout;
-        if (tick < nextGlance) return null;
+        // A newly supplied boat needs a hull-width look even where the
+        // recent survey for a walkable far bank came up empty.
+        boolean newLaunch = boat && !checkedLaunch;
+        if (!newLaunch && tick < nextGlance) return null;
         // A failed look at the same stretch of shore shouldn't turn us back
         // from an inland detour. A different bearing or bank is new evidence.
-        if (glanceFrom != null && tick < nextGlance + 300 && feet.getSquaredDistance(glanceFrom) <= 36
+        if (!newLaunch && glanceFrom != null && tick < nextGlance + 300 && feet.getSquaredDistance(glanceFrom) <= 36
                 && Math.cos(bearing - glanceBearing) > .9) return null;
         double dx = Math.cos(bearing), dz = Math.sin(bearing);
         int samples = 0, distance = 0, level = feet.getY();
@@ -142,7 +152,8 @@ final class ShoreExit {
         }
         if (water == null || samples == 1 && probe.at(water.east()) != Cell.WATER && probe.at(water.west()) != Cell.WATER
                 && probe.at(water.north()) != Cell.WATER && probe.at(water.south()) != Cell.WATER) return null;
-        glanceUntil = tick + 10;
+        checkedLaunch = boat;
+        glanceUntil = tick + (boat ? 16 : 10);
         nextGlance = tick + 100;
         glanceBearing = bearing;
         glanceFrom = feet.toImmutable();
@@ -169,28 +180,38 @@ final class ShoreExit {
     }
 
     static void inspectBand(Vec3d pos, int level, double bearing, int start, Perception sight) {
+        // The normal ray samples air at whole distances. Verify the exact
+        // in-view cells over the nearby launch lane.
+        inspectBand(pos, level, bearing, start, p -> sight.getObserved(p) != null,
+            p -> Perception.isSolidSupport(sight.getObserved(p)),
+            start <= 10 ? sight::inspectWaterline : sight::inspectChannelPoint);
+    }
+
+    static void inspectBand(Vec3d pos, int level, double bearing, int start, Predicate<BlockPos> known,
+                            Predicate<BlockPos> solid, Consumer<Vec3d> cast) {
         double dx = Math.cos(bearing), dz = Math.sin(bearing);
         boolean alongX = Math.abs(dx) >= Math.abs(dz);
         double stride = 1 / Math.max(Math.abs(dx), Math.abs(dz));
-        int width = Math.min(Math.abs(dx), Math.abs(dz)) * stride > 0.25 ? 2 : 1;
+        double slope = Math.min(Math.abs(dx), Math.abs(dz)) * stride;
+        int width = start <= 10 ? BoatCrossing.surveyWidth(slope) : slope > .25 ? 2 : 1;
         for (int row = start; row < start + 3 && row <= 27; row++) {
             double distance = row * stride;
             BlockPos center = BlockPos.ofFloored(pos.x + dx * distance, level, pos.z + dz * distance);
             for (int side = -width; side <= width; side++) {
                 BlockPos p = alongX ? center.add(0, 0, side) : center.add(side, 0, 0);
-                if (sight.getObserved(p) == null) {
+                if (!known.test(p)) {
                     // A ray to the water surface can hit the front lip instead of
                     // the next dry tread. Look at the top of that tread as well.
                     Vec3d base = Vec3d.ofBottomCenter(p);
-                    sight.inspectChannelPoint(base.add(0, 0.88, 0));
-                    if (sight.getObserved(p) == null) sight.inspectChannelPoint(base.add(0, 0.99, 0));
+                    cast.accept(base.add(0, 0.88, 0));
+                    if (!known.test(p)) cast.accept(base.add(0, 0.99, 0));
                 }
                 for (int dy = 1; dy <= 2; dy++) {
                     BlockPos air = p.up(dy);
-                    if (sight.getObserved(air) == null) sight.inspectChannelPoint(Vec3d.ofCenter(air));
+                    if (!known.test(air)) cast.accept(Vec3d.ofCenter(air));
                 }
-                if (Perception.isSolidSupport(sight.getObserved(p.up())) && sight.getObserved(p.up(3)) == null) {
-                    sight.inspectChannelPoint(Vec3d.ofCenter(p.up(3)));
+                if (solid.test(p.up()) && !known.test(p.up(3))) {
+                    cast.accept(Vec3d.ofCenter(p.up(3)));
                 }
             }
         }

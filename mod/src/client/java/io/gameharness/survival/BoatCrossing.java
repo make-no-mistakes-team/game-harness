@@ -52,6 +52,13 @@ final class BoatCrossing {
     String failure() { return failure; }
     BlockPos arrival() { return arrival; }
 
+    /** A player can stand anywhere in the launch cell. In each row the
+     * hull extends half a width sideways and sweeps up to another whole
+     * row plus half a width along the oblique bearing. */
+    static int surveyWidth(double slope) {
+        return (int) Math.ceil(HALF_WIDTH + (1 + HALF_WIDTH) * slope);
+    }
+
     static Launch channelLaunch(Vec3d pos, BlockPos bank, int waterY, ShoreExit.Probe probe) {
         double dx = bank.getX() + 0.5 - pos.x, dz = bank.getZ() + 0.5 - pos.z;
         double distance = Math.hypot(dx, dz);

@@ -6072,8 +6072,8 @@ final class TaskRunner {
             exploreForResources(player, world, tick, "skirting terrain toward surface waypoint");
             return true;
         }
-        if ((active.kind() == TaskKind.NAVIGATE || active.kind() == TaskKind.EYE)
-                && !route.hasPlan() && tryBoatCrossing(player, world, tick, direct)) return true;
+        if (boatJourney(active, overlandWaypoint) && !route.hasPlan()
+                && tryBoatCrossing(player, world, tick, direct)) return true;
         Pathfinder.Goal waypoint = Pathfinder.Goal.nearXZ(dest.getX(), dest.getZ(), range);
         // A partial approach cannot spend blocks. The crossing planner
         // below handles a funded bridge to observed land if needed.
@@ -11281,14 +11281,16 @@ final class TaskRunner {
         }
         boolean progressing = !player.isOnGround() || route.isMidPillar() || passage.advancing(player.getBlockPos(), tick);
         RouteExecutor.Status result = progressing && route.hasPlan() ? route.tick(tick, false) : RouteExecutor.Status.STUCK;
+        boolean alongBank = course.shoreline.owns(passagePlan);
         if (result == RouteExecutor.Status.RUNNING) {
-            statusText = passage.leavingCover() ? "walking back out from under the overhang"
+            statusText = alongBank ? course.shoreline.status()
+                : passage.leavingCover() ? "walking back out from under the overhang"
                 : "crossing to observed land at " + site.toShortString();
             return true;
         }
         // A disproved edge isn't a disproved destination. Try one complete route
         // around the newly retired step, without restarting the passage budget.
-        if (result == RouteExecutor.Status.INVALIDATED && !passage.leavingCover()
+        if (result == RouteExecutor.Status.INVALIDATED && !alongBank && !passage.leavingCover()
                 && player.isOnGround() && passage.retryEdge()) {
             boolean climbing = belowSurfaceRim(player);
             var stock = SurfaceCrossing.supply(player.getInventory(), climbing, queue);
@@ -11770,9 +11772,14 @@ final class TaskRunner {
             && (terrainTask() || active != null && active.kind() == TaskKind.COLLECT_DROPS);
     }
 
+    static boolean boatJourney(Task task, boolean overland) {
+        return task != null && (task.kind() == TaskKind.EXPLORE || overland
+            && (task.kind() == TaskKind.NAVIGATE || task.kind() == TaskKind.EYE));
+    }
+
     /** Give the requested channel a look before a dry detour can turn us back uphill. */
     private boolean trySurfaceChannel(ClientPlayerEntity player, ClientWorld world, int tick) {
-        if (active == null || active.kind() == TaskKind.FILL_WATER || active.kind() != TaskKind.EXPLORE && !overlandWaypoint
+        if (changingPlan || dispatchStopped || !boatJourney(active, overlandWaypoint)
                 || !player.isOnGround() || player.isTouchingWater() || player.hasVehicle()
                 || shoreExit.active() || crossing.active() || course.swimming() || route.hasPlan()
                 || passage.target() != null || ledgeExit != null || hunt.committed(tick) || motor.isMining()
@@ -11784,11 +11791,38 @@ final class TaskRunner {
         if (waypoint != null && Math.hypot(waypoint.getX() - player.getX(), waypoint.getZ() - player.getZ())
                 <= Math.max(active.kind() == TaskKind.EYE ? eyes.leg().radius() : active.count(), 2.5) + 8) return false;
         double bearing = surfaceBearing(player);
-        if (shoreExit.avoidsReturn(tick, bearing) || !course.allowsWater(player.getPos(), bearing, tick)
-                || reflexes.flood.near(player.getBlockPos()) || isUndergroundOrRoofed(player, world)
-                || atLedge(player)) return false;
-        return shoreExit.survey(player.getBlockPos(), bearing, tick, this::channelCell) != null
-            && tryChannelSwim(player, tick, bearing);
+        BlockPos feet = player.getBlockPos();
+        if (shoreExit.avoidsReturn(tick, bearing) || reflexes.flood.near(feet)
+                || isUndergroundOrRoofed(player, world)) return false;
+        boolean wide = (waypoint != null || ResourceExpedition.directed(active)
+                && expedition.hasBearing() && !expedition.reached())
+            && channelCondition(player, tick).ready() && ShoreExit.dry(feet, this::swimCell)
+            && Shoreline.wide(feet, bearing, this::channelCell);
+        if (!wide && atLedge(player)) return false;
+        // A newly equipped boat or a real landing always beats more walking
+        // along the same edge, even if a recent look has not expired.
+        boolean boat = SafeDescent.countBoats(player) > 0;
+        if (course.allowsWater(player.getPos(), bearing, tick)
+                && (wide || shoreExit.survey(feet, bearing, tick, this::channelCell, boat) != null)
+                && tryChannelSwim(player, tick, bearing)) return true;
+        if (!wide) return false;
+        var shore = course.shoreline;
+        var walk = shore.approach(pathfinder, perception, player, feet, bearing, boat, tick, this::swimCell,
+            p -> !passage.avoids(p, tick) && !course.revisits(p, tick) && !behindRetreat(feet, p)
+                && !shoreExit.avoidsReturn(tick, Math.atan2(p.getZ() - feet.getZ(), p.getX() - feet.getX())));
+        if (walk != null) {
+            shoreExit.cancelSurvey();
+            sideStepUntil = replanCooldown = overlandDetourUntil = 0;
+            passage.begin(feet, walk.bestNode(), tick);
+            passagePlan = walk;
+            route.setPlan(walk);
+            if (tracer != null) tracer.event("terrain_passage", "target", walk.bestNode().toShortString(),
+                "placements", 0, "cuts", 0, "from", feet.toShortString());
+            return continuePassage(player, tick);
+        }
+        if (!shore.blocked()) return false;
+        finishActive(active.kind() == TaskKind.EXPLORE ? "partial" : "blocked", shore.report(), tick);
+        return true;
     }
 
     private ChannelSwim.Condition channelCondition(ClientPlayerEntity player, int tick) {
@@ -12009,7 +12043,7 @@ final class TaskRunner {
                 channelObjective(requested) ? requested : null)) {
             if (wet || hunt.committed(tick) || escapeHeading != null && tick - escapedAt < 100
                     || !course.allowsWater(player.getPos(), heading, tick)) return false;
-            if (active != null && (active.kind() == TaskKind.EXPLORE || overlandWaypoint)
+            if (boatJourney(active, overlandWaypoint)
                     && tryBoatCrossing(player, client.world, tick, heading)) return true;
             return surveyRunout(player, heading, tick);
         }
@@ -12063,9 +12097,9 @@ final class TaskRunner {
             if (prepareChannel(player, bank, tick)) return true;
             if (!course.swimming()) return false;
         }
-        BlockPos target = course.swimTarget(player.getPos(), grounded, tick, this::channelCell);
+        BlockPos target = course.swimTarget(player.getPos(), grounded, player.isTouchingWater(), tick, this::channelCell);
         if (target == null) {
-            if (grounded && Math.hypot(bank.getX() + 0.5 - player.getX(), bank.getZ() + 0.5 - player.getZ()) < 0.8) {
+            if (grounded && course.landedAfterSwim(player.getBlockPos(), bank, this::channelCell)) {
                 shoreExit.land(bank, course.swimBearing(), tick);
                 return leaveWater(player, tick);
             }
@@ -12682,7 +12716,8 @@ final class TaskRunner {
     }
 
     private boolean tryBoatCrossing(ClientPlayerEntity player, ClientWorld world, int tick, double bearing) {
-        if (caveJourney.active() || hunt.committed(tick)) return false;
+        if (changingPlan || dispatchStopped || caveJourney.active() || hunt.committed(tick)
+                || escapeHeading != null && tick - escapedAt < 100) return false;
         if (!crossing.ready(tick) || player.hasVehicle() || course.excludesLaunch(player.getPos(), tick)
                 || !player.isTouchingWater() && (!player.isOnGround() || route.hasPlan())
                 || !perception.visibleHostiles().isEmpty() || perception.hasIncomingArrow()
@@ -12697,7 +12732,8 @@ final class TaskRunner {
 
     private boolean surveyRunout(ClientPlayerEntity player, double bearing, int tick) {
         if (!perception.visibleHostiles().isEmpty()) return false;
-        Vec3d runout = shoreExit.survey(player.getBlockPos(), bearing, tick, this::channelCell);
+        Vec3d runout = shoreExit.survey(player.getBlockPos(), bearing, tick, this::channelCell,
+            SafeDescent.countBoats(player) > 0);
         if (runout == null) return false;
         statusText = "checking the far bank for a way inland";
         motor.lookAtPoint(shoreExit.focus(player.getPos()), Motor.LookMode.NORMAL);
@@ -12768,8 +12804,8 @@ final class TaskRunner {
         if (player.isTouchingWater() && tryFloatingMeal(player, tick)) return true;
         if (player.isTouchingWater() && !shoreExit.active() && tryChannelSwim(player, tick, waterBearing(player))) return true;
         if (player.isTouchingWater()) course.enteredWater(player.getPos(), tick);
-        if (player.isTouchingWater() && active != null && (!shoreExit.active() || shoreExit.inChannel() && tick % 8 == 0)
-                && (active.kind() == TaskKind.EXPLORE || active.kind() == TaskKind.NAVIGATE && overlandWaypoint)
+        if (player.isTouchingWater() && (!shoreExit.active() || shoreExit.inChannel() && tick % 8 == 0)
+                && boatJourney(active, overlandWaypoint)
                 && tryBoatCrossing(player, world, tick, waterBearing(player))) return true;
         if (shoreExit.active() || player.isTouchingWater() && !isUndergroundOrRoofed(player, world)) {
             return leaveWater(player, tick);
@@ -12803,7 +12839,7 @@ final class TaskRunner {
         if (active != null && active.kind() == TaskKind.NAVIGATE && active.pos() != null) {
             return Math.atan2(active.pos().getZ() + 0.5 - player.getZ(), active.pos().getX() + 0.5 - player.getX());
         }
-        return active != null && active.kind() == TaskKind.EXPLORE ? surfaceBearing(player) : course.bearingOr(exploreHeadingRad);
+        return boatJourney(active, overlandWaypoint) ? surfaceBearing(player) : course.bearingOr(exploreHeadingRad);
     }
 
     private ShoreExit.Probe bankChoices(ClientPlayerEntity player) {

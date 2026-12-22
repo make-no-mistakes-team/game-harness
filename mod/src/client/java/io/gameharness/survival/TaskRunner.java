@@ -8235,12 +8235,36 @@ final class TaskRunner {
         return false;
     }
 
+    // A sight check does not move toward the shooter or authorize an attack.
+    // The last seen Blaze can be over fire or a gap. Check our own stance.
+    static Vec3d guardedLook(LootOrder work, Vec3d from, int tick, boolean otherUse, boolean safe,
+                             List<CombatPlanner.ThreatInfo> threats) {
+        if (otherUse || !safe || work.blaze == null || work.interruptedDrop() != null) return null;
+        for (var t : threats) {
+            if (t.occluded() && t.kind() == CombatPlanner.ThreatKind.BLAZE) continue;
+            if (t.firingLine() || t.blastRisk() || t.tridentRisk() || t.dist() <= 12) return null;
+        }
+        return work.blaze.lookAfterDefense(from, tick);
+    }
+
     private boolean lookAfterDefense(ClientPlayerEntity player, int tick) {
         if (!player.isOnGround() || player.isTouchingWater() || player.isInLava() || player.isOnFire()
-                || player.hasVehicle() || player.isUsingItem() || perception.hasIncomingArrow()) return false;
-        Vec3d point = loot.lookAfterDefense(player.getPos(), tick);
-        if (point == null || !safeQuarry(player, BlockPos.ofFloored(point))) return false;
+                || player.hasVehicle() || perception.hasIncomingArrow() || changingPlan || dispatchStopped) return false;
         var drop = loot.interruptedDrop();
+        Vec3d point;
+        if (drop == null && loot.blaze != null) {
+            if (loot.owner != active || physicalOrder() != active) return false;
+            var feet = perception.walkingFeet(player);
+            point = guardedLook(loot, player.getPos(), tick,
+                player.isUsingItem() && !player.getActiveItem().isOf(Items.SHIELD),
+                !reflexes.flood.near(feet) && LavaSurvey.tread(perception, feet)
+                    && LavaSearch.safeColumn(perception, feet), perception.activeThreats(player));
+            if (point == null) return false;
+        } else {
+            if (player.isUsingItem()) return false;
+            point = loot.lookAfterDefense(player.getPos(), tick);
+            if (point == null || !safeQuarry(player, BlockPos.ofFloored(point))) return false;
+        }
         if (drop != null) {
             var refused = refusedPockets.get(drop.id());
             if (ignoredDrops.contains(drop.id()) || refused != null && refused.holds(player.getBlockPos(), tick)

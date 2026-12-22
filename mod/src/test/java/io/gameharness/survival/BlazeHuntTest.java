@@ -76,6 +76,32 @@ final class BlazeHuntTest {
         assertTrue(BlazeHunt.equipped(CombatStance.DEFENSIVE, 20, 17, 8, true));
     }
 
+    @Test void checkingTheBearingAfterDefenseDoesNotRenewMovementOrCombat() {
+        var hunt = new BlazeHunt();
+        var pursuit = new HuntPursuit();
+        var shooter = blaze(17, .5, 9.5, false, HERE);
+        var point = HERE.add(0, 0, 9);
+        pursuit.sight(17, point, 0, false);
+        choose(hunt, 0, HERE, List.of(shooter), false, false, null, HALL);
+        hunt.rememberBearing(List.of(shooter), 175);
+        pursuit.retire(181);
+        for (int tick = 182; tick < 198; tick++) {
+            assertEquals(point.add(0, .9, 0), hunt.lookAfterDefense(HERE, tick));
+            assertFalse(pursuit.accepts(17, tick));
+            assertFalse(pursuit.tracking());
+            assertTrue(hunt.exhausted(tick));
+            assertNull(choose(hunt, tick, HERE, List.of(shooter), false, false, null, HALL));
+        }
+        var hidden = new ThreatInfo(17, ThreatKind.BLAZE, .5, 65, 9.5, 0, 0, 0, 9, 0, false, true, true, 6);
+        hunt.rememberBearing(List.of(hidden), 198);
+        assertNull(hunt.lookAfterDefense(HERE, 198));
+        hunt.rememberBearing(List.of(shooter), 199);
+        assertNull(hunt.lookAfterDefense(HERE, 260));
+        hunt.rememberBearing(List.of(shooter), 261);
+        hunt.collected();
+        assertNull(hunt.lookAfterDefense(HERE, 262));
+    }
+
     @Test void approachAnElevatedShooterOnObservedTerracesBeforeTheFinalStanceIsVisible() {
         var hunt = new BlazeHunt();
         var at = HERE;

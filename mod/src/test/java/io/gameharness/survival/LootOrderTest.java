@@ -35,6 +35,24 @@ final class LootOrderTest {
         assertTrue(runner.applyModelPlan(List.of(tasks), false, true, null, 0, 10, Set.of()).accepted());
     }
 
+    @Test void aLostBlazeAllowsOneStationaryLookEvenAfterMovementExpired() {
+        var work = new LootOrder(order("hunt", HUNT_ENTITY, "blaze", 1), this::count, 1);
+        var visible = new CombatPlanner.ThreatInfo(7, CombatPlanner.ThreatKind.BLAZE,
+            11, 2, 0, 0, 0, 0, 11.2, 0, false, false, false, 0);
+        work.blaze.rememberBearing(List.of(visible), 100);
+        assertNull(TaskRunner.guardedLook(work, Vec3d.ZERO, 101, false, true, List.of(visible)));
+        assertNull(TaskRunner.guardedLook(work, Vec3d.ZERO, 102, true, true, List.of()));
+        assertNull(TaskRunner.guardedLook(work, Vec3d.ZERO, 103, false, false, List.of()));
+        assertNotNull(TaskRunner.guardedLook(work, Vec3d.ZERO, 120, false, true, List.of()));
+        assertNotNull(TaskRunner.guardedLook(work, Vec3d.ZERO, 135, false, true, List.of()));
+        assertNull(TaskRunner.guardedLook(work, Vec3d.ZERO, 136, false, true, List.of()));
+        assertFalse(work.pursuit.tracking());
+        work.blaze.rememberBearing(List.of(visible), 140);
+        work.sight(Items.BLAZE_ROD, 10, new Vec3d(2, 0, 1), 141, this::count);
+        work.defense(142);
+        assertNull(TaskRunner.guardedLook(work, Vec3d.ZERO, 143, false, true, List.of()));
+    }
+
     @Test void keepingAnAirborneActionDoesNotAuthorizeAnotherOffensiveShot() throws ReflectiveOperationException {
         var hunt = order("hunt", HUNT_ENTITY, "blaze", 2);
         var current = TaskRunner.class.getDeclaredField("active");

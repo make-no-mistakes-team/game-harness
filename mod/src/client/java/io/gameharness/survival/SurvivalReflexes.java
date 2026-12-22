@@ -531,6 +531,9 @@ final class SurvivalReflexes {
             || (primary != null && (threatLocated || recentlyHurt || !retreat.handingOff(currentTick)));
 
         Vec3d volley = pursuit.blaze.bearing(currentTick);
+        if (blazeClaim != null && encounter == null && (hasNearbyThreat || volley != null)
+                && blazeClaim.owner == huntOrder && blazePermit.getAsBoolean())
+            blazeClaim.blaze.rememberBearing(threats, currentTick);
         if (crossing != null && !fleeLatched && !blast && retreat.tridentSource() == null
                 && !recentlyHurt && player.getHealth() >= 16 && player.getHungerManager().getFoodLevel() > 6
                 && !burning && !player.isTouchingWater() && !player.hasVehicle() && Motor.isShieldReady(player)

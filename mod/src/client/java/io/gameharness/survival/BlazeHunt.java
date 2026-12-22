@@ -22,6 +22,25 @@ final class BlazeHunt {
     final BlazeAccess access = new BlazeAccess();
     private int siteStart = -1, lastSeen = -100, lastFocus = -1, checks, retries;
     private Vec3d failedAt;
+    private Vec3d bearing;
+    private int bearingTick, lookUntil = -1;
+
+    /** A defensive turn can outlast the pursuit timer. Retain only the
+     * direction to inspect. Never bind a new quarry or renew an approach. */
+    void rememberBearing(List<ThreatInfo> hazards, int tick) {
+        var seen = hazards.stream().filter(t -> !t.occluded() && t.kind() == ThreatKind.BLAZE && t.firingLine())
+            .min(java.util.Comparator.comparingDouble(ThreatInfo::dist)).orElse(null);
+        if (seen == null) return;
+        bearing = new Vec3d(seen.x(), seen.y() + .9, seen.z());
+        bearingTick = tick;
+        lookUntil = -1;
+    }
+
+    Vec3d lookAfterDefense(Vec3d from, int tick) {
+        if (bearing == null || tick - bearingTick > 60 || from.squaredDistanceTo(bearing) > 28 * 28) return null;
+        if (lookUntil < 0) lookUntil = tick + 16;
+        return tick < lookUntil ? bearing : null;
+    }
 
     /** A spawner is a place to return to, not a grant to follow a hidden
      * entity. Direct hunts may acquire a different visible Blaze after
@@ -65,11 +84,13 @@ final class BlazeHunt {
     boolean watching(int tick) { return tick == watchingAt; }
 
     void defeated(int tick) {
+        bearing = null;
         progress = tick;
         target = -1;
     }
 
     void collected() {
+        bearing = null;
         started = watchStart = target = siteStart = -1;
         failedAt = null;
         checks = retries = 0;

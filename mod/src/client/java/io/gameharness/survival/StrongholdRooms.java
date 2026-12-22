@@ -319,9 +319,11 @@ final class StrongholdRooms {
             && (!(floor instanceof StairsBlock) && !(floor instanceof SlabBlock) || player.horizontalCollision);
         status = (choice.returning() ? "returning to an unexplored branch at " : "following the passage toward ")
             + choice.destination().toShortString();
-        boolean onward = choice.returning() && !next.equals(choice.destination()) && !jump && next.getY() == feet.getY();
+        var ahead = RoomTrail.edge(next, live.direction(), sight::remembered);
+        boolean onward = !jump && next.getY() == feet.getY() && (!next.equals(choice.destination())
+            || ahead != null && ahead.action() == RoomTrail.Action.WALK && ahead.at().getY() == feet.getY());
         if (onward) motor.lookAlongTravel(live.direction().getPositiveHorizontalDegrees(), 10,
-            Math.max(1, feet.getManhattanDistance(choice.destination())));
+            Math.max(2, feet.getManhattanDistance(choice.destination())));
         if (next.getY() < feet.getY()) motor.moveToLanding(next);
         else motor.moveToward(RoomTrail.crossing(next, sight.remembered(next)), false, jump, false, !onward);
         return null;

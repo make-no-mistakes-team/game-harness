@@ -136,6 +136,36 @@ final class WorldMemoryTest {
         assertTrue(map.nearby(AT,Integer.MAX_VALUE).contains(far));
     }
 
+    @Test void rotatingViewsPreserveEveryFrameAcrossHundredsOfSections(@TempDir Path path) throws Exception {
+        var samples=new Seen[600];
+        for(int i=0;i<samples.length;i++)
+            samples[i]=new Seen(AT.plus(16*(i%10),16*((i/10)%6),16*(i/60)),AIR);
+        try(var writer=new WorldArchive(path)) {
+            for(int t=1;t<=512;t++) {
+                writer.record(view(t,samples));
+                if(t%8==0)Thread.sleep(8);
+            }
+        }
+        try(var input=new DataInputStream(new GZIPInputStream(Files.newInputStream(path.resolve("history.gz"))))) {
+            input.readInt();
+            for(int t=1;t<=512;t++) {
+                assertEquals(t,input.readInt());
+                input.readInt();input.readInt();
+                assertEquals(HOME,input.readUTF());
+                assertEquals(0,input.readInt());
+                assertEquals(samples.length,input.readInt());
+                for(int n=0;n<samples.length;n++) {
+                    input.skipNBytes(12);
+                    int code=input.readInt();
+                    if(code<0) {input.readUTF();input.readUTF();input.readDouble();}
+                    else assertEquals(0,code);
+                }
+            }
+            assertEquals(-1,input.readInt());
+            assertEquals(-1,input.read());
+        }
+    }
+
     @Test void durableRestoreNeverPromotesOldFactsOrOverwritesANewerObservation(@TempDir Path root) throws Exception {
         var path = root.resolve("branch");
         try (var map = new WorldMemory(path)) {

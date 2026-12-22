@@ -41,7 +41,21 @@ final class WorldArchive implements AutoCloseable {
     private final Thread worker;
     private volatile Throwable failure;
     private int outstanding;
-    private final LinkedHashMap<Key, Map<Integer,Voxel>> sections = new LinkedHashMap<>(128, .75f, true);
+    // Keep an entire viewing volume resident without a boxed map
+    // entry for every air sample. At most 32 MiB of compressed object
+    // references for the cell arrays. Reads get detached snapshots.
+    private static final int CAPACITY=2048;
+    private static final class Section {
+        final Voxel[] blocks=new Voxel[WorldMemory.SIZE];
+        final BitSet known=new BitSet(WorldMemory.SIZE);
+        void put(int i,Voxel value) {blocks[i]=value;known.set(i);}
+        Map<Integer,Voxel> snapshot() {
+            var copy=new HashMap<Integer,Voxel>();
+            for(int i=known.nextSetBit(0);i>=0;i=known.nextSetBit(i+1))copy.put(i,blocks[i]);
+            return copy;
+        }
+    }
+    private final LinkedHashMap<Key,Section> sections = new LinkedHashMap<>(128, .75f, true);
     private final java.util.Set<Key> dirty = new java.util.HashSet<>();
 
     WorldArchive(Path directory) {
@@ -98,14 +112,14 @@ final class WorldArchive implements AutoCloseable {
             var pending = Files.createFile(directory.resolve("pending"));
             try (var file = Files.newOutputStream(directory.resolve("history.gz"),
                     StandardOpenOption.CREATE,StandardOpenOption.APPEND,LinkOption.NOFOLLOW_LINKS);
-                    var log = new DataOutputStream(new GZIPOutputStream(new BufferedOutputStream(file),65536,true))) {
+                    var log = new DataOutputStream(new BufferedOutputStream(new GZIPOutputStream(new BufferedOutputStream(file),65536,true),65536))) {
                 log.writeInt(MAGIC);
                 int pendingFrames = 0;
                 for (;;) {
                     Command cmd = inbox.take();
                     if (cmd == FINISH) break;
                     if (cmd instanceof Request request) {
-                        var cells = Map.copyOf(section(request.key));
+                        var cells = section(request.key).snapshot();
                         results.add(new Loaded(request.key,request.token,cells));
                     } else if (cmd instanceof Query query) {
                         matches.add(new Result(query, locate(query)));
@@ -147,7 +161,7 @@ final class WorldArchive implements AutoCloseable {
         log.writeInt(frame.samples.size());
         var palette = new HashMap<Voxel,Integer>();
         Key last = null;
-        Map<Integer,Voxel> cells = null;
+        Section cells = null;
         for (Seen seen : frame.samples) {
             Cell p = seen.cell();
             Voxel block = seen.block();
@@ -166,7 +180,7 @@ final class WorldArchive implements AutoCloseable {
                 last = key;
             }
             int i = WorldMemory.index(p);
-            Voxel old = cells.get(i);
+            Voxel old = cells.blocks[i];
             Voxel next = WorldMemory.reconcile(old,block);
             if (!next.equals(old)) {
                 cells.put(i,next);
@@ -197,9 +211,12 @@ final class WorldArchive implements AutoCloseable {
         return !WorldMemory.contact(block) && block.surface() != Scene.Surface.AIR;
     }
 
-    private static BitSet mask(Map<Integer,Voxel> blocks, String id) {
+    private static BitSet mask(Section section, String id) {
         var cells = new BitSet();
-        blocks.forEach((i,b) -> { if (named(b) && id.equals(b.id())) cells.set(i); });
+        for(int i=section.known.nextSetBit(0);i>=0;i=section.known.nextSetBit(i+1)) {
+            var b=section.blocks[i];
+            if(named(b) && id.equals(b.id()))cells.set(i);
+        }
         return cells;
     }
 
@@ -257,14 +274,14 @@ final class WorldArchive implements AutoCloseable {
         }
     }
 
-    private Map<Integer,Voxel> section(Key key) throws IOException {
+    private Section section(Key key) throws IOException {
         var existing = sections.get(key);
         if (existing != null) return existing;
-        if (sections.size() >= 128) {
+        if (sections.size() >= CAPACITY) {
             var evicted = sections.pollFirstEntry();
             write(evicted.getKey(),evicted.getValue());
         }
-        var blocks = new HashMap<Integer,Voxel>();
+        var blocks = new Section();
         Path path = location(key);
         try (var raw = Files.newInputStream(path,LinkOption.NOFOLLOW_LINKS);
                 var input = new DataInputStream(new GZIPInputStream(new BufferedInputStream(raw)))) {
@@ -277,7 +294,7 @@ final class WorldArchive implements AutoCloseable {
             for (int j=0; j<size; j++) {
                 int i = input.readUnsignedShort();
                 int code = input.readUnsignedShort();
-                if (code > added || i >= WorldMemory.SIZE || blocks.containsKey(i))
+                if (code > added || i >= WorldMemory.SIZE || blocks.known.get(i))
                     throw new IOException("Invalid cell index");
                 if (code == added) palette[added++] = readBlock(input);
                 blocks.put(i,palette[code]);
@@ -287,13 +304,15 @@ final class WorldArchive implements AutoCloseable {
             // No such section was observed in this branch.
         }
         var names = new java.util.HashSet<String>();
-        for (var block : blocks.values()) if (named(block)) names.add(block.id());
+        for (var block : blocks.blocks) if (block!=null && named(block)) names.add(block.id());
         previousNames.put(key,names);
         sections.put(key,blocks);
         return blocks;
     }
 
-    private void write(Key key, Map<Integer,Voxel> blocks) throws IOException {
+    private void write(Key key, Section section) throws IOException {
+        if(!dirty.contains(key)){previousNames.remove(key);return;}
+        var blocks=section.snapshot();
         updateIndex(key,blocks);
         if (!dirty.remove(key)) return;
         var temp = Files.createTempFile(directory, "section-", ".tmp");

@@ -1,0 +1,383 @@
+package io.gameharness.player;
+
+import java.util.ArrayList;
+import java.util.HashMap;
+import java.util.HashSet;
+import java.util.LinkedHashMap;
+import java.util.List;
+import java.util.Map;
+import java.util.Set;
+import static io.gameharness.player.Frame.Action.*;
+import static io.gameharness.player.Frame.Mode.*;
+
+/**
+ * The one owner of playable intentions. Only measured changes can refresh
+ * the progress clock. The next frame is never contingent on a model call.
+ */
+public final class Executive implements AutoCloseable {
+    public record Decision(Frame frame,String method,String reason,String effect,String hold,
+                           String recipe,Cell target,List<Deliberation.Option> choices,List<String> rejected) {}
+    private record Failure(int until,String cause) {}
+    private final WorldMemory memory;
+    private final Deliberation planner;
+    private final RouteSearch search;
+    private final Barter barter=new Barter();
+    private final Tactics defense = new Tactics();
+    private final Map<Cell,Integer> avoid = new HashMap<>();
+    private final LinkedHashMap<Cell,Integer> viewed = new LinkedHashMap<>();
+    private final Map<String,Failure> failures = new HashMap<>();
+    private final Set<String> constraints;
+    private Policy policy;
+    private Scene previous;
+    private Decision last;
+    private final ArrayList<String> rejected = new ArrayList<>();
+    private List<Deliberation.Option> candidates=List.of();
+    private String current="", advice="";
+    private int adviseUntil, committedAt, evaluated=-100, lastProgress;
+    private String effect="";
+    private Cell expected, focus;
+    private double bestDistance;
+    private int stepStart, scan, nextScan;
+    private Point look;
+    private final HashSet<Cell> walked = new HashSet<>();
+    private Navigation.Route leg;
+    private int legIndex;
+    private Cell destination;
+    private String blocked="";
+    private int visit,life;
+    private String dimension;
+    private int revision;
+
+    public Executive(WorldMemory memory,String label,Set<String> limits) {
+        this.memory=memory;
+        constraints=Set.copyOf(limits);
+        planner=new Deliberation(memory);
+        search=new RouteSearch();
+        policy=initial(label);
+    }
+
+    private Policy initial(String label) {
+        var want = switch(label) {
+            case "wooden_pickaxe","stone_pickaxe","iron_pickaxe","diamond","diamond_pickaxe" -> Policy.Want.STOCK;
+            default -> Policy.Want.EXPLORE;
+        };
+        return new Policy(0,List.of(new Policy.Goal(want,label,1,null,60)),constraints,Map.of(),Map.of());
+    }
+
+    public String currentSubject() {
+        for(var c:candidates)if(c.id().equals(current))return c.subject();
+        return null;
+    }
+    Smelting heat() { return planner.heat; }
+    public Policy policy() {return policy;}
+    public int revision() {return revision;}
+    public int stalled(int tick) {return Math.max(0,tick-lastProgress);}
+    public List<Deliberation.Landmark> landmarks(Scene s) {return planner.landmarks(s);}
+    public boolean accept(Policy proposal) {
+        if (proposal==null || proposal.revision()<=revision || proposal.goals().isEmpty() || proposal.goals().size()>8)
+            return false;
+        for(var g:proposal.goals()) if(g==null || g.want()==null || g.count()<1 || g.count()>4096
+            || g.priority()<1 || g.priority()>100 || g.subject()==null || !g.subject().matches("[a-z][a-z0-9_]{0,63}")
+            || (g.want()==Policy.Want.REACH)!=(g.at()!=null)
+            || g.at()!=null && memory.lastSeen(g.at())<0) return false;
+        if(proposal.reserve().values().stream().anyMatch(n->n<0||n>4096)
+            || proposal.preference().values().stream().anyMatch(n->!Double.isFinite(n)||Math.abs(n)>1))return false;
+        var banned=new HashSet<>(constraints);
+        banned.addAll(proposal.forbidden());
+        var next=new Policy(proposal.revision(),proposal.goals(),banned,proposal.reserve(),proposal.preference());
+        if (!policy.goals().equals(next.goals()) || !policy.forbidden().equals(next.forbidden())
+                || !policy.reserve().equals(next.reserve())) {
+            evaluated=-100;current="";clearRoute();
+        }
+        revision=proposal.revision();policy=next;
+        advice="";
+        return true;
+    }
+
+    public void recommend(String id,double confidence,int basis) {
+        if (previous==null || basis>previous.tick() || previous.tick()-basis>24 || !Double.isFinite(confidence)
+            || confidence<.5 || confidence>1 || candidates.stream().noneMatch(o->o.id().equals(id))) return;
+        advice=id;
+        adviseUntil=basis+24;
+    }
+
+    private void clearRoute() {
+        leg=null;legIndex=0;expected=destination=focus=null;look=null;nextScan=0;
+    }
+
+    private void resetScope(Scene s) {
+        boolean changing=dimension!=null;
+        avoid.clear();viewed.clear();failures.clear();walked.clear();defense.reset();
+        barter.reset();planner.heat.reset();
+        current=advice="";scan=0;clearRoute();last=null;previous=null;evaluated=-100;
+        life=s.life();visit=s.visit();dimension=s.dimension();lastProgress=s.tick();
+        if (revision>0 && changing) {
+            var durable=policy.goals().stream().filter(g->g.at()==null).toList();
+            policy=new Policy(revision,durable,policy.forbidden(),policy.reserve(),policy.preference());
+        }
+    }
+
+    private void settle(Scene s) {
+        effect="";
+        if(previous==null || last==null)return;
+        if(!s.menu() && !previous.menu()) {
+            for(var e:s.inventory().entrySet()) if(e.getValue()>previous.count(e.getKey())) {
+                effect="gained "+e.getKey();break;
+            }
+        }
+        if(s.food()>previous.food())effect="ate";
+        if(last.frame().action()==MINE && last.frame().block()!=null) {
+            var v=memory.read(last.frame().block());
+            if(v!=null && v.clear() && memory.lastSeen(last.frame().block())>=s.tick()-1)
+                effect="removed observed block";
+        }
+        if(expected!=null && last.frame().move()!=null) {
+            double remaining=s.position().horizontal(expected.base());
+            if(remaining+.065<bestDistance) {
+                bestDistance=remaining;stepStart=s.tick();
+                if (effect.isEmpty() && !walked.contains(expected)) effect="advanced toward tread";
+            }
+        }
+        if(s.grounded() && walked.add(s.feet()) && last.frame().move()!=null && effect.isEmpty())
+            effect="reached fresh footing";
+        if(focus!=null && memory.lastSeen(focus)==s.tick()) {
+            if(effect.isEmpty())effect="observed passage";
+            viewed.put(focus,s.tick());focus=null;look=null;nextScan=0;
+        }
+        if(!effect.isEmpty())lastProgress=s.tick();
+    }
+
+    private double danger(Scene s,Cell at) {
+        if(avoid.containsKey(at))return Double.POSITIVE_INFINITY;
+        double price=0;
+        for(var c:s.contacts())if(c.hostile()) {
+            double gap=c.position().distance(at.center());
+            price+=Math.max(0,(c.attacking()?12:6)-gap)*.55;
+        }
+        return price;
+    }
+
+    public Decision tick(Scene s) {
+        if(life!=s.life() || visit!=s.visit() || !s.dimension().equals(dimension))resetScope(s);
+        memory.update(s);
+        search.observe(s);
+        settle(s);
+        boolean stockChanged=previous==null||!previous.inventory().equals(s.inventory());
+        previous=s;
+        rejected.clear();
+        if(s.menu())return decision(Frame.release(),"menu","cursor owned by interface",null,"",null);
+        var urgent=defense.protect(s,policy,memory::read);
+        if(urgent!=null) {
+            clearRoute(); evaluated=-100;
+            if(defense.lastEffectTick()==s.tick()) {effect="safety improved";lastProgress=s.tick();}
+            return decision(urgent,"defend",defense.reason(),null,
+                urgent.action()==BLOCK && s.contacts().stream().anyMatch(Scene.Contact::attacking)?"incoming attack":"",null);
+        }
+        Frame exchange=barter.consider(s,policy);
+        if(exchange!=null)return decision(exchange,"trade",barter.reason(),null,"",null);
+        if(s.wet())return decision(new Frame(null,false,true,false,null,DEFEND,NONE,null,null,-1),
+            "surface","regain breathable footing",null,"",null);
+        if(!s.grounded() && expected!=null && last!=null && last.frame().move()!=null) {
+            var f=last.frame();
+            if(Navigation.safe(memory::read,expected))
+                return decision(new Frame(f.move(),false,false,false,f.gaze(),f.mode(),NONE,null,null,-1),
+                    "land","finish verified step",expected,"",null);
+            clearRoute();
+        }
+        if(s.tick()>=adviseUntil)advice="";
+        if(s.tick()-evaluated>=5 || stockChanged) {
+            failures.values().removeIf(f->f.until()<=s.tick());
+            avoid.values().removeIf(end->end<=s.tick());
+            planner.evaluate(s,policy);evaluated=s.tick();candidates=planner.ready();
+        }
+        rejected.addAll(planner.rejected());
+        // Keep the most valuable live first step, with a small switching
+        // cost. Advice influences ranking but never bypasses revalidation.
+        var ranked=new ArrayList<>(candidates);
+        ranked.sort(java.util.Comparator.<Deliberation.Option>comparingDouble(o->
+            o.score()+(o.id().equals(current)?7:0)+(o.id().equals(advice)?12:0)).reversed());
+        int probes=0;
+        for(var item:ranked) {
+            var ban=failures.get(item.id());
+            if(ban!=null){rejected.add(item.verb()+" "+ban.cause());continue;}
+            if(++probes>3)break;
+            if(!item.id().equals(current)) {
+                current=item.id();committedAt=s.tick();clearRoute();
+            }
+            if(s.tick()-Math.max(committedAt,lastProgress)>budget(item)) {
+                refuse(s,item,"no effect");continue;
+            }
+            Decision action=attempt(s,item);
+            if(action!=null)return action;
+            refuse(s,item,blocked);
+        }
+        if(!current.isEmpty()){current="";clearRoute();}
+        return explore(s,planner.direction());
+    }
+
+    private int budget(Deliberation.Option item) {
+        return switch(item.verb()){case "mine" -> 110; case "craft","smelt" -> 120;case "eat" -> 48; default -> 36;};
+    }
+
+    private void refuse(Scene s,Deliberation.Option item,String reason) {
+        rejected.add(item.verb()+" "+reason);
+        failures.put(item.id(),new Failure(s.tick()+40,reason));
+        current="";clearRoute();
+    }
+
+    private Decision attempt(Scene s,Deliberation.Option item) {
+        Cell p=item.at();
+        blocked="opportunity changed";
+        if(item.verb().equals("eat"))
+            return decision(new Frame(null,false,false,false,null,INTERACT,EAT,item.subject(),null,-1),
+                "eat",item.reason(),null,"",null);
+        if(item.verb().equals("craft") && p==null)
+            return decision(Frame.release(),"craft",item.reason(),null,"",item.subject());
+        if(item.entity()>=0) {
+            Scene.Contact contact=null;
+            for(var c:s.contacts())if(c.id()==item.entity()){contact=c;break;}
+            if(contact==null)return null;
+            if(item.verb().equals("hunt")) {
+                if(!contact.kind().equals(item.subject()))return null;
+                var action=defense.pursue(s,policy,memory::read,contact);
+                if(action!=null)return decision(action,"hunt",defense.reason(),contact.position().cell(),"",null);
+            } else if(!item.subject().equals(contact.drop()))return null;
+            p=contact.position().cell();
+            if(item.verb().equals("recover")&&p.equals(s.feet())&&policy.permits("travel"))
+                return decision(new Frame(contact.position(),false,false,false,null,TRAVEL,NONE,null,null,-1),
+                    "recover",item.reason(),p,"",null);
+        }
+        if(p==null)return null;
+        double gap=p.center().distance(s.eye());
+        switch(item.verb()) {
+            case "mine","place","craft","smelt" -> {
+                boolean mine=item.verb().equals("mine"), place=item.verb().equals("place");
+                var block=memory.read(p);
+                if(block==null || mine&&!item.subject().equals(block.id()) ||
+                        !mine&&!place&&!(item.verb().equals("craft")?"crafting_table":"furnace").equals(block.id()))return null;
+                if(gap<=4.2 && s.grounded()) {
+                    if(mine && (p.equals(s.feet().down()) || !safeToCut(p,s))) {blocked="unsafe face";return null;}
+                    String tool=mine?Deliberation.pick(s,block.id()):place?item.subject():null;
+                    if(place&&(!policy.permits("build")||policy.spare(s,item.subject())<1||!Navigation.safe(memory::read,p.up())))return null;
+                    Point aim=p.center().plus(0,place?.499:0,0);
+                    if(!p.equals(s.hit()) && s.tick()-committedAt>18 && s.hit()!=null && gap>2.65) {
+                        var closer=approach(s,p,1.8);
+                        if(closer!=null)return closer;
+                    }
+                    if(!p.equals(s.hit())&&s.tick()-committedAt>35) {blocked="occluded face";return null;}
+                    var frame=new Frame(null,false,false,false,aim,INTERACT,mine?MINE:USE,tool,p,-1);
+                    return decision(frame,item.verb(),item.reason(),p,"",null);
+                }
+            }
+            case "inspect" -> {
+                if(gap<5) {
+                    if(memory.lastSeen(p)>=s.tick()-1) {blocked="already visible";return null;}
+                    return decision(Frame.look(p.center()),"inspect",item.reason(),p,"",null);
+                }
+            }
+        }
+        double radius=switch(item.verb()) {case "hunt","mine","inspect","craft" -> 2.7;
+            case "recover","enter" -> .8;default -> 1.2;};
+        return approach(s,p,radius);
+    }
+
+    private boolean safeToCut(Cell at,Scene s) {
+        if(at.y()==s.feet().y()-1 && Math.abs(at.x()+.5-s.position().x())<.81
+            && Math.abs(at.z()+.5-s.position().z())<.81)return false;
+        for(var d:SIDES) {
+            var v=memory.read(at.plus(d[0],d[1],d[2]));
+            if(v!=null && (v.surface()==Scene.Surface.DANGER || v.surface()==Scene.Surface.WATER))return false;
+        }
+        return true;
+    }
+    private static final int[][] SIDES={{0,1,0},{1,0,0},{-1,0,0},{0,0,1},{0,0,-1}};
+
+    private Decision approach(Scene s,Cell p,double radius) {
+        if(!policy.permits("travel")) {blocked="travel prohibited";return null;}
+        if(!p.equals(destination)||leg==null||legIndex>=leg.steps().size()) {
+            search.request(s,p,radius,Set.copyOf(avoid.keySet()));
+            var route=search.ready(s,p,radius);
+            if(route==null)route=Navigation.plan(memory::read,s.feet(),p,radius,60,q->danger(s,q));
+            if(route.steps().isEmpty()) {blocked=route.blocker().isEmpty()?"need contact stance":route.blocker();return null;}
+            setLeg(route,p);
+        }
+        return walk(s);
+    }
+
+    private void setLeg(Navigation.Route route,Cell at) {
+        leg=route;legIndex=0;destination=at;expected=null;
+    }
+
+    private Decision walk(Scene s) {
+        if(leg==null || !policy.permits("travel"))return null;
+        var steps=leg.steps();
+        while(legIndex<steps.size() && steps.get(legIndex).equals(s.feet())
+            && s.position().horizontal(s.feet().base())<.46) legIndex++;
+        if(legIndex>=steps.size()) {leg=null;expected=null;blocked="reached approach";return null;}
+        Cell step=steps.get(legIndex);
+        boolean centering=step.equals(s.feet());
+        if((!centering&&!Navigation.passable(memory::read,s.feet(),step)) || avoid.containsKey(step)
+                || !Navigation.safe(memory::read,step)) {
+            blocked="support or clearance changed";leg=null;expected=null;return null;
+        }
+        if(!step.equals(expected)) {
+            expected=step;stepStart=s.tick();bestDistance=s.position().horizontal(step.base());
+        } else if(s.tick()-stepStart>(s.collision()?9:22)) {
+            avoid.put(step,s.tick()+80);blocked="no measured movement";leg=null;expected=null;return null;
+        }
+        var gaze=step;
+        for(int i=legIndex+1;i<Math.min(steps.size(),legIndex+4);i++) {
+            var ahead=steps.get(i);
+            if(!centering && (ahead.x()-step.x())*(step.z()-s.feet().z())!=(ahead.z()-step.z())*(step.x()-s.feet().x()))break;
+            gaze=ahead;
+        }
+        boolean edge=Navigation.exposed(memory::read,step);
+        boolean rise=Navigation.height(memory::read,step)-s.position().y()>.60;
+        var aim=gaze.base().plus(0,1.1,0);
+        Frame move=new Frame(step.base(),!edge&&s.food()>7&&legIndex+1<steps.size(),rise,edge&&!rise,aim,
+            TRAVEL,NONE,null,null,-1);
+        return decision(move,"travel",current.isEmpty()?"reach a new viewpoint":"approach "+current,step,"",null);
+    }
+
+    private Decision explore(Scene s,Cell toward) {
+        if(leg!=null) {
+            var move=walk(s);
+            if(move!=null)return move;
+        }
+        if(look!=null && s.tick()<nextScan)
+            return decision(Frame.look(look),"inspect","check unseen ground",focus,"",null);
+        if(focus!=null) {viewed.put(focus,s.tick());focus=null;}
+        if(viewed.size()>512)viewed.remove(viewed.keySet().iterator().next());
+        if(policy.permits("travel") && s.grounded()) {
+            var v=Navigation.frontier(memory::read,s.feet(),toward,90,q->danger(s,q),q->!viewed.containsKey(q));
+            if(v.isPresent()) {
+                var f=v.get();focus=f.focus();
+                if(!f.route().steps().isEmpty()) {
+                    setLeg(f.route(),f.stance());
+                    var move=walk(s);
+                    if(move!=null)return move;
+                }
+                look=focus.center();nextScan=s.tick()+14;
+                return decision(Frame.look(look),"inspect","verify frontier clearance",focus,"",null);
+            }
+        }
+        // If the local graph is incomplete, inspect a concrete, still
+        // unknown nearby column. Each question is retired independently.
+        double heading=Math.toRadians(s.yaw());
+        for(int ring=0;ring<3;ring++)for(int k=0;k<12;k++) {
+            double a=heading+Math.toRadians(k%2==0?15*k:-15*(k+1));
+            int dist=ring==0?2:ring==1?4:8;
+            Cell q=s.feet().plus((int)Math.round(-Math.sin(a)*dist),ring==2?1:-1,(int)Math.round(Math.cos(a)*dist));
+            if(memory.read(q)!=null||viewed.containsKey(q)) continue;
+            focus=q;look=q.center();nextScan=s.tick()+14;
+            return decision(Frame.look(look),"inspect","check an unknown approach",q,"",null);
+        }
+        rejected.add("no reachable unexamined frontier");
+        return decision(Frame.release(),"blocked","no supported method or unresolved local view",null,"",null);
+    }
+
+    private Decision decision(Frame f,String method,String reason,Cell target,String hold,String recipe) {
+        return last=new Decision(f,method,reason,effect,hold,recipe,target,candidates,List.copyOf(rejected));
+    }
+    public void close() {search.close();}
+}

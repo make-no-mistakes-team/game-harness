@@ -1,0 +1,204 @@
+package io.gameharness.player;
+
+import java.util.ArrayList;
+import java.util.Comparator;
+import java.util.HashSet;
+import java.util.List;
+import java.util.Set;
+import java.util.function.Predicate;
+
+/** Opportunity production is separate from movement, and runs before
+ * the current maneuver runs out. The same selection handles an empty
+ * opening, an interruption and a change of stock. */
+final class Deliberation {
+    record Option(String id,String verb,String subject,Cell at,int entity,String reason,double score) {}
+    record Landmark(Cell cell,String id,int age) {}
+    private final List<Option> ready = new ArrayList<>();
+    private final List<String> reasons = new ArrayList<>();
+    private final Set<String> ids = new HashSet<>();
+    private final WorldMemory memory;
+    private Cell direction;
+    final Smelting heat = new Smelting();
+
+    Deliberation(WorldMemory memory) { this.memory=memory; }
+    List<Option> ready() { return List.copyOf(ready); }
+    List<String> rejected() { return List.copyOf(reasons); }
+    Cell direction() { return direction; }
+    static boolean wood(String id) { return Provision.matches("logs",id); }
+    static boolean notable(String id) {
+        return wood(id) || id.endsWith("_ore") || id.endsWith("_portal") || id.endsWith("_frame")
+            || id.equals("crafting_table") || id.equals("furnace") || id.equals("obsidian")
+            || id.equals("spawner") || id.endsWith("_bricks") || id.equals("lava") || id.equals("chest");
+    }
+    List<Landmark> landmarks(Scene s) {
+        var result = new ArrayList<Landmark>();
+        var subjects = new HashSet<String>();
+        for (var p : memory.nearest(s.feet(),v->notable(v.id()),48,128)) {
+            var v = memory.read(p);
+            if (v!=null && subjects.add(v.id())) {
+                int seen = memory.lastSeen(p);
+                result.add(new Landmark(p,v.id(),seen<0 ? -1 : s.tick()-seen));
+            }
+        }
+        return result;
+    }
+    void add(String verb,String item,Cell at,int entity,String reason,double score) {
+        var id=verb+"-"+item+"-"+(entity>=0?"mob"+entity:at==null?"inventory":at.x()+"_"+at.y()+"_"+at.z());
+        if (ids.add(id)) ready.add(new Option(id,verb,item,at,entity,reason,score));
+    }
+    void evaluate(Scene s, Policy policy) {
+        ready.clear(); reasons.clear(); ids.clear(); direction=null;
+        if (s.food()<=16 && policy.permits("eat"))
+            for (var item : List.of("cooked_beef","cooked_porkchop","bread","cooked_mutton","baked_potato","apple"))
+                if (policy.spare(s,item)>0) {
+                    add("eat",item,null,-1,"restore food",s.food()<=8?200:92);
+                    break;
+                }
+        if (heat.activeProduct()!=null) {
+            var site=heat.site();
+            var present=site==null?null:memory.read(site);
+            if(present!=null && memory.lastSeen(site)==s.tick() && !present.id().equals("furnace"))
+                heat.invalidate(site);
+            else prepare(s,policy,heat.next(s,policy,heat.activeProduct(),heat.activeCount(),site),102,0);
+        }
+        for (var goal: policy.goals().stream().sorted(Comparator.comparingInt(Policy.Goal::priority).reversed()).toList()) {
+            String name=goal.subject();
+            double value=goal.priority();
+            switch (goal.want()) {
+                case STOCK -> stock(s,policy,name,goal.count(),value,0);
+                case REACH -> {
+                    var p=goal.at();
+                    if (p!=null && p.distance(s.feet())>goal.count() && policy.permits("travel")) {
+                        if (direction==null) direction=p;
+                        add("travel",name,p,-1,"approach observed destination",value);
+                    }
+                }
+                case HUNT -> hunt(s,policy,name,value);
+                case SEE, ENTER -> {
+                    boolean portal=goal.want()==Policy.Want.ENTER;
+                    String target=portal?(name.endsWith("end")?"end_portal":"nether_portal"):name;
+                    if (portal && s.dimension().endsWith(name)) break;
+                    for (var at:memory.nearest(s.feet(),v->v.id().equals(target),64,2)) {
+                        if (direction==null) direction=at;
+                        add(portal?"enter":"inspect",target,at,-1,"approach observed "+target,value);
+                    }
+                }
+                case EXPLORE -> { if(direction==null) direction=goal.at(); }
+            }
+        }
+        ready.sort(Comparator.comparingDouble(Option::score).reversed().thenComparing(Option::id));
+    }
+
+    private void hunt(Scene s,Policy p,String mob,double value) {
+        if (!p.permits("attack") || !p.permits("hunt")) { reasons.add("hunting forbidden");return; }
+        for(var c:s.contacts()) if (c.kind().equals(mob) && c.drop()==null)
+            add("hunt",mob,c.position().cell(),c.id(),"visible quarry",value+8*p.bias("hunt")-s.position().distance(c.position())*.4);
+    }
+
+    static boolean source(String need,String id) {
+        return switch(need) {
+            case "logs","wood" -> wood(id);
+            case "stone","cobblestone" -> Set.of("stone","deepslate","cobblestone","cobbled_deepslate","blackstone").contains(id);
+            case "flint" -> id.equals("gravel");
+            case "raw_iron" -> id.endsWith("iron_ore");
+            case "raw_gold" -> id.equals("gold_ore") || id.equals("deepslate_gold_ore");
+            case "diamond" -> id.endsWith("diamond_ore");
+            case "coal" -> id.endsWith("coal_ore");
+            default -> id.equals(need) && (wood(id) || id.endsWith("_ore") ||
+                Set.of("dirt","sand","gravel","obsidian","netherrack").contains(id));
+        };
+    }
+
+    static String pick(Scene s,String id) {
+        if (wood(id)) {
+            for(String tier:List.of("netherite","diamond","iron","stone","wooden"))
+                if(s.count(tier+"_axe")>0)return tier+"_axe";
+            return null;
+        }
+        if (Set.of("gravel","sand","dirt").contains(id))return null;
+        for(String tier:List.of("netherite","diamond","iron","stone","wooden")) {
+            if(s.count(tier+"_pickaxe")>0)return tier+"_pickaxe";
+            if(tier.equals("diamond") && id.equals("obsidian") ||
+               tier.equals("iron") && (id.endsWith("diamond_ore") || id.endsWith("gold_ore")) ||
+               tier.equals("stone") && id.endsWith("iron_ore"))break;
+        }
+        return null;
+    }
+
+    private void prepare(Scene s,Policy p,Provision.Need request,double value,int depth) {
+        switch(request.action()) {
+            case "use" -> add("smelt",request.subject(),heat.site(),-1,request.reason(),value+8);
+            case "stock" -> stock(s,p,request.subject(),request.count(),value,depth+1);
+            case "place" -> place(s,p,request,value);
+            default -> reasons.add(request.reason());
+        }
+    }
+
+    private void place(Scene s,Policy p,Provision.Need need,double value) {
+        if(!p.permits("build")) {reasons.add("placement forbidden");return;}
+        for (int[] d : new int[][]{{1,0},{-1,0},{0,1},{0,-1}}) {
+            Cell stand=s.feet().plus(d[0],0,d[1]);
+            if(Navigation.safe(memory::read,stand) && memory.read(stand.down()).surface()==Scene.Surface.SOLID
+                    && memory.read(stand).surface()==Scene.Surface.AIR)
+                add("place",need.subject(),stand.down(),-1,"prepare workspace",value+8);
+        }
+    }
+    private void stock(Scene s,Policy p,String item,int count,double value,int depth) {
+        if (depth>4 || Provision.stock(s,item)>=count) return;
+        for(var drop:s.contacts()) if(drop.drop()!=null && Provision.matches(item,drop.drop()))
+            add("recover",drop.drop(),drop.position().cell(),drop.id(),"collect requested stock",value+30);
+        var table = memory.nearest(s.feet(),v->v.id().equals("crafting_table"),12,1);
+        var need=Provision.forStock(s,p,item,count,!table.isEmpty());
+        String subject=need.subject();
+        switch (need.action()) {
+            case "craft" -> {
+                if (Provision.requiresTable(subject) && table.isEmpty()) {reasons.add("table missing");return;}
+                add("craft",subject,Provision.requiresTable(subject)? table.getFirst():null,-1,need.reason(),value+10);
+                return;
+            }
+            case "table" -> { place(s,p,need,value);return; }
+            case "smelt" -> {
+                if(heat.activeProduct()==null) {
+                    var hearth=memory.nearest(s.feet(),v->v.id().equals("furnace"),16,1);
+                    prepare(s,p,heat.next(s,p,subject,s.count(subject)+1,hearth.isEmpty()?null:hearth.getFirst()),value,depth);
+                }
+                return;
+            }
+            case "stock" -> {}
+            default -> {reasons.add(need.action()+" "+subject+" "+need.reason());return;}
+        }
+        if(!subject.equals(item))for(var drop:s.contacts())if(drop.drop()!=null&&Provision.matches(subject,drop.drop()))
+            add("recover",drop.drop(),drop.position().cell(),drop.id(),"recover recipe ingredient",value+22);
+        String quarry=switch(subject) {
+            case "blaze_rod" -> "blaze";
+            case "ender_pearl" -> "enderman";
+            case "string" -> "spider";
+            case "feather" -> "chicken";
+            default -> "";
+        };
+        if(!quarry.isEmpty()){hunt(s,p,quarry,value);return;}
+        if(!p.permits("mine")) {reasons.add("mining forbidden");return;}
+        String tool=switch(subject) {
+            case "stone","cobblestone","coal" -> "wooden_pickaxe";
+            case "raw_iron" -> "stone_pickaxe";
+            case "diamond","raw_gold" -> "iron_pickaxe";
+            case "obsidian" -> "diamond_pickaxe";
+            default -> null;
+        };
+        if(tool!=null && pick(s,switch(subject) {
+            case "raw_iron" -> "iron_ore";case "diamond" -> "diamond_ore";case "raw_gold"->"gold_ore";default ->subject;
+        })==null) {stock(s,p,tool,1,value,depth+1);return;}
+        var targets=memory.nearest(s.feet(),v->source(subject,v.id()),32,12);
+        if(targets.isEmpty())reasons.add("no observed "+subject);
+        for (Cell site:targets) {
+            if(site.equals(s.feet().down()))continue;
+            var state=memory.read(site);
+            if(state==null)continue;
+            if(direction==null) direction=site;
+            var gap=s.eye().distance(site.center());
+            var bias=site.equals(s.hit())?9:0;
+            add("mine",state.id(),site,-1,"obtain "+subject+" for "+item,
+                value+8*p.bias("mine")+bias-gap*.8-Math.max(0,site.y()-s.feet().y()-2)*3);
+        }
+    }
+}

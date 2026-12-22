@@ -1,0 +1,85 @@
+package io.gameharness.player;
+
+import static org.junit.jupiter.api.Assertions.*;
+import java.util.*;
+import org.junit.jupiter.api.Test;
+
+final class ExecutiveTest {
+    private static final Cell START=new Cell(0,64,0);
+    private static final Scene.Voxel ROCK=new Scene.Voxel("stone",Scene.Surface.SOLID,1);
+    private static final Scene.Voxel AIR=new Scene.Voxel("air",Scene.Surface.AIR,0);
+    private static final Scene.Voxel LOG=new Scene.Voxel("oak_log",Scene.Surface.SOLID,1);
+    private static final Scene.Voxel LAVA=new Scene.Voxel("lava",Scene.Surface.DANGER,0);
+    static Scene sample(int tick,Point at,List<Scene.Seen> delta,Map<String,Integer> stock) {
+        return new Scene(tick,1,1,"minecraft:overworld",at,at.plus(0,1.62,0),at.cell(),0,0,
+             true,false,false,false,false,false,false,20,20,stock,List.of(),null,-1,delta);
+    }
+    private static void tread(List<Scene.Seen> facts,Cell feet) {
+        facts.add(new Scene.Seen(feet.down(),ROCK));
+        facts.add(new Scene.Seen(feet,AIR));
+        facts.add(new Scene.Seen(feet.up(),AIR));
+    }
+    private static Policy stock(int revision,String item,int count) {
+        return new Policy(revision,List.of(new Policy.Goal(Policy.Want.STOCK,item,count,null,90)),Set.of(),Map.of(),Map.of());
+    }
+
+    @Test void delayedPolicyCannotSpendARestrictionOrRenewAnOldGoal() {
+        try(var world=new WorldMemory();var actor=new Executive(world,"custom",Set.of("mine"))) {
+            assertTrue(actor.accept(stock(1,"logs",1)));
+            assertFalse(actor.accept(stock(1,"stone",12)));
+            var facts=new ArrayList<Scene.Seen>();tread(facts,START);
+            facts.add(new Scene.Seen(START.plus(1,1,0),LOG));
+            for(int t=1;t<=260;t++) {
+                var decision=actor.tick(sample(t,START.base(),facts,Map.of()));
+                assertNotEquals(Frame.Action.MINE,decision.frame().action());
+            }
+            assertTrue(actor.stalled(260)>200,"looking at a sealed situation must not hide a physical stall");
+        }
+    }
+
+    @Test void actualStockCancelsOutstandingWorkBeforeAnotherCut() {
+        try(var world=new WorldMemory();var actor=new Executive(world,"custom",Set.of())) {
+            actor.accept(stock(1,"logs",1));
+            var facts=new ArrayList<Scene.Seen>();tread(facts,START);
+            facts.add(new Scene.Seen(START.plus(1,1,0),LOG));
+            assertEquals(Frame.Action.MINE,actor.tick(sample(1,START.base(),facts,Map.of())).frame().action());
+            var d=actor.tick(sample(2,START.base(),facts,Map.of("oak_log",1)));
+            assertNotEquals(Frame.Action.MINE,d.frame().action());
+            assertEquals("gained oak_log",d.effect());
+        }
+    }
+
+    @Test void fiveSimulatedMinutesNoNeuralCallbackTwoClosuresAndAChangedStock() {
+        try(var world=new WorldMemory();var actor=new Executive(world,"custom",Set.of())) {
+            var p=START.base();
+            var facts=new ArrayList<Scene.Seen>();
+            var goal=START.plus(0,0,1240);
+            for (int i=0;i<1242;i++) for(int x=-2;x<=2;x++)tread(facts,START.plus(x,0,i));
+            world.update(sample(1,p,facts,Map.of()));
+            assertTrue(actor.accept(new Policy(1,List.of(
+                new Policy.Goal(Policy.Want.REACH,"ridge",1,goal,90)),Set.of(),Map.of(),Map.of())));
+            Motion.Applied prior=new Motion.Applied(0,0,false,false,false,Frame.Action.NONE,"");
+            int maxGap=0,stopped=0,blocked=0;
+            var hazards=new HashSet<Cell>();
+            for(int tick=2;tick<=6001;tick++) {
+                var change=new ArrayList<Scene.Seen>();
+                if(tick==50 || tick==72) {
+                    var obstacle=p.cell().plus(0,0,2);
+                    hazards.add(obstacle);
+                    change.add(new Scene.Seen(obstacle,LAVA));blocked++;
+                }
+                var scene=sample(tick,p,change,tick<64? Map.of():Map.of("oak_log",1));
+                var decision=actor.tick(scene);
+                prior=Motion.stride(scene,decision.frame(),0,0,prior);
+                double speed=.164/Math.max(1,Math.hypot(prior.forward(),prior.right()));
+                p=p.plus(-prior.right()*speed,0,prior.forward()*speed);
+                assertFalse(hazards.contains(p.cell()),"entered fire at "+tick);
+                stopped=decision.effect().isEmpty()?stopped+1:0;
+                maxGap=Math.max(maxGap,stopped);
+            }
+            assertEquals(2,blocked);
+            assertTrue(p.z()>860,"failed to cross obstacle course, final "+p);
+            assertTrue(maxGap<60,"largest gap "+maxGap);
+        }
+    }
+}

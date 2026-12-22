@@ -139,9 +139,9 @@ export class ImmediateWork {
       if (signal.reason?.name === "TimeoutError") this.retryAfter = performance.now() + 3000;
       return record("expired");
     }
-    if (result?.id === "wait") {
+    if (result && (result.id === "wait" || !Number.isFinite(result.confidence) || result.confidence < .5)) {
       this.remember(offered);
-      return record("wait");
+      return record("abstained");
     }
     if (!selected) {
       this.retryAfter = performance.now() + 3000;

@@ -48,7 +48,7 @@ test("a fast answer cannot cross a handoff, visit, expired tick, replaced option
   } finally { await rm(dir,{recursive:true,force:true}); }
 });
 
-test("explicit wait is respected and no repeated choice spends the same opportunity", async () => {
+test("a legacy wait response has no authority over local selection", async () => {
   const dir = await mkdtemp(join(tmpdir(),"wait-choice-"));
   const events:string[] = [];
   const work = new ImmediateWork(system(async()=>({id:"wait",confidence:.91,latencyMs:270})),dir,
@@ -59,7 +59,7 @@ test("explicit wait is respected and no repeated choice spends the same opportun
       work.observe(s,true,s.goal === "custom");
       while (work.busy()) await Bun.sleep(1);
     }
-    expect(events).toEqual(["wait"]);
+    expect(events).toEqual(["abstained"]);
     expect(await Bun.file(join(dir,"fast-work.json")).exists()).toBeFalse();
   } finally {
     await work.drain();

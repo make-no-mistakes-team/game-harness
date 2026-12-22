@@ -406,8 +406,7 @@ export interface SystemOneDecider {
   readonly enabled: boolean;
   readonly model: string | null;
   decide(st: SystemOneInputState, signal: AbortSignal): Promise<SystemOneDecision | null>;
-  /** Supply only host-generated descriptions of eligible actions. "wait"
-   * is reserved for an explicit decision. Null means no usable answer. */
+  /** Rank host-generated actions only. Null leaves selection with the actor. */
   chooseWork?(st: SystemOneInputState, choices: readonly { id: string; description: string }[], signal: AbortSignal):
     Promise<{ id: string; latencyMs: number; confidence: number } | null>;
   stats(): { enabled: boolean; model: string | null; calls: number; errors: number };
@@ -490,16 +489,14 @@ export function createSystemOneDecider(config: SystemOneConfig | null): SystemOn
       if (signal.aborted || !Array.isArray(choices) || !choices.length || choices.length > 8) return null;
       // Only local, prevalidated choices can run. Never send their handles
       // or resolve against a caller's possibly changed list after awaiting.
-      const ids = new Map<string, string>([["wait", "wait"]]);
-      const criteria: Record<string, string> = {
-        wait: "Concrete immediate danger, low health under attack, or all offered work is already done or unsafe.",
-      };
+      const ids = new Map<string, string>();
+      const criteria: Record<string, string> = {};
       for (const candidate of choices) {
         const id = candidate?.id, text = candidate?.description;
-        if (typeof id !== "string" || !id.trim() || id.length > 128 || Array.from(ids.values()).includes(id)
+        if (typeof id !== "string" || id === "wait" || !id.trim() || id.length > 128 || Array.from(ids.values()).includes(id)
             || typeof text !== "string" || !text || !/^[ -~]{1,240}$/.test(text) || !text.trim()
             || displayThought(text) === "[redacted]" || /:\/\/|\S+@\S+\.\S+/.test(text)) return null;
-        const key = "work" + ids.size;
+        const key = "work" + (ids.size + 1);
         ids.set(key, id);
         criteria[key] = text;
       }
@@ -510,8 +507,8 @@ export function createSystemOneDecider(config: SystemOneConfig | null): SystemOn
         instructions: "Which action should the player start right now? The main order queue is empty. " +
           "Each work option is a checked local opportunity on reachable dry ground. The player rechecks safety, stops " +
           "when the main plan arrives and cannot spend blocks. Prefer visible food while hungry, a useful item or " +
-          "resource after a shortfall, then a fresh view of unexplored terrain. Wait if there is evidence of danger " +
-          "or no useful option. A past failed approach does not rule out a new safe one.",
+          "resource after a shortfall, then a fresh view of unexplored terrain. Choose the most useful option. " +
+          "The player independently checks live risk and keeps control of any emergency.",
         criteria,
       };
       return ask(state, { immediateWork }, signal, (answers, latencyMs) => {

@@ -336,6 +336,32 @@ final class FastWorkTest {
         assertNull(ground().resource(hungry, feet, p));
     }
 
+    @Test void localSelectionOutlivesSilenceButCannotOverruleNewEvidenceOrAClaim() {
+        var a = stone();
+        var b = new Option(a.kind(), a.target(), a.site().north(), a.stand().north(), null,
+            null, a.witness(), a.output(), -1, a.reason(), a.maxTicks());
+        var first = work.publish(List.of(a), 10);
+        assertTrue(work.rankingOptions().isEmpty());
+        assertTrue(work.selectLocal(10, true, option -> true), "one safe action starts immediately");
+        assertFalse(work.select(first.get(0).getAsJsonObject().get("id").getAsString(), 10, 11));
+        assertNull(work.claim(11, option -> false, item -> 0), "hazard after selection");
+        for (int tick = 30; tick < 38; tick++) {
+            work.publish(tick % 2 == 0 ? List.of(a,b,view()) : List.of(b,a,view()), tick);
+            assertEquals(2, work.rankingOptions().size(), "exclude a lower priority survey");
+            assertFalse(work.selectLocal(tick, true, option -> true));
+        }
+        assertTrue(work.selectLocal(38, true, option -> true), "no reply or abstention cannot hold the actor");
+        assertNotNull(work.claim(38, option -> true, item -> 0));
+        work.reset();
+        work.publish(List.of(a,b), 62);
+        assertTrue(work.selectLocal(62, false, option -> true), "adviser disabled");
+        work.invalidate();
+        work.publish(List.of(a,b), 64);
+        assertFalse(work.selectLocal(80, true, option -> false), "no safe option");
+        assertTrue(work.selectLocal(80, true, option -> option == b));
+        assertSame(b, work.pendingOption());
+    }
+
     @Test void expiredAndSupersededRepliesHaveNoAuthorityEvenAfterTheSameViewReturns() {
         var o = view();
         String id = offer(work, o, 50);

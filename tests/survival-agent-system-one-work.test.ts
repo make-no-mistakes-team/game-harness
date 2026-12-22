@@ -65,8 +65,9 @@ test("immediate work sends bounded game observations and aliases with the existi
   expect(payload.model).toBe(config.model);
   expect(Object.keys(payload.questions)).toEqual(["immediateWork"]);
   expect(payload.questions.immediateWork).toMatchObject({ type: "choice", criteria: {
-    work1: choices[0]!.description, work2: choices[1]!.description, wait: expect.any(String),
+    work1: choices[0]!.description, work2: choices[1]!.description,
   } });
+  expect(payload.questions.immediateWork.criteria).not.toHaveProperty("wait");
   expect(payload.state).toMatchObject({
     visit: 2, goal: "custom", pos: [16, 63, -13], dimension: st.dimension,
     inventory: st.inventory, tools: state.tools, inventorySpace: state.inventorySpace,
@@ -103,7 +104,7 @@ test("the work projection caps repeated details and retains only recent coded re
   let body = "";
   const fetchFn = (async (_input, init) => {
     body = String(init!.body);
-    return choice("wait");
+    return choice("work1");
   }) as typeof fetch;
   const decider = createSystemOneDecider({ ...config, fetchFn });
   const crowded = {
@@ -112,7 +113,7 @@ test("the work projection caps repeated details and retains only recent coded re
     environment: { nearbyDrops: Array(500).fill({ item: "stick", count: 2, arbitrary: "SECRET" }) },
     recentReceipts: Array.from({ length: 100 }, (_, tick) => ({ ...st.recentReceipts[0]!, tick })),
   };
-  expect(await decider.chooseWork!(crowded, choices, signal)).toMatchObject({ id: "wait" });
+  expect(await decider.chooseWork!(crowded, choices, signal)).toMatchObject({ id: "local-job-A" });
   const sent = JSON.parse(body).state;
   expect(Object.keys(sent.inventory)).toHaveLength(64);
   expect(sent.environment.nearbyDrops).toHaveLength(8);
@@ -121,7 +122,7 @@ test("the work projection caps repeated details and retains only recent coded re
   expect(body).not.toMatch(/SECRET|PRIVATE/);
 });
 
-test("only offered aliases can settle a decision and waiting is distinct from transport or parsing failure", async () => {
+test("only offered aliases can settle a decision and wait is rejected", async () => {
   const replies = [
     choice("wait"), choice("work8"), choice("work9"), choice("local-job-A"), choice("constructor"),
     choice("work1", -0.5), choice("work2", 1.5), Response.json({ answers: { immediateWork: { choice: "work1" } } }),
@@ -131,11 +132,11 @@ test("only offered aliases can settle a decision and waiting is distinct from tr
   ];
   const decider = createSystemOneDecider({ ...config, fetchFn: (async () => replies.shift()!) as unknown as typeof fetch });
   const eight = Array.from({ length: 8 }, (_, i) => ({ id: "id-" + i, description: "Try site " + i }));
-  expect(await decider.chooseWork!(st, choices, signal)).toMatchObject({ id: "wait" });
+  expect(await decider.chooseWork!(st, choices, signal)).toBeNull();
   expect(await decider.chooseWork!(st, eight, signal)).toMatchObject({ id: "id-7" });
   for (let i = 0; i < 10; i++) expect(await decider.chooseWork!(st, choices, signal)).toBeNull();
   expect(await decider.decide(st, signal)).toMatchObject({ shouldInterruptProb: 0.1 });
-  expect(decider.stats()).toEqual({ enabled: true, model: config.model, calls: 13, errors: 10 });
+  expect(decider.stats()).toEqual({ enabled: true, model: config.model, calls: 13, errors: 11 });
 });
 
 test("work requests bind to the original offer and ignore cancelled late answers without charging an error", async () => {

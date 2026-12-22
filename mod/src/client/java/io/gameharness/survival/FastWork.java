@@ -34,6 +34,7 @@ final class FastWork {
         boolean stationary() { return inspection() || routeView() && stand.equals(survey.origin()); }
         BlockPos focus() { return survey.focus(); }
         boolean pickup() { return kind == TaskKind.COLLECT_DROPS; }
+        int rank() { return pickup() ? 0 : !view() ? 1 : stationary() ? 3 : 2; }
         boolean berry() { return kind == TaskKind.GATHER_FOOD; }
         Task task(String id) { return new Task(id, kind, target, 1, site, true, "fast"); }
     }
@@ -93,6 +94,7 @@ final class FastWork {
     private final ArrayDeque<Used> used = new ArrayDeque<>();
     private List<Offer> offers = List.of();
     private Offer selected;
+    private int choosingSince = -1;
     private int expires;
     private long serial;
     private int attempts;
@@ -155,6 +157,8 @@ final class FastWork {
 
     Task task() { return active == null ? null : active.task; }
     Attempt current() { return active; }
+    private boolean advised;
+    boolean advised() { return pending() && advised; }
     boolean pending() { return selected != null; }
     String pendingId() { return selected == null ? null : selected.id; }
     Option pendingOption() { return selected.option; }
@@ -177,6 +181,7 @@ final class FastWork {
             o -> !o.stationary() && fresh(o, tick) && approved.test(o)).onlyWalk();
         reconsiderAt = tick + 10;
         if (option == null || !permitsCustom(option, tick) || !sites.onwardLive(option)) return false;
+        advised = false;
         selected = new Offer("fast-local-" + ++serial, option, tick, tick);
         expires = tick;
         return true;
@@ -272,7 +277,40 @@ final class FastWork {
             if (next.size() == LIMIT) break;
         }
         offers = next;
+        if (next.isEmpty()) choosingSince = -1;
+        else if (choosingSince < 0) choosingSince = tick;
         return entries;
+    }
+
+    // Only consult the adviser for an actual choice. Retain all other
+    // options locally in case a better site becomes unsafe before use.
+    JsonArray rankingOptions() {
+        var peers = new JsonArray();
+        int best = offers.stream().mapToInt(o -> o.option.rank()).min().orElse(Integer.MAX_VALUE);
+        for (var o : offers) if (o.option.rank() == best) peers.add(o.json());
+        return peers.size() > 1 ? peers : new JsonArray();
+    }
+
+    // Advice can break a tie for a short time. Replacing the list does
+    // not restart the clock. A sole useful action needs no round trip.
+    boolean selectLocal(int tick, boolean adviser, Predicate<Option> live) {
+        if (!available() || offers.isEmpty()) return false;
+        int best = Integer.MAX_VALUE;
+        Offer chosen = null;
+        int ties = 0;
+        for (var o : offers) {
+            if (tick < o.first || tick - o.last > AGE || !fresh(o.option, tick) || !live.test(o.option)) continue;
+            int rank = o.option.rank();
+            if (rank < best) {
+                best = rank;
+                chosen = o;
+                ties = 1;
+            } else if (rank == best) ties++;
+        }
+        if (chosen == null || adviser && ties > 1 && tick - choosingSince < 8) return false;
+        if (!select(chosen.id, chosen.last, tick)) return false;
+        advised = false;
+        return true;
     }
 
     boolean select(String id, int basis, int tick) {
@@ -280,8 +318,10 @@ final class FastWork {
         for (var offer : offers) {
             if (offer.id.equals(id)) {
                 offers = List.of();
+                choosingSince = -1;
                 if (basis < 0 || basis > tick || tick - basis > AGE || basis < offer.first || basis > offer.last) return false;
                 selected = offer;
+                advised = true;
                 expires = basis + AGE;
                 return true;
             }
@@ -301,6 +341,7 @@ final class FastWork {
     }
 
     void invalidate() {
+        choosingSince = -1;
         offers = List.of();
         selected = null;
     }

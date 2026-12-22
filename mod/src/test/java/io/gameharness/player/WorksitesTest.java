@@ -41,6 +41,21 @@ class WorksitesTest {
         }
     }
 
+    @Test void releasingSneakDoesNotRevokeAReachableFaceBeyondCenterRange() {
+        var facts=strip(1);
+        var target=AT.plus(1,-1,-4);
+        var eye=new Point(.44,65.62,.085);
+        assertTrue(target.center().distance(eye)>4.2);
+        for(double shift:new double[]{-.35,-.18,0}) {
+            var sight=eye.plus(0,shift,0);
+            var view=Worksites.price(facts::get,AT,sight,target,0);
+            assertNotNull(view);
+            assertEquals(target,view.aim().cell());
+            assertTrue(view.aim().distance(sight)<4.36);
+        }
+        assertNull(Worksites.price(facts::get,AT,eye,target.plus(0,0,-1),0));
+    }
+
     @Test void routeToAReachableFaceBeforeALeadAcrossAVoid() {
         var facts=strip(11);
         facts.put(AT.plus(0,1,11),WOOD);

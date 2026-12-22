@@ -320,6 +320,8 @@ public final class Executive implements AutoCloseable {
                 var block=memory.read(p);
                 if(block==null || mine&&!item.subject().equals(block.id()) ||
                         !mine&&!place&&!(item.verb().equals("craft")?"crafting_table":"furnace").equals(block.id()))return null;
+                Point selected=null;
+                boolean brace=mine && last!=null && last.frame().sneak() && Navigation.exposed(memory::read,s.feet());
                 if(mine && !p.equals(s.hit())) {
                     var quote=planner.sites.get(p);
                     if(quote==null) {evaluated=-100;return null;}
@@ -330,6 +332,7 @@ public final class Executive implements AutoCloseable {
                     if(s.grounded()) {
                         var live=Worksites.price(memory::read,s.feet(),s.eye(),p,0);
                         if(live==null) {evaluated=-100;blocked="access changed";return null;}
+                        selected=live.aim();
                         Cell face=live.screen()==null ? p : live.screen();
                         if(!face.equals(contacting)) {contacting=face;contactStart=s.tick();}
                         if(s.tick()-contactStart>30 && !face.equals(s.hit())) {
@@ -339,22 +342,22 @@ public final class Executive implements AutoCloseable {
                         if(live.screen()!=null) {
                             if(!policy.permits("mine") || !safeToCut(face,s) || !Worksites.foliage(memory.read(face)))
                                 return null;
-                            return decision(new Frame(null,false,false,false,face.center(),INTERACT,MINE,null,face,-1),
+                            return decision(new Frame(null,false,false,brace,face.center(),INTERACT,MINE,null,face,-1),
                                 "clear","open sight to "+item.subject(),face,"",null);
                         }
                     }
                 }
-                if(gap<=4.2 && s.grounded()) {
+                if(s.grounded() && (mine ? selected!=null || p.equals(s.hit()) : gap<=4.2)) {
                     if(mine && (p.equals(s.feet().down()) || !safeToCut(p,s))) {blocked="unsafe face";return null;}
                     String tool=mine?Deliberation.pick(s,block.id()):place?item.subject():null;
                     if(place&&(!policy.permits("build")||policy.spare(s,item.subject())<1||!Navigation.safe(memory::read,p.up())))return null;
-                    Point aim=p.center().plus(0,place?.499:0,0);
+                    Point aim=selected!=null ? selected : p.center().plus(0,place?.499:0,0);
                     if(!mine && !p.equals(s.hit()) && s.tick()-committedAt>18 && s.hit()!=null && gap>2.65) {
                         var closer=approach(s,p,1.8);
                         if(closer!=null)return closer;
                     }
                     if(!mine && !p.equals(s.hit())&&s.tick()-committedAt>35) {blocked="occluded face";return null;}
-                    var frame=new Frame(null,false,false,false,aim,INTERACT,mine?MINE:USE,tool,p,-1);
+                    var frame=new Frame(null,false,false,brace,aim,INTERACT,mine?MINE:USE,tool,p,-1);
                     return decision(frame,item.verb(),item.reason(),p,"",null);
                 }
             }

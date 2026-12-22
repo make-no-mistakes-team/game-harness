@@ -9,7 +9,7 @@ import java.util.function.ToDoubleFunction;
 /** Quote a reach from a real support before comparing sources. Mapping a
  * source doesn't mean the path to it, or even its front face, is open. */
 final class Worksites {
-    record Access(Cell stance,Cell screen,int obscured, double cost) {}
+    record Access(Cell stance,Cell screen,Point aim,int obscured,double cost) {}
     private record Pair(Cell stance,Cell target) {}
     private final Map<Pair,Integer> failed=new HashMap<>();
     private final Map<Cell,Access> quoted=new HashMap<>();
@@ -44,7 +44,7 @@ final class Worksites {
         for(var stance:stands) {
             double walk=stance.horizontal(scene.feet())+.025*order++;
             if(best!=null && walk>=best.cost())continue;
-            if(stance.down().equals(target) || stance.horizontal(target)>4.4)continue;
+            if(stance.down().equals(target) || stance.horizontal(target)>5.5)continue;
             if(failed.containsKey(new Pair(stance,target)))continue;
             Point eye=stance.equals(scene.feet())?scene.eye():new Point(stance.x()+.5,
                 Navigation.height(read,stance)+1.62,stance.z()+.5);
@@ -60,8 +60,23 @@ final class Worksites {
     }
 
     static Access price(Function<Cell,Scene.Voxel> read,Cell feet,Point eye,Cell target,double walk) {
-        double range=target.center().distance(eye);
-        if(range>4.18 || feet.down().equals(target))return null;
+        if(feet.down().equals(target))return null;
+        // Test a near interior point first. A player can reach a face
+        // while the middle of the voxel is well beyond arm's length.
+        Point center=target.center();
+        if(center.distance(eye)>5.2)return null;
+        Point near=new Point(Math.clamp(eye.x(),target.x()+.18,target.x()+.82),
+            Math.clamp(eye.y(),target.y()+.18,target.y()+.82),
+            Math.clamp(eye.z(),target.z()+.18,target.z()+.82));
+        Access best=ray(read,feet,eye,target,near,walk);
+        if(best!=null && best.screen()==null && best.obscured()==0)return best;
+        var middle=ray(read,feet,eye,target,center,walk);
+        return best==null || middle!=null && middle.cost()<best.cost() ? middle : best;
+    }
+
+    private static Access ray(Function<Cell,Scene.Voxel> read,Cell feet,Point eye,Cell target,Point aim,double walk) {
+        double range=aim.distance(eye);
+        if(range>4.36)return null;
         final class Ray implements OpticalSweep.Beam {
             Cell first;
             int missing, cuts;
@@ -77,7 +92,7 @@ final class Worksites {
             }
         }
         var ray=new Ray();
-        if(!new OpticalSweep(eye,0,0,70,1,5).trace(target.center(),ray))return null;
-        return new Access(feet,ray.first,ray.missing,walk+ray.cuts*2.7+ray.missing*1.6+range*.34);
+        if(!new OpticalSweep(eye,0,0,70,1,5).trace(aim,ray))return null;
+        return new Access(feet,ray.first,aim,ray.missing,walk+ray.cuts*2.7+ray.missing*1.6+range*.34);
     }
 }

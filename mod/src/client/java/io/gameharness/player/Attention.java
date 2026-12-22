@@ -51,7 +51,7 @@ final class Attention {
         if(mode==INTERACT && f.action()==Frame.Action.MINE && f.block()!=null) {
             if(!f.block().equals(working)) {
                 working=f.block();
-                contact=acquire(s,working);
+                contact=point.equals(working.center()) ? acquire(s,working) : point;
                 established=now;
             }
             if(s.hit()!=null && s.hit().equals(working)) {

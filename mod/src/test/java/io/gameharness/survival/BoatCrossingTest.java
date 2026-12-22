@@ -19,6 +19,17 @@ final class BoatCrossingTest {
         assertNull(BoatCrossing.launch(BEACH, 0, false, p -> p.getX() > 5 && p.getY() == 62 ? WATER : OPEN));
     }
 
+    @Test void recoverABoatBesideTheBeachButDoNotFollowItOutToSea() {
+        var bank = BlockPos.ofFloored(BEACH);
+        ShoreExit.Probe beach = p -> p.getY() > 62 ? OPEN : p.getX() > 0 ? WATER : SOLID;
+        var boat = new Vec3d(1.95, 62.9, .5);
+        assertTrue(BoatCrossing.edgePickup(BEACH, boat, bank, beach));
+        assertFalse(BoatCrossing.edgePickup(BEACH, boat.add(1, 0, 0), bank, beach));
+        assertFalse(BoatCrossing.edgePickup(BEACH, boat, bank,
+            p -> p.equals(bank.east()) ? BLOCKED : beach.at(p)));
+        assertFalse(BoatCrossing.edgePickup(BEACH.add(1, 0, 0), boat, bank, beach));
+    }
+
     @Test
     void crossWideWaterInTravelDirectionAndDoNotBoatBackFromTheFarSide() {
         ShoreExit.Probe water = p -> p.getY() > 62 ? OPEN : p.getX() > 0 && p.getX() < 24 ? WATER : SOLID;

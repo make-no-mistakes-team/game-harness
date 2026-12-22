@@ -354,6 +354,15 @@ final class BoatCrossing {
         }
     }
 
+    // Edge closer under sneak only for a floating hull beside the dry
+    // landing. Do not start a second crossing for a drifting drop.
+    static boolean edgePickup(Vec3d from, Vec3d drop, BlockPos bank, ShoreExit.Probe probe) {
+        if (bank == null || !ShoreExit.dry(bank, probe) || !ShoreExit.dry(BlockPos.ofFloored(from), probe)
+                || from.squaredDistanceTo(drop) > 2.5 * 2.5) return false;
+        var water = BlockPos.ofFloored(drop.x, bank.getY() - 1, drop.z);
+        return water.getSquaredDistance(bank.down()) <= 2 && FoodRecovery.floatingReach(from, drop, water, probe);
+    }
+
     void tick(MinecraftClient client, Motor motor, Perception sight, ShoreExit.Probe probe, int tick) {
         ClientPlayerEntity player = client.player;
         int age = tick - since;
@@ -451,6 +460,8 @@ final class BoatCrossing {
             if (Math.hypot(item.getX() - player.getX(), item.getZ() - player.getZ()) < .8) return;
             if (ShoreExit.dry(to, probe) || arrival == null && (probe.at(to) == ShoreExit.Cell.WATER || probe.at(to.down()) == ShoreExit.Cell.WATER)) {
                 motor.moveToward(item.getPos(), false, player.isTouchingWater(), false, false);
+            } else if (player.isOnGround() && edgePickup(player.getPos(), item.getPos(), arrival, probe)) {
+                motor.moveToward(item.getPos(), false, false, true, true);
             }
             return;
         }

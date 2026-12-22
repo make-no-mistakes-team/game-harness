@@ -20,6 +20,7 @@ final class BlazeHunt {
     private int watchStart = -1, watchingAt = -1, lastContact = -100;
     Pathfinder.Plan approach;
     final BlazeAccess access = new BlazeAccess();
+    final CombatCourse course = new CombatCourse();
     private int siteStart = -1, lastSeen = -100, lastFocus = -1, checks, retries;
     private Vec3d failedAt;
     private Vec3d bearing;
@@ -84,12 +85,14 @@ final class BlazeHunt {
     boolean watching(int tick) { return tick == watchingAt; }
 
     void defeated(int tick) {
+        course.reset();
         bearing = null;
         progress = tick;
         target = -1;
     }
 
     void collected() {
+        course.reset();
         bearing = null;
         started = watchStart = target = siteStart = -1;
         failedAt = null;
@@ -192,7 +195,9 @@ final class BlazeHunt {
             // still takes priority over an otherwise ready swing.
             if (t.rangedDrawing() && (!selected || t.dist() >= 2)) hot = true;
         }
-        if (attackers == 0 || drop == null && !focus || !commonArc(pos, hazards)) return null;
+        if (attackers == 0 || drop == null && !focus) return null;
+        boolean wide = !commonArc(pos, hazards);
+        if (wide && (drop != null || quarry.dist() > 16 || !CombatCourse.facesPack(pos, yaw, hazards))) return null;
         boolean distant = drop == null && (quarry.dist() > 16 || Math.abs(goal.y - pos.y) > 2.75
             && Math.hypot(goal.x - pos.x, goal.z - pos.z) > 6);
         if (distant && attackers != 1) return null;
@@ -201,12 +206,13 @@ final class BlazeHunt {
         if (hot || flight) lastHot = tick;
         if (!progress(tick, drop == null ? quarry.entityId() : -2,
                 drop == null ? reach : pos.distanceTo(drop), health)) return null;
-        boolean guard = flight || hot || tick - lastHot <= 16;
+        boolean lull = course.lull(tick, hot || flight);
+        boolean guard = flight || hot || tick - lastHot <= 16 || wide && (reach > 2.92 || !lull);
         if (flight || guard && !blocking) return new Move(Action.GUARD, null);
         if (drop == null && reach <= 2.92) return new Move(guard ? Action.GUARD : Action.STRIKE, null);
         if (drop != null && pos.distanceTo(drop) <= .65) return new Move(Action.GUARD, null);
         if (distant) {
-            var step = shelf(pos, yaw, quarry, probe, safe);
+            var step = shelf(pos, yaw, quarry, probe, at -> safe.test(at) && !course.avoids(at, tick));
             if (step != null) return new Move(guard ? Action.FLANK : Action.ADVANCE, step);
             return guard ? new Move(Action.GUARD, null) : null;
         }
@@ -221,7 +227,7 @@ final class BlazeHunt {
             double dx = -Math.sin(angle), dz = Math.cos(angle);
             Vec3d end = pos.add(dx, 0, dz);
             BlockPos to = BlockPos.ofFloored(end).withY(feet.getY());
-            if (feet.equals(to) || !commonArc(end, hazards)) continue;
+            if (feet.equals(to) || (wide ? !CombatCourse.facesPack(end, yaw, hazards) : !commonArc(end, hazards))) continue;
             int y = dryStep(probe, feet.getX(), feet.getY(), feet.getZ(), to.getX(), to.getZ());
             if (y == feet.getY() - 1 && goal.y < pos.y - .5) {
                 // Step down only to a witnessed landing with braking room
@@ -246,7 +252,9 @@ final class BlazeHunt {
                             beyond.getX(), beyond.getZ())) continue;
                 end = end.add(0, 1, 0);
             } else if (y != feet.getY()) continue;
-            if (!safe.test(to)) continue;
+            if (!safe.test(to) || course.avoids(to, tick)) continue;
+            if (wide && (y != feet.getY() || !RangedCover.clearBody(probe, end, y)
+                    || !RangedCover.clearBody(probe, pos.add(.5 * dx, 0, .5 * dz), y))) continue;
             double gain = pos.distanceTo(goal) - end.distanceTo(goal);
             boolean screened = false, exposed = false;
             for (var t : hazards) {
@@ -256,7 +264,7 @@ final class BlazeHunt {
                 else if (Math.hypot(end.x - t.x(), end.z - t.z()) < 4) exposed = true;
             }
             if (exposed || gain < (screened ? -.15 : .35)) continue;
-            double quality = gain + (screened ? .65 : 0);
+            double quality = gain + (screened ? 1.25 : 0);
             if (quality > score) {
                 score = quality;
                 best = new Approach(dx, dz, y > feet.getY(), false);

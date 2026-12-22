@@ -1008,7 +1008,7 @@ final class SurvivalReflexes {
                                 boolean incoming, int tick) {
         var claim = blazeClaim;
         if (claim == null || !blazePermit.getAsBoolean() || claim.owner != huntOrder || claim.blaze.exhausted(tick)
-                || !player.isOnGround() || player.isTouchingWater() || player.isOnFire() || player.isInLava()
+                || player.isTouchingWater() || player.isOnFire() || player.isInLava()
                 || player.hasVehicle() || client.currentScreen != null || gui.isBusy() || tick - perception.lastAttackTick() <= 8
                 || player.isUsingItem() && !player.getActiveItem().isOf(Items.SHIELD)
                 || !BlazeHunt.equipped(combatStance, player.getHealth(), player.getHungerManager().getFoodLevel(),
@@ -1022,14 +1022,34 @@ final class SurvivalReflexes {
         LivingEntity mob = quarry == null ? null : perception.findVisibleHostileById(quarry.entityId());
         if (drop == null && (mob == null || !mob.isAlive() || !mob.canHit()
                 || encounter != null && !encounter.permits(huntOrder, mob, player, perception, tick))) return false;
-        BlockPos feet = RangedCover.groundedFeet(player.getPos(), perception.combatFlowProbe());
-        if (!Encounter.exit(perception, feet, BlockPos.ofFloored(drop != null ? drop : mob.getPos()))) return false;
+        var probe = perception.combatFlowProbe();
+        BlockPos feet = RangedCover.groundedFeet(player.getPos(), probe);
+        Predicate<BlockPos> safe = at -> !flood.near(at) && Encounter.dry(perception, at)
+            && (encounter == null || encounter.acceptsDrop(Vec3d.ofBottomCenter(at)));
+        var course = claim.blaze.course;
+        var shooter = CombatPlanner.firingThreat(hazards);
+        // Finalize a witnessed landing before evaluating an exit from the
+        // player's airborne or partially occupied column. Never carry a
+        // previous step across a change in quarry, payment or firing line.
+        if (encounter == null && drop == null && shooter == quarry && !incoming
+                && pursuit.blaze.bearing(tick) == null && !quarry.rangedDrawing()
+                && hazards.stream().noneMatch(t -> t != quarry && (t.firingLine() || t.dist() < 10 || t.blastRisk()))) {
+            var step = course.continueStep(tick, quarry.entityId(), player.getPos(), player.getVelocity(),
+                player.isOnGround(), probe, safe);
+            if (step != null) {
+                motor.aimAtEntity(mob, false);
+                motor.moveRelativeToYaw(step.dx(), step.dz(), false, false);
+                activeStatus = "settling the approach to a blaze";
+                return true;
+            }
+        }
+        if (!player.isOnGround() || !CombatCourse.exit(feet, BlockPos.ofFloored(drop != null ? drop : mob.getPos()),
+                probe, safe)) return false;
         var move = claim.blaze.choose(tick, player.getPos(), player.getYaw(), quarry,
             mob == null ? 0 : mob.getHealth(), mob == null ? Double.POSITIVE_INFINITY
                 : Motor.distanceToBox(player.getEyePos(), mob.getBoundingBox()),
             drop, hazards, incoming || pursuit.blaze.bearing(tick) != null, player.isBlocking(),
-            perception.combatFlowProbe(), at -> !flood.near(at) && Encounter.dry(perception, at)
-                && (encounter == null || encounter.acceptsDrop(Vec3d.ofBottomCenter(at))),
+            probe, safe,
             at -> isSolidWall(perception.getObserved(at)));
         if (move == null) return false;
         if (move.action() == BlazeHunt.Action.GUARD && encounter == null && drop == null
@@ -1068,15 +1088,17 @@ final class SurvivalReflexes {
             lastAction = CombatPlanner.TacticalAction.RUSH;
             activeStatus = "closing on a blaze between volleys";
         } else {
-            var shooter = CombatPlanner.firingThreat(hazards);
             if (shooter == null) return false;
-            raiseShield(player, RetreatCourse.shieldAim(player.getPos(), shooter, hazards, incoming ? firingLine() : null));
+            raiseShield(player, CombatCourse.guard(player.getPos(), shooter, hazards, incoming ? firingLine() : null));
             if (move.step() != null) lastAction = CombatPlanner.TacticalAction.SHIELD_ADVANCE;
             activeStatus = drop != null ? "guarding a blaze rod pickup"
                 : move.step() == null ? "blocking the blaze volley" : "approaching a blaze behind the shield";
         }
-        if (move.step() != null)
+        if (move.step() != null) {
+            if (encounter == null && drop == null)
+                course.advance(tick, quarry.entityId(), player.getPos(), move.step(), probe);
             motor.moveRelativeToYaw(move.step().dx(), move.step().dz(), false, move.step().jump());
+        }
         return true;
     }
 

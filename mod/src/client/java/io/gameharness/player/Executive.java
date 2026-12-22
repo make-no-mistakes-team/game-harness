@@ -140,7 +140,7 @@ public final class Executive implements AutoCloseable {
         avoid.clear();viewed.clear();failures.clear();walked.clear();defense.reset();
         barter.reset();planner.heat.reset();planner.intentions.reset();
         current=advice="";clearRoute();last=null;previous=null;outsideMenu=null;evaluated=-100;
-        heatGuard.reset();planner.kit.reset();planner.rock.reset();
+        heatGuard.reset();planner.kit.reset();planner.cave.reset();planner.rock.reset();
         planner.survey.reset();crossing.reset();
         life=s.life();visit=s.visit();dimension=s.dimension();lastProgress=s.tick();
         if (revision>0 && changing) {
@@ -326,6 +326,18 @@ public final class Executive implements AutoCloseable {
                     || station==null || !station.id().equals("crafting_table") || !safeToCut(p,s))return null;
             var f=new Frame(null,false,false,false,p.center(),INTERACT,MINE,Deliberation.pick(s,station.id()),p,-1);
             return decision(f,"pack",item.reason(),p,"",null);
+        }
+        if(item.verb().equals("inspect") && planner.cave.active(p,item.subject())) {
+            if(!s.feet().equals(p)) {
+                var advance=approach(s,p,0);
+                if(advance!=null)return advance;
+            } else {
+                if(nextScan==0)nextScan=s.tick()+14;
+                Point q=planner.cave.question(s,memory::geometry);
+                if(q!=null && s.tick()<nextScan)return decision(Frame.look(q),"inspect",item.reason(),p,"",null);
+            }
+            planner.cave.retire(p,s.tick());evaluated=-100;
+            blocked="checked passage or lost its approach";return null;
         }
         boolean outcrop=planner.rock.active(p,item.subject()) && item.verb().equals("inspect");
         boolean exploring=item.verb().equals("explore");

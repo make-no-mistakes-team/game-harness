@@ -23,6 +23,7 @@ final class Deliberation {
     final SurveyCourse survey=new SurveyCourse();
     final GroundCheck ground=new GroundCheck();
     final CampKit kit=new CampKit();
+    final CaveSurvey cave=new CaveSurvey();
     final Outcrops rock=new Outcrops();
     final SearchCues cues;
     final Worksites sites=new Worksites();
@@ -275,8 +276,12 @@ final class Deliberation {
                 case "raw_iron","raw_gold","coal","diamond","stone","cobblestone" -> true;
                 default -> false;
             }) {
-            var outcrop=rock.choose(s,memory,subject);
-            if(outcrop!=null) {
+            Cell passage=cave.choose(s,memory::geometry,sites.stances(),subject);
+            var outcrop=passage==null ? rock.choose(s,memory,subject):null;
+            if(passage!=null) {
+                direction=passage;
+                add("inspect",subject,passage,-1,"follow a supported passage into exposed rock",value-2);
+            } else if(outcrop!=null) {
                 if(direction==null)direction=outcrop;
                 add("inspect",subject,outcrop,-1,"inspect the exposed rock around an opening",value-9);
             }

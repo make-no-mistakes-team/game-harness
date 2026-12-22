@@ -1,5 +1,6 @@
 package io.gameharness.survival;
 
+import io.gameharness.survival.ViewControl.Source;
 import io.gameharness.survival.mixin.AgentKeyboardAccess;
 import io.gameharness.survival.mixin.AgentMiningAccess;
 import io.gameharness.survival.mixin.AgentSprintAccess;
@@ -65,14 +66,13 @@ final class Motor {
     private final long seed = ThreadLocalRandom.current().nextLong();
 
     // Smooth angular velocity state (deg/s) carried across frames and gestures
-    private boolean focused;
     private boolean working;
     private final WorkStance workStance = new WorkStance();
     private boolean walkingWorkPad;
     private boolean releaseForStep;
     private int tick;
-    private long aimRevision;
     private final CameraMotion motion = new CameraMotion();
+    private final ViewControl view = new ViewControl(motion);
     private CameraTrace cameraTrace;
     final RouteAim routeAim = new RouteAim(seed);
     private final Survey survey = new Survey(seed);
@@ -187,6 +187,7 @@ final class Motor {
         cuts.reset();
         footing.reset();
         movement.release();
+        view.suspend();
         motion.reset();
         survey.clear();
         lastCutState = null;
@@ -203,7 +204,8 @@ final class Motor {
         tick = currentTick;
         mining.beginTick(currentTick);
         motion.observe(client.player.getPos(), client.player.getYaw());
-        focused = shortApproach = working = walkingWorkPad = releaseForStep = false;
+        view.beginTick();
+        shortApproach = working = walkingWorkPad = releaseForStep = false;
         movement.beginTick(currentTick, client.player.getPos(), client.player.isOnGround(), client.player.horizontalCollision);
         attackedId = -1;
         cuts.beginTick(currentTick);
@@ -217,9 +219,6 @@ final class Motor {
 
     /** Called at the end of every client tick to push controls to vanilla KeyBindings. */
     void applyKeys() {
-        // A preview owns only the stride that asked for it. In particular a
-        // reflex or a quiet wait must not finish turning toward abandoned work.
-        motion.releaseUnclaimedTravel(tick);
         if (client.currentScreen != null) {
             releaseKeys();
             return;
@@ -234,6 +233,8 @@ final class Motor {
         } else workStance.reset();
         if (movement.keys().jump() && player != null && !player.isTouchingWater() && !hasJumpHeadroom(player))
             movement.vetoJump();
+        if (worldViewAvailable()) view.resolve(tick, movement.course());
+        else suspendCamera();
         var keys = movement.keys();
         opts.forwardKey.setPressed(keys.forward() > 0);
         opts.backKey.setPressed(keys.forward() < 0);
@@ -321,7 +322,7 @@ final class Motor {
         mining.release();
         movement.release();
         wantUse = false;
-        clearAim();
+        view.suspend();
         survey.clear();
         lastFrameNs = 0;
         var opts = client.options;
@@ -337,11 +338,11 @@ final class Motor {
         opts.useKey.setPressed(false);
     }
 
-    long aimRevision() { return aimRevision; }
+    long aimRevision() { return view.revision(); }
 
-    void clearAim() {
-        motion.stop();
-    }
+    void clearAim() { view.cancel(); }
+
+    void protectReflexView() { view.protectReflex(); }
 
     void deliberateWork() { working = true; }
     void walkOnWorkPad() { walkingWorkPad = true; }
@@ -401,10 +402,10 @@ final class Motor {
      * from the face. Keep the last bearing if the work remains in view. */
     void keepWorkInView(Vec3d point) {
         var player = client.player;
-        if (player == null || focused) return;
-        focused = true;
+        if (player == null || !view.accepts(Source.PREVIEW)) return;
         Vec3d eye = player.getEyePos();
         if (previewNeeded(eye, player.getRotationVec(1), point)) aimPoint(point, LookMode.NORMAL, true);
+        else view.hold(Source.PREVIEW);
     }
 
     static boolean previewNeeded(Vec3d eye, Vec3d forward, Vec3d point) {
@@ -413,46 +414,69 @@ final class Motor {
         return forward.dotProduct(to.normalize()) < .80;
     }
 
-    // Continue the existing gesture without letting footwork move the view.
-    void holdView() { focused = true; }
+    void watchFlight(FlightView.Look look) {
+        if (look == null) view.hold(Source.FLIGHT);
+        else requestAim(Source.FLIGHT, look.yaw(), look.pitch(), LookMode.NORMAL, false);
+    }
 
-    /** Set a smooth camera goal in degrees. */
+    void watchBow(BowView.Turn turn) {
+        if (turn == null) view.hold(Source.BOW);
+        else requestAim(Source.BOW, turn.yaw(), turn.pitch(), LookMode.COMBAT, false);
+    }
+
     void lookAtAngles(float yaw, float pitch, LookMode mode) {
-        if (mode == LookMode.SCAN) {
-            if (focused || client.player == null) return;
-            yaw = motion.scanYaw(client.player.getYaw(), yaw);
-        } else {
-            focused = true;
-        }
-        setAim(yaw, pitch, mode, false);
+        if (client.player == null) return;
+        Source source = switch (mode) {
+            case NORMAL -> Source.DIRECT;
+            case FINE -> Source.CONTACT;
+            case COMBAT -> Source.RESCUE;
+            case SCAN -> Source.SCAN;
+        };
+        if (mode == LookMode.SCAN) yaw = motion.scanYaw(client.player.getYaw(), yaw);
+        requestAim(source, yaw, pitch, mode, false);
     }
 
     void lookAlongTravel(float yaw, float pitch, double distance) {
-        var player = client.player;
-        if (focused || player == null) return;
-        if (!motion.followCourse(player.getPos(), player.getYaw(), player.getPitch(),
-                yaw, pitch, distance, working, tick, mix(seed ^ tick))) return;
-        setAim(motion.travelYaw, motion.travelPitch, LookMode.NORMAL, true);
+        requestCourse(yaw, pitch, distance, false);
+    }
+
+    private void requestCourse(float yaw, float pitch, double distance, boolean followsFeet) {
+        view.submit(Source.COURSE, course -> {
+            // A later relative stride or hold can revoke an implicit
+            // walking look. Explicit route previews own their own bearing.
+            if (followsFeet && !movement.request().allowLook()) {
+                motion.stop();
+                return;
+            }
+            var player = client.player;
+            float bearing = course == null ? yaw : course.bearing();
+            double range = course == null ? distance : course.distance();
+            if (motion.followCourse(player.getPos(), player.getYaw(), player.getPitch(),
+                    bearing, pitch, range, working, tick, mix(seed ^ tick)))
+                setAim(motion.travelYaw, motion.travelPitch, LookMode.NORMAL, true);
+            else if (!motion.travel()) motion.stop();
+        });
     }
 
     void inspectFooting(Vec3d point) {
-        var player = client.player;
-        if (focused || player == null) return;
-        Vec3d delta = point.subtract(player.getEyePos());
-        float bearing = (float) Math.toDegrees(Math.atan2(-delta.x, delta.z));
-        float down = (float) -Math.toDegrees(Math.atan2(delta.y, Math.sqrt(delta.horizontalLengthSquared())));
-        motion.inspectFooting(player.getYaw(), player.getPitch(), bearing, down, tick);
-        focused = true;
-        setAim(motion.travelYaw, motion.travelPitch, LookMode.NORMAL, true);
+        view.submit(Source.FOOTING, ignored -> {
+            var player = client.player;
+            Vec3d delta = point.subtract(player.getEyePos());
+            float bearing = (float) Math.toDegrees(Math.atan2(-delta.x, delta.z));
+            float down = (float) -Math.toDegrees(Math.atan2(delta.y, delta.horizontalLength()));
+            motion.inspectFooting(player.getYaw(), player.getPitch(), bearing, down, tick);
+            setAim(motion.travelYaw, motion.travelPitch, LookMode.NORMAL, true);
+        });
     }
 
     void lookAlongEdge(float yaw, float pitch) {
-        var player = client.player;
-        if (focused || player == null) return;
-        float heading = motion.travelYaw(player.getYaw(), yaw, Double.POSITIVE_INFINITY, tick);
-        if (Math.abs(MathHelper.wrapDegrees(yaw - player.getYaw())) < 15)
-            pitch = edgePitch(perception, player.getBlockPos(), yaw, pitch);
-        setAim(heading, pitch, LookMode.NORMAL, true);
+        view.submit(Source.EDGE, ignored -> {
+            var player = client.player;
+            float heading = motion.travelYaw(player.getYaw(), yaw, Double.POSITIVE_INFINITY, tick);
+            float down = Math.abs(MathHelper.wrapDegrees(yaw - player.getYaw())) < 15
+                ? edgePitch(perception, player.getBlockPos(), yaw, pitch) : pitch;
+            setAim(heading, down, LookMode.NORMAL, true);
+        });
     }
 
     // On a level exposed walkway, read a known obstacle before the next
@@ -476,6 +500,11 @@ final class Motor {
         return (float) (9.5 - (grade > 0 ? 6.8 : 11.2) * first - 4 * (grade - first));
     }
 
+    private void requestAim(Source source, float yaw, float pitch, LookMode mode, boolean travel) {
+        float down = MathHelper.clamp(pitch, -89.5f, 89.5f);
+        view.submit(source, yaw, down, ignored -> setAim(yaw, down, mode, travel));
+    }
+
     private void setAim(float yaw, float pitch, LookMode mode, boolean travel) {
         pitch = MathHelper.clamp(pitch, -89.5f, 89.5f);
         var player = client.player;
@@ -489,7 +518,6 @@ final class Motor {
                     && perception.visibleHostiles().getFirst().squaredDistanceTo(player) <= 16);
         motion.aim(player.getYaw(), player.getPitch(), yaw, pitch, mode, travel, working, safety, tick,
             mix(seed + ++gestureSeq * 0x9e3779b97f4a7c15L));
-        aimRevision++;
     }
 
     /** Smoothly look at a 3D world point. */
@@ -498,7 +526,7 @@ final class Motor {
     }
 
     void previewWork(Vec3d point) {
-        if (!focused) aimPoint(point, LookMode.NORMAL, true);
+        if (view.accepts(Source.PREVIEW)) aimPoint(point, LookMode.NORMAL, true);
     }
 
     private void aimPoint(Vec3d point, LookMode mode, boolean preview) {
@@ -516,12 +544,8 @@ final class Motor {
         if (horiz < .25 && motion.active && Math.abs(pitch) > 70
                 && Math.abs(MathHelper.wrapDegrees(yaw - player.getYaw())) < .01
                 && Math.abs(MathHelper.wrapDegrees(yaw - motion.targetYaw)) < 4) yaw = motion.targetYaw;
-        if (preview) {
-            focused = true;
-            setAim(yaw, pitch, mode, true);
-        } else {
-            lookAtAngles(yaw, pitch, mode);
-        }
+        if (preview) requestAim(Source.PREVIEW, yaw, pitch, mode, true);
+        else lookAtAngles(yaw, pitch, mode);
     }
 
     void attachCameraTrace(CameraTrace trace) {
@@ -538,6 +562,7 @@ final class Motor {
     // input before that callback, even when it closes before the next tick.
     void suspendCamera() {
         lastFrameNs = System.nanoTime();
+        view.suspend();
         motion.interrupt(entityView);
         survey.clear();
         coarseGlanceCooldown = 0;
@@ -582,15 +607,18 @@ final class Motor {
 
     void lookAroundHumanized(float baseYaw, float basePitch, float maxYawOffset, float pitchSpread,
                              int currentTick, LookMode mode) {
-        var player = client.player;
-        if (focused || player == null) return;
-        if (!motion.active || motion.mode() != mode) survey.clear();
-        survey.look(player.getPos(), player.getYaw(), player.getPitch(), baseYaw, basePitch,
-            maxYawOffset, pitchSpread, mode, currentTick, tick, currentAimErrorDeg() < 5);
-        if (mode == LookMode.NORMAL) {
-            setAim(motion.travelYaw(player.getYaw(), survey.yaw, Double.POSITIVE_INFINITY, tick),
-                survey.pitch, mode, true);
-        } else lookAtAngles(survey.yaw, survey.pitch, mode);
+        view.submit(mode == LookMode.NORMAL ? Source.GLANCE : Source.SCAN, ignored -> {
+            var player = client.player;
+            if (!motion.active || motion.mode() != mode) survey.clear();
+            boolean arrived = !motion.active || angleDist(player.getYaw(), player.getPitch(),
+                motion.targetYaw, motion.targetPitch) < 5;
+            survey.look(player.getPos(), player.getYaw(), player.getPitch(), baseYaw, basePitch,
+                maxYawOffset, pitchSpread, mode, currentTick, tick, arrived);
+            float yaw = mode == LookMode.NORMAL
+                ? motion.travelYaw(player.getYaw(), survey.yaw, Double.POSITIVE_INFINITY, tick)
+                : motion.scanYaw(player.getYaw(), survey.yaw);
+            setAim(yaw, survey.pitch, mode, mode == LookMode.NORMAL);
+        });
     }
 
     /** Inspect the requested sector once from this vantage. A short check
@@ -666,8 +694,7 @@ final class Motor {
 
     double currentAimErrorDeg() {
         var player = client.player;
-        if (player == null || !motion.active) return 0;
-        return angleDist(player.getYaw(), player.getPitch(), motion.targetYaw, motion.targetPitch);
+        return player == null ? 0 : view.error(player.getYaw(), player.getPitch());
     }
 
     /** A witnessed, bounded step down. No other column inherits its fall allowance. */
@@ -705,7 +732,7 @@ final class Motor {
         if (steerLook && horiz > 0) {
             double dy = target.y - player.getY();
             float desiredPitch = gradePitch(dy * Math.min(1, 4 / horiz));
-            lookAlongTravel(desiredYaw, desiredPitch, horiz);
+            requestCourse(desiredYaw, desiredPitch, horiz, true);
         }
         boolean run = sprint && player.getHungerManager().getFoodLevel() > 6 && (!player.horizontalCollision || jump);
         boolean lift = player.isTouchingWater() ? jump || horiz >= .05 && waterStroke(player, target, .20)
@@ -1372,17 +1399,21 @@ final class Motor {
     void faceDirectionCoarse(Vec3d point, double deadzoneDeg) {
         var player = client.player;
         if (player == null || point == null) return;
-        focused = true;
-        var turn = motion.guard(player.getYaw(), player.getPitch(), point.subtract(player.getEyePos()),
-            deadzoneDeg, coarseGlanceCooldown > 0);
-        if (turn == null) return;
-        lookAtAngles(turn.yaw(), turn.pitch(), turn.urgent() ? LookMode.COMBAT : LookMode.NORMAL);
-        coarseGlanceCooldown = 6 + Math.floorMod(mix(seed ^ tick), 5);
+        view.submit(Source.GUARD, ignored -> {
+            var turn = motion.guard(player.getYaw(), player.getPitch(), point.subtract(player.getEyePos()),
+                deadzoneDeg, coarseGlanceCooldown > 0);
+            if (turn == null) return;
+            setAim(turn.yaw(), turn.pitch(), turn.urgent() ? LookMode.COMBAT : LookMode.NORMAL, false);
+            coarseGlanceCooldown = 6 + Math.floorMod(mix(seed ^ tick), 5);
+        });
     }
 
     // Called only for a currently permitted challenge with clear sight.
     void meetGaze(net.minecraft.entity.mob.EndermanEntity target) {
-        if (!worldViewAvailable()) return;
+        view.submit(Source.CHALLENGE, ignored -> challenge(target));
+    }
+
+    private void challenge(net.minecraft.entity.mob.EndermanEntity target) {
         var player = client.player;
         Vec3d eye = player.getEyePos();
         Vec3d relative = target.getEyePos().subtract(eye);
@@ -1395,10 +1426,8 @@ final class Motor {
                 room = Math.min(room, CameraMotion.clearance(direction, bystander));
             }
         }
-        focused = true;
         motion.challenge(target.getId(), tick, player.getYaw(), player.getPitch(), direction, room,
             mix(seed + ++gestureSeq * 0x9e3779b97f4a7c15L));
-        aimRevision++;
     }
 
     void aimAtEntity(Entity target, boolean urgentHostile) {
@@ -1406,11 +1435,14 @@ final class Motor {
         if (player == null || target == null || !target.isAlive()) return;
         Vec3d relative = entityAimPoint(target).subtract(player.getEyePos());
         shortApproach |= relative.horizontalLength() < 6.5;
-        focused = true;
         boolean onTarget = client.crosshairTarget instanceof EntityHitResult hit && hit.getEntity() == target;
-        var turn = entityView.look(tick, target.getId(), target.getBoundingBox(), relative,
-            player.getYaw(), player.getPitch(), urgentHostile, onTarget, motion);
-        if (turn != null) lookAtAngles(turn.yaw(), turn.pitch(), urgentHostile ? LookMode.COMBAT : LookMode.NORMAL);
+        float bearing = (float) Math.toDegrees(Math.atan2(-relative.x, relative.z));
+        float pitch = (float) -Math.toDegrees(Math.atan2(relative.y, relative.horizontalLength()));
+        view.submit(Source.ENTITY, bearing, pitch, ignored -> {
+            var turn = entityView.look(tick, target.getId(), target.getBoundingBox(), relative,
+                player.getYaw(), player.getPitch(), urgentHostile, onTarget, motion);
+            if (turn != null) setAim(turn.yaw(), turn.pitch(), urgentHostile ? LookMode.COMBAT : LookMode.NORMAL, false);
+        });
     }
 
     /** Choose discrete looks across a silhouette. Only the live crosshair authorizes contact. */

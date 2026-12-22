@@ -336,7 +336,10 @@ public final class AgentClient implements ClientModInitializer {
         motor.beginTick((int) tick);
         gui.beginTick();
         boolean reflexActive = !player.isSleeping() && reflexes.tick((int) tick, tasks.beforeReflexes((int) tick));
-        if (reflexActive) motor.locomotion().protectReflex();
+        if (reflexActive) {
+            motor.locomotion().protectReflex();
+            motor.protectReflexView();
+        }
         boolean settledShelter = tasks.settleShelter((int) tick);
         if (reflexActive) {
             tasks.ranged.interrupt();

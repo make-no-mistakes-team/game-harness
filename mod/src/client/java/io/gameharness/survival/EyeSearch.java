@@ -458,8 +458,7 @@ final class EyeSearch {
 
     private void glance(ClientPlayerEntity player, int tick, boolean falling) {
         var view = flight.glance(tick, player.getYaw(), player.getPitch(), falling);
-        if (view == null) motor.holdView();
-        else motor.lookAtAngles(view.yaw(), view.pitch(), Motor.LookMode.NORMAL);
+        motor.watchFlight(view);
     }
 
     private String watch(ClientPlayerEntity player, int tick, int carried, boolean retiring) {

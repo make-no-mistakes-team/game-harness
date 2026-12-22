@@ -274,8 +274,7 @@ final class RangedSkill {
     }
 
     private void adjust(BowView.Turn turn) {
-        if (turn == null) motor.holdView();
-        else motor.lookAtAngles(turn.yaw(), turn.pitch(), Motor.LookMode.COMBAT);
+        motor.watchBow(turn);
     }
 
     private String shoot(ClientPlayerEntity player, ClientWorld world, Aim aim, String species, int tick,

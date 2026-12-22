@@ -191,7 +191,7 @@ export class ReplayView {
       data.run.strategy === "model" && (!data.run.hasVideo || this.synced) ? this.plan.view(this.ladder, this.atMs)
         : this.ladder.steps.length ? h("div", { class: "raise" }, pathList(this.ladder)) : null,
       h("div", { class: "vit raise" }, ...vitals(this.synced || !data.run.hasVideo ? point?.health ?? null : null, this.synced || !data.run.hasVideo ? point?.food ?? null : null)),
-      h("span", { class: "model" }, data.run.strategy === "model" ? `${modelLabel(data.run)} · With model` : "Player only"),
+      h("span", { class: "model" }, data.run.strategy === "model" ? modelLabel(data.run) : "Player only"),
       notice ? h("p", {}, notice.detail) : null,
       notice?.request ? reconnect(notice.request) : null,
       data.run.canContinue ? h("button", { class: "btn", disabled: locked, title: locked ? "A run is already in progress." : "", onclick: () => continueRun(data.run) },

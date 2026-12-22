@@ -90,7 +90,7 @@
 }
 /* Reserve space for the actual status before a revision arrives. Adding
    a previous-state label must not push the next branch down by a line. */
-.plan-view__detail {min-height:20px}
+.plan-view__detail {min-height:0}
 @container (width < 230px) {
   .plan-view__change {font-size:13px}
 }
@@ -108,7 +108,7 @@
   .plan-view [data-depth="0"] + [data-depth="1"] .plan-view__guide.end::before {display:none}
   .plan-view__label {font-size:16px}
   .plan-view [data-kind="step"] .plan-view__copy {display:flex;align-items:baseline;justify-content:space-between;gap:12px}
-  .plan-view [data-kind="step"] .plan-view__detail {flex:none;flex-direction:column;text-align:right;min-height:40px}
+  .plan-view [data-kind="step"] .plan-view__detail {flex:none;flex-direction:column;text-align:right;min-height:0}
 }
 @media (prefers-reduced-motion:no-preference) {
   .plan-view__chevron {transition:transform 150ms cubic-bezier(.16,1,.3,1)}

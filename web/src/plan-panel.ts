@@ -61,7 +61,7 @@ export class PlanPanel {
   view(ladder: Ladder, atMs: number, expand?: () => void) {
     const mode = this.milestones && ladder.steps.length > 0;
     return h("section", { class: "plan-panel", "aria-label": "Run progress" },
-      h("div", { class: "plan-switch" },
+      h("div", { class: "plan-switch" + (ladder.steps.length ? " seg" : "") },
         ladder.steps.length ? h("button", { class: `btn${mode ? "" : " sel"}`, "aria-pressed": String(!mode),
           onclick: () => { this.milestones = false; this.changed(); } }, "Plan") : h("h3", {}, "Plan"),
         ladder.steps.length ? h("button", { class: `btn${mode ? " sel" : ""}`, "aria-pressed": String(mode),
@@ -74,7 +74,7 @@ export class PlanPanel {
     const index = revisionIndex(this.items, atMs);
     const item = this.items[index];
     return h("div", { class: "plan-diagram raise" },
-      item ? h("div", { class: "plan-meta" }, h("span", {}, `Life ${item.life}`), h("time", {}, clock(item.atMs))) : null,
+      item && item.life > 1 ? h("div", { class: "plan-meta" }, h("span", {}, `Life ${item.life}`), h("time", {}, clock(item.atMs))) : null,
       planView(item, this.items[index - 1], { loading: !this.ready, error: this.error, replay: this.replay }),
       this.error && this.run ? h("button", { class: "btn", onclick: () => void this.update(this.run!, this.replay) }, "Reload plan") : null);
   }

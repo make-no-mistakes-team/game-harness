@@ -120,8 +120,8 @@ Space inventory slots on a 54px grid inside the 528×498px board.
 
 ## Components
 **Launcher.** Mark selected goals with `aria-pressed`. Keep selection distinct from keyboard focus.
-Show Model, Reasoning, the effective context limit and who receives gameplay data.
-Keep Wiki access and saved observations separate and off by default.
+Show Model, Reasoning and one line naming who receives gameplay data.
+Keep the effective context limit, Wiki access and saved observations in a collapsed **Options** disclosure. Keep both choices separate and off by default.
 The last row pairs Beat Minecraft with Custom goal.
 Pair the selectors on desktop and stack them on narrow screens. Explain
 blockers beside **Start run**.

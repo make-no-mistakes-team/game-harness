@@ -44,7 +44,7 @@ let thoughts: SurvivalThought[] = [], thoughtsRun: string | null = null, liveTho
 const storedGoal = store.get<SurvivalAgentGoal>("goal", "diamond_pickaxe");
 const prefs = { goal: SURVIVAL_AGENT_GOALS.includes(storedGoal) ? storedGoal : "diamond_pickaxe" as SurvivalAgentGoal,
   model: "" };
-let objective = "", rememberWorld = false, wiki = false;
+let objective = "", rememberWorld = false, wiki = false, advancedOpen = false;
 const wikiNotice = "Minecraft Wiki receives only predefined public topics. No game state is sent to the wiki.";
 function resetSharing() { rememberWorld = false; wiki = false; }
 const plan = new PlanPanel(render, false);
@@ -354,11 +354,11 @@ function endCard() {
     notice ? h("p", { role: "status" }, notice.detail) :
     snapshot.won !== true && snapshot.result !== "interrupted" && snapshot.result !== "died" && snapshot.result !== "wall_limit"
       ? h("p", { class: snapshot.goal === "custom" && snapshot.result === "unverified" ? "" : "bad", role: "status" }, snapshot.status) : null,
-    snapshot.retryReconnect ? null : h("p", {}, `${clock(snapshot.elapsedMs)} · ${deaths(snapshot.deaths)}`),
-    ladder.steps.length && !snapshot.retryReconnect ? h("p", { class: "end-milestones" }, `Milestones observed: ${ladder.count}/${ladder.steps.length}`) : null,
+    snapshot.retryReconnect ? null : h("p", { class: "end-stats" }, [clock(snapshot.elapsedMs), deaths(snapshot.deaths),
+      ...(ladder.steps.length > 1 ? [`${ladder.count}/${ladder.steps.length} milestones`] : [])].join(" · ")),
     notice?.request ? h("p", { class: "model" }, modelLabel(snapshot)) : null,
     notice?.request ? reconnectControl(notice.request, true) : null,
-    h("div", { class: "row" }, h("button", { id: "new-run", class: "btn", disabled: busy, onclick: newRun }, notice ? "Back to launcher" : "New run"),
+    h("div", { class: "row" }, h("button", { id: "new-run", class: "btn primary", disabled: busy, onclick: newRun }, notice ? "Back to launcher" : "New run"),
       snapshot.canContinue === true ? h("button", { id: "continue-run", class: "btn", disabled: changesLocked(), onclick: () => { const run = currentRun(); if (run) continueRun(run); } },
         notice ? "Continue with new settings" : "Continue this world") : null,
       snapshot.run && !snapshot.retryReconnect ? h("button", { id: "watch-replay", class: "btn", onclick: () => openReplay(snapshot.run!) }, "Watch replay") : null));
@@ -385,17 +385,17 @@ function runScreen() {
   left.append(thoughtFeed({ id: "live-feed", thoughts, live: liveThought, waiting: active(), loading: snapshot.thoughtCount > thoughts.length, state: feedState,
     changed: render, unavailable: thoughtsUnavailable }));
   const advice = snapshot.strategyOutcome === "provider_unavailable" ? "Advice unavailable"
-    : snapshot.strategyOutcome === "no_advice_applied" ? "No advice applied" : "With model";
-  const aside = h("aside", {}, h("div", { class: "goal" }, h("h2", {}, GOAL_NAMES[snapshot.goal ?? "diamond_pickaxe"])),
+    : snapshot.strategyOutcome === "no_advice_applied" ? "No advice applied" : null;
+  const aside = h("aside", {}, h("div", { class: "goal" }, spriteImage(GOAL_ICONS[snapshot.goal ?? "diamond_pickaxe"], 34), h("h2", {}, GOAL_NAMES[snapshot.goal ?? "diamond_pickaxe"])),
     snapshot.objective ? h("p", { class: "objective-text" }, snapshot.objective) : null,
     snapshot.reconnectFrom && snapshot.phase === "playing" ? h("span", { class: "continued", role: "status" },
       snapshot.reconnectContext ? "Reconnected with context" : "Reconnected · World only")
       : snapshot.continuedFrom && !snapshot.retryReconnect ? h("span", { class: "continued" }, "Continued") : null,
     plan.view(ladder, Infinity, () => openModal("plan")),
     h("div", { class: "vit raise" }, ...vitals(snapshot.health, snapshot.food),
-      h("div", { class: "meta" }, h("span", {}, "Deaths ", h("b", {}, snapshot.deaths === null ? "Unknown" : String(snapshot.deaths))))),
+      snapshot.deaths === null || snapshot.deaths > 0 ? h("div", { class: "meta" }, h("span", {}, "Deaths ", h("b", {}, snapshot.deaths === null ? "Unknown" : String(snapshot.deaths)))) : null),
     h("button", { id: "inventory-open", class: "btn invb", disabled: !snapshot.slots, onclick: () => openModal("inventory") }, h("span", {}, "Inventory"), h("kbd", {}, "E")),
-    h("div", { class: "foot" }, h("span", { class: "model" }, `${modelLabel(snapshot)} · ${advice}`), active() ? stopButton() : null));
+    h("div", { class: "foot" }, h("span", { class: "model" }, advice ? `${modelLabel(snapshot)} · ${advice}` : modelLabel(snapshot)), active() ? stopButton() : null));
   return h("main", { id: "run-screen" }, left, aside);
 }
 
@@ -501,7 +501,7 @@ function launcherScreen() {
       store.set("goal", goal); startError = null; render();
     } }, spriteImage(GOAL_ICONS[goal], 36), h("span", {}, GOAL_NAMES[goal])));
   return h("div", { class: "launch", id: "launcher-screen" }, h("div", { class: "lp raise" },
-    h("h2", {}, continued ? "Continue this world" : "New run"),
+    h("h2", { class: continued ? "" : "sr-only" }, continued ? "Continue this world" : "New run"),
     continued ? h("div", { class: "continue-source" }, h("span", { class: "continued" }, "Continued"), h("span", {}, GOAL_NAMES[continued.goal]),
       h("button", { class: "btn", id: "detach-world", disabled: busy, onclick: newRun }, "New run")) : null,
     goals,
@@ -509,13 +509,15 @@ function launcherScreen() {
       h("input", { id: "objective", type: "text", class: "inset", maxLength: 500, autocomplete: "off", value: objective, disabled: busy,
         placeholder: "Build a shelter beside a river and sleep there",
         oninput: (e: Event) => { objective = (e.currentTarget as HTMLInputElement).value; startError = null; render(); } }),
-      h("span", { class: "muted" }, "Only the model judges completion. Your goal goes to the model and stays in local history.")) : null,
+      h("span", { class: "muted" }, "The model judges completion. The goal stays in local history.")) : null,
     prefs.goal === "beat_game" ? h("p", { class: "note" }, continued
       ? "Practice only. A verified victory requires a fresh world."
       : "Defeat the Ender Dragon and enter the exit portal in one run.") : null,
     modelControls(),
-    selected ? h("p", { class: "note", id: "context-limit", role: "status" }, contextLabel(selected.context_limits)) : null,
     preferenceError ? h("p", { class: "note bad", role: "alert" }, preferenceError) : null,
+    h("details", { class: "opts", open: advancedOpen, ontoggle: (e: Event) => { advancedOpen = (e.currentTarget as HTMLDetailsElement).open; } },
+      h("summary", {}, "Options", rememberWorld || wiki ? h("span", { class: "opt-count" }, String(Number(rememberWorld) + Number(wiki))) : null),
+    selected ? h("p", { class: "muted", id: "context-limit", role: "status" }, contextLabel(selected.context_limits)) : null,
     h("label", { class: "check world-memory" },
       h("input", { id: "remember-world", type: "checkbox", checked: rememberWorld, disabled: busy || !selected,
         onchange: (event: Event) => { rememberWorld = (event.currentTarget as HTMLInputElement).checked; } }),
@@ -524,11 +526,13 @@ function launcherScreen() {
     h("label", { class: "check wiki-choice" },
       h("input", { id: "use-wiki", type: "checkbox", checked: wiki, disabled: busy || !selected,
         onchange: (event: Event) => { wiki = (event.currentTarget as HTMLInputElement).checked; } }),
-      h("span", {}, h("b", {}, "Allow Wiki lookups. "), wikiNotice)),
+      h("span", {}, h("b", {}, "Allow Wiki lookups"), h("small", {}, "Only predefined public topics are requested; no game state is sent."))),
+    ),
     h("p", { class: "note", id: "sharing-notice" },
-      "OpenAI receives your goal, position, inventory and observations.",
-      jev?.connected ? " Jev also receives tactical details." : !jev ? " Jev may also receive tactical details." : "",
-      " Model calls may incur charges."),
+      jev?.connected ? "Goal, position, inventory and observations go to OpenAI and Jev."
+        : !jev ? "Goal, position, inventory and observations go to OpenAI, and possibly Jev."
+        : "Goal, position, inventory and observations go to OpenAI.",
+      " Charges may apply."),
     h("button", { id: "start-run", class: "go", disabled: !!blocker || busy, onclick: () => void start() }, busy ? "Starting…" : "Start run"),
     startError ? h("div", { class: "blocker bad", role: "alert" }, startError) : null,
     blocker ? h("div", { class: "blocker", role: "status" }, h("span", {}, blocker),
@@ -580,9 +584,8 @@ function settingsDialog() {
       } }, launcher?.preparing ? "Preparing…" : launcher?.eulaAccepted ? "Prepare server again" : "Accept and prepare"),
       h("button", { class: "btn", id: "refresh-readiness", disabled: busy, onclick: () => void refreshSetup() }, "Check again")),
       launcher?.preparationError ? h("p", { class: "bad", role: "alert" }, launcher.preparationError) : null),
-    section("About / licenses", h("p", { class: "muted" }, "GameHarness"),
-      h("p", { class: "muted" }, h("a", { href: "/licenses/Nunito-LICENSE.txt", target: "_blank", rel: "noopener" }, "Nunito"), " · ",
-        h("a", { href: "/licenses/Pixelify-Sans-LICENSE.txt", target: "_blank", rel: "noopener" }, "Pixelify Sans"), ". Minecraft artwork is read from your own installation and is not included.")),
+    section("About", h("p", { class: "muted" }, "Fonts: ", h("a", { href: "/licenses/Nunito-LICENSE.txt", target: "_blank", rel: "noopener" }, "Nunito"), " · ",
+        h("a", { href: "/licenses/Pixelify-Sans-LICENSE.txt", target: "_blank", rel: "noopener" }, "Pixelify Sans"), ". Minecraft artwork is read from your own installation.")),
     requestError || connectionError ? h("p", { class: "bad", role: "alert" }, requestError ?? connectionError) : null);
   return dialog;
 }

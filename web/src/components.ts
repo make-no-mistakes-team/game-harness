@@ -127,6 +127,6 @@ export function thoughtFeed(options: {
       options.changed();
     } }, "Latest");
   return h("section", { class: "book", "aria-label": "Model thoughts" },
-    h("div", { class: "book-heading" }, h("h3", {}, "Model Thoughts"), latest), scroller,
+    h("div", { class: "book-heading" }, h("h3", {}, "Model thoughts"), latest), scroller,
     options.unavailable && thoughts.length > 0 ? h("p", { class: "muted feed-error", role: "status" }, "Thoughts unavailable") : null);
 }

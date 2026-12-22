@@ -66,7 +66,7 @@ function renderRow(row: Row, life: number, toggle: (id: string) => void) {
     h("span", { class: "sr-only" }, `${stage ? "Stage" : "Step"}${parent ? ` in ${parent.label}` : ""}: `),
     h("bdi", { class: "plan-view__label" }, node.label),
     h("span", { class: "plan-view__detail" },
-      h("span", { class: "plan-view__state" }, state),
+      h("span", { class: "plan-view__state sr-only" }, state),
       change ? h("span", { class: "plan-view__change" }, change) : null)),
   expanded === undefined ? null : h("span", { class: "plan-view__chevron", "aria-hidden": "true" }));
   return h("li", {

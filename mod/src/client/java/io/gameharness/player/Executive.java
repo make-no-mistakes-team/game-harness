@@ -38,7 +38,8 @@ public final class Executive implements AutoCloseable {
     private String effect="";
     private Cell expected, focus;
     private double bestDistance;
-    private int stepStart, nextScan;
+    private int stepStart, nextScan, contactStart;
+    private Cell contacting;
     private final Approaches approaches=new Approaches();
     private boolean relocating;
     private double heading;
@@ -112,7 +113,7 @@ public final class Executive implements AutoCloseable {
     }
 
     private void clearRoute() {
-        leg=null;legIndex=0;expected=destination=focus=null;look=null;nextScan=0;relocating=false;
+        leg=null;legIndex=0;expected=destination=focus=null;look=null;nextScan=0;relocating=false;contacting=null;
     }
 
     private void resetScope(Scene s) {
@@ -209,7 +210,7 @@ public final class Executive implements AutoCloseable {
         if(s.tick()-evaluated>=5 || stockChanged || effect.startsWith("removed")) {
             failures.values().removeIf(f->f.until()<=s.tick());
             avoid.values().removeIf(end->end<=s.tick());
-            planner.evaluate(s,policy);evaluated=s.tick();candidates=planner.ready();
+            planner.evaluate(s,policy,q->danger(s,q));evaluated=s.tick();candidates=planner.ready();
         }
         rejected.addAll(planner.rejected());
         // Keep the most valuable live first step, with a small switching
@@ -296,16 +297,39 @@ public final class Executive implements AutoCloseable {
                 var block=memory.read(p);
                 if(block==null || mine&&!item.subject().equals(block.id()) ||
                         !mine&&!place&&!(item.verb().equals("craft")?"crafting_table":"furnace").equals(block.id()))return null;
+                if(mine && !p.equals(s.hit())) {
+                    var quote=planner.sites.get(p);
+                    if(quote!=null && !quote.stance().equals(s.feet())) {
+                        contacting=null;
+                        return approach(s,quote.stance(),0);
+                    }
+                    if(quote!=null && s.grounded()) {
+                        var live=Worksites.price(memory::read,s.feet(),s.eye(),p,0);
+                        if(live==null) {evaluated=-100;blocked="access changed";return null;}
+                        Cell face=live.screen()==null ? p : live.screen();
+                        if(!face.equals(contacting)) {contacting=face;contactStart=s.tick();}
+                        if(s.tick()-contactStart>30 && !face.equals(s.hit())) {
+                            planner.sites.reject(s.feet(),p);
+                            evaluated=-100;blocked="no clear ray from stance";return null;
+                        }
+                        if(live.screen()!=null) {
+                            if(!policy.permits("mine") || !safeToCut(face,s) || !Worksites.foliage(memory.read(face)))
+                                return null;
+                            return decision(new Frame(null,false,false,false,face.center(),INTERACT,MINE,null,face,-1),
+                                "clear","open sight to "+item.subject(),face,"",null);
+                        }
+                    }
+                }
                 if(gap<=4.2 && s.grounded()) {
                     if(mine && (p.equals(s.feet().down()) || !safeToCut(p,s))) {blocked="unsafe face";return null;}
                     String tool=mine?Deliberation.pick(s,block.id()):place?item.subject():null;
                     if(place&&(!policy.permits("build")||policy.spare(s,item.subject())<1||!Navigation.safe(memory::read,p.up())))return null;
                     Point aim=p.center().plus(0,place?.499:0,0);
-                    if(!p.equals(s.hit()) && s.tick()-committedAt>18 && s.hit()!=null && gap>2.65) {
+                    if(!mine && !p.equals(s.hit()) && s.tick()-committedAt>18 && s.hit()!=null && gap>2.65) {
                         var closer=approach(s,p,1.8);
                         if(closer!=null)return closer;
                     }
-                    if(!p.equals(s.hit())&&s.tick()-committedAt>35) {blocked="occluded face";return null;}
+                    if(!mine && !p.equals(s.hit())&&s.tick()-committedAt>35) {blocked="occluded face";return null;}
                     var frame=new Frame(null,false,false,false,aim,INTERACT,mine?MINE:USE,tool,p,-1);
                     return decision(frame,item.verb(),item.reason(),p,"",null);
                 }

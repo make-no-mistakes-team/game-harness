@@ -1,0 +1,83 @@
+package io.gameharness.player;
+
+import java.util.HashMap;
+import java.util.List;
+import java.util.Map;
+import java.util.function.Function;
+import java.util.function.ToDoubleFunction;
+
+/** Quote a reach from a real support before comparing sources. Mapping a
+ * source doesn't mean the path to it, or even its front face, is open. */
+final class Worksites {
+    record Access(Cell stance,Cell screen,int obscured, double cost) {}
+    private record Pair(Cell stance,Cell target) {}
+    private final Map<Pair,Integer> failed=new HashMap<>();
+    private final Map<Cell,Access> quoted=new HashMap<>();
+    private List<Cell> stands;
+    private Scene scene;
+    private Function<Cell,Scene.Voxel> read;
+    private ToDoubleFunction<Cell> danger;
+
+    void begin(Scene s,Function<Cell,Scene.Voxel> read,ToDoubleFunction<Cell> danger) {
+        if(scene!=null && (scene.life()!=s.life() || scene.visit()!=s.visit()
+                || !scene.dimension().equals(s.dimension())))failed.clear();
+        scene=s;
+        failed.values().removeIf(t->t<=s.tick());
+        this.read=read;
+        this.danger=danger;
+        stands=null;
+        quoted.clear();
+    }
+
+    void reject(Cell stance, Cell target) {
+        failed.put(new Pair(stance,target),scene.tick()+140);
+        quoted.remove(target);
+    }
+
+    Access get(Cell target) { return quoted.get(target); }
+
+    Access quote(Cell target,boolean travel) {
+        if(quoted.containsKey(target))return quoted.get(target);
+        if(stands==null)stands=travel?Navigation.workStances(read,scene.feet(),128,danger):List.of(scene.feet());
+        Access best=null;
+        int order=0;
+        for(var stance:stands) {
+            double walk=stance.horizontal(scene.feet())+.025*order++;
+            if(best!=null && walk>=best.cost())continue;
+            if(stance.down().equals(target) || stance.horizontal(target)>4.4)continue;
+            if(failed.containsKey(new Pair(stance,target)))continue;
+            Point eye=stance.equals(scene.feet())?scene.eye():new Point(stance.x()+.5,
+                Navigation.height(read,stance)+1.62,stance.z()+.5);
+            var view=price(read,stance,eye,target,walk);
+            if(view!=null && (best==null || view.cost()<best.cost()))best=view;
+        }
+        quoted.put(target,best);
+        return best;
+    }
+
+    static boolean foliage(Scene.Voxel v) {
+        return v!=null && v.support() && v.id().endsWith("_leaves");
+    }
+
+    static Access price(Function<Cell,Scene.Voxel> read,Cell feet,Point eye,Cell target,double walk) {
+        double range=target.center().distance(eye);
+        if(range>4.18 || feet.down().equals(target))return null;
+        final class Ray implements OpticalSweep.Beam {
+            Cell first;
+            int missing, cuts;
+            public boolean through(int x,int y,int z) {
+                var cell=new Cell(x,y,z);
+                if(cell.equals(target))return true;
+                var block=read.apply(cell);
+                if(block==null) {missing++;return true;}
+                if(block.surface()==Scene.Surface.AIR || block.id().equals("contact_air"))return true;
+                if(!foliage(block) || cell.equals(feet.down()) || ++cuts>2)return false;
+                if(first==null)first=cell;
+                return true;
+            }
+        }
+        var ray=new Ray();
+        if(!new OpticalSweep(eye,0,0,70,1,5).trace(target.center(),ray))return null;
+        return new Access(feet,ray.first,ray.missing,walk+ray.cuts*2.7+ray.missing*1.6+range*.34);
+    }
+}

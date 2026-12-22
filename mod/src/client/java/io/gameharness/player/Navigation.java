@@ -113,6 +113,16 @@ public final class Navigation {
             : Optional.of(new Frontier(route, search.focus, search.best.at));
     }
 
+    /** One cost-ordered expansion for every possible destination or
+     * interaction stance nearby. Only reconstruct selected approaches. */
+    static List<Cell> workStances(Function<Cell,Voxel> read, Cell from, int budget,
+                                   ToDoubleFunction<Cell> danger) {
+        var search=new Search(read,from,null,0,danger,null);
+        search.nearby=new ArrayList<>();
+        search.run(budget);
+        return search.nearby;
+    }
+
     private record Node(Cell at, Node parent, double cost, double left, int serial) {
         double priority() { return cost + left; }
 
@@ -139,6 +149,7 @@ public final class Navigation {
         int serial;
         Node best;
         Cell focus;
+        List<Cell> nearby;
         double bestValue = Double.NEGATIVE_INFINITY;
 
         Search(Function<Cell,Voxel> read, Cell from, Cell goal, double radius,
@@ -176,9 +187,10 @@ public final class Navigation {
             while (!open.isEmpty()) {
                 Node current = open.remove();
                 if (paths.get(current.at) != current) continue;
-                if (untried == null && current.left == 0) return current.result("");
+                if (nearby==null && untried == null && current.left == 0) return current.result("");
                 if (budget-- <= 0) return best.result(focus != null ? "" : "search budget");
-                if (untried != null) inspect(current);
+                if(nearby!=null)nearby.add(current.at);
+                else if (untried != null) inspect(current);
                 else if (current.left < best.left || current.left == best.left && current.cost < best.cost)
                     best = current;
                 for (int[] d : DIRECTIONS) {

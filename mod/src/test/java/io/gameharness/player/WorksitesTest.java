@@ -1,0 +1,70 @@
+package io.gameharness.player;
+
+import static org.junit.jupiter.api.Assertions.*;
+import java.util.*;
+import org.junit.jupiter.api.Test;
+
+class WorksitesTest {
+    private static final Cell AT=new Cell(0,64,0);
+    private static final Scene.Voxel AIR=new Scene.Voxel("air",Scene.Surface.AIR,0);
+    private static final Scene.Voxel LEAVES=new Scene.Voxel("oak_leaves",Scene.Surface.PARTIAL,1);
+    private static final Scene.Voxel WOOD=new Scene.Voxel("oak_log",Scene.Surface.SOLID,1);
+    private static final Scene.Voxel STONE=new Scene.Voxel("stone",Scene.Surface.SOLID,1);
+
+    private static Map<Cell,Scene.Voxel> strip(int length) {
+        var facts=new HashMap<Cell,Scene.Voxel>();
+        for(int i=0;i<length;i++) {
+            Cell c=AT.plus(0,0,i);
+            facts.put(c,AIR);facts.put(c.up(),AIR);facts.put(c.down(),STONE);
+        }
+        return facts;
+    }
+    private static Scene view(Map<Cell,Scene.Voxel> map,int tick) {
+        return ExecutiveTest.sample(tick,AT.base(),map.entrySet().stream()
+            .map(e->new Scene.Seen(e.getKey(),e.getValue())).toList(),Map.of());
+    }
+
+    @Test void routeToAReachableFaceBeforeALeadAcrossAVoid() {
+        var facts=strip(11);
+        facts.put(AT.plus(0,1,11),WOOD);
+        facts.put(AT.plus(5,1,0),WOOD);
+        try(var world=new WorldMemory();var actor=new Executive(world,"wooden_pickaxe",Set.of())) {
+            var d=actor.tick(view(facts,1));
+            assertEquals(AT.plus(0,1,11),d.choices().getFirst().at());
+            assertEquals(AT.plus(0,0,1).base(),d.frame().move());
+        }
+    }
+
+    @Test void aReachDoesNotAuthorizeBlindExcavationOrCuttingOwnSupport() {
+        var facts=strip(1);
+        var target=AT.plus(0,1,3);
+        var eye=AT.base().plus(0,1.62,0);
+        facts.put(target,WOOD);
+        assertNull(Worksites.price(facts::get,AT,eye,AT.down(),0));
+        facts.put(AT.plus(0,1,1),STONE);
+        assertNull(Worksites.price(facts::get,AT,eye,target,0));
+        facts.put(AT.plus(0,1,1),LEAVES);
+        assertEquals(AT.plus(0,1,1),Worksites.price(facts::get,AT,eye,target,0).screen());
+    }
+
+    @Test void observedScreenIsClearedOnceAndRecheckedBeforeTheNextStroke() {
+        var facts=strip(1);
+        var target=AT.plus(0,1,3);
+        var screen=AT.plus(0,1,1);
+        facts.put(target,WOOD);
+        facts.put(screen,LEAVES);
+        try(var world=new WorldMemory();var actor=new Executive(world,"wooden_pickaxe",Set.of())) {
+            var d=actor.tick(view(facts,1));
+            assertEquals("clear",d.method());
+            assertEquals(screen,d.frame().block());
+            facts.put(screen,AIR);
+            var next=actor.tick(view(facts,2));
+            assertEquals("mine",next.method());
+            assertEquals(target,next.frame().block());
+        }
+        facts.put(screen,LEAVES);
+        try(var world=new WorldMemory();var actor=new Executive(world,"wooden_pickaxe",Set.of("mine"))) {
+            assertEquals(Frame.Action.NONE,actor.tick(view(facts,1)).frame().action());
+        }
+    }
+}

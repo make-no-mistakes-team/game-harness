@@ -18,6 +18,7 @@ final class Deliberation {
     private final Set<String> ids = new HashSet<>();
     private final WorldMemory memory;
     private Cell direction;
+    final Worksites sites=new Worksites();
     final Intentions intentions=new Intentions();
     final Smelting heat = new Smelting();
 
@@ -47,7 +48,8 @@ final class Deliberation {
         var id=verb+"-"+item+"-"+(entity>=0?"mob"+entity:at==null?"inventory":at.x()+"_"+at.y()+"_"+at.z());
         if (ids.add(id)) ready.add(new Option(id,verb,item,at,entity,reason,score));
     }
-    void evaluate(Scene s, Policy policy) {
+    void evaluate(Scene s, Policy policy,java.util.function.ToDoubleFunction<Cell> danger) {
+        sites.begin(s,memory::read,danger);
         ready.clear(); reasons.clear(); ids.clear(); direction=null;
         if (s.food()<=16 && policy.permits("eat"))
             for (var item : List.of("cooked_beef","cooked_porkchop","bread","cooked_mutton","baked_potato","apple"))
@@ -189,17 +191,19 @@ final class Deliberation {
         if(tool!=null && pick(s,switch(subject) {
             case "raw_iron" -> "iron_ore";case "diamond" -> "diamond_ore";case "raw_gold"->"gold_ore";default ->subject;
         })==null) {stock(s,p,tool,1,value,depth+1);return;}
-        var targets=memory.nearest(s.feet(),v->source(subject,v.id()),32,12);
+        var targets=memory.nearest(s.feet(),v->source(subject,v.id()),32,32);
         if(targets.isEmpty())reasons.add("no observed "+subject);
         for (Cell site:targets) {
             if(site.equals(s.feet().down()))continue;
             var state=memory.read(site);
             if(state==null)continue;
             if(direction==null) direction=site;
-            var gap=s.eye().distance(site.center());
-            var bias=site.equals(s.hit())?9:0;
+            var approach=sites.quote(site,p.permits("travel"));
+            boolean contact=site.equals(s.hit());
+            if(!contact && approach==null && site.horizontal(s.feet())<4.2)continue;
+            double cost=approach!=null ? approach.cost():22+s.eye().distance(site.center())*.8;
             add("mine",state.id(),site,-1,"obtain "+subject+" for "+item,
-                value+8*p.bias("mine")+bias-gap*.8-Math.max(0,site.y()-s.feet().y()-2)*3);
+                value+8*p.bias("mine")+(contact?5:0)-(contact?0:cost));
         }
     }
 }

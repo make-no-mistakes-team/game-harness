@@ -36,7 +36,8 @@ final class ExecutiveTest {
         try(var world=new WorldMemory();var actor=new Executive(world,"custom",Set.of())) {
             actor.accept(stock(1,"logs",1));
             var delta=new ArrayList<Scene.Seen>();
-            for(int i=-8;i<=2;i++)tread(delta,START.plus(0,0,i));
+            // Both sources are still leads. Only the front route opens.
+            for(int i=-2;i<=2;i++)tread(delta,START.plus(0,0,i));
             delta.add(new Scene.Seen(START.plus(0,1,8),LOG));
             delta.add(new Scene.Seen(START.plus(0,1,-9),LOG));
             for(int i=0;i<6;i++) {

@@ -64,8 +64,10 @@ final class CampKit {
 
     static List<Cell> positions(Function<Cell,Scene.Voxel> read,Cell feet,boolean uncover) {
         var result=new ArrayList<Cell>();
-        for(var dir:SIDES) {
-            var spot=feet.plus(dir[0],0,dir[1]);
+        // The player can set a station on an adjacent shelf below
+        // eye height. Try level positions first and preserve another exit.
+        for(int rise=0;rise<=(uncover?0:1);rise++)for(var dir:SIDES) {
+            var spot=feet.plus(dir[0],rise,dir[1]);
             if(!Navigation.safe(read,spot))continue;
             if(uncover) {
                 if(!Navigation.thinSnow(read.apply(spot)))continue;

@@ -19,6 +19,15 @@ class CampKitTest {
     private void floor(Cell cell) {
         map.put(cell.down(),ROCK);map.put(cell,AIR);map.put(cell.up(),AIR);
     }
+    @Test void aBenchCanSitOnAHighShelfBesideAnIndependentWayOut() {
+        floor(AT);floor(exit);
+        var shelf=AT.plus(1,1,0);
+        floor(shelf);
+        assertTrue(CampKit.positions(map::get,AT).contains(shelf));
+        map.remove(exit.down());
+        assertFalse(CampKit.positions(map::get,AT).contains(shelf));
+    }
+
     @Test void aRejectedFootprintSurvivesFreshLabelsAndSelectsADifferentSite() {
         floor(AT);floor(exit);floor(AT.plus(1,0,0));
         var kit=Map.of("wooden_pickaxe",1,"crafting_table",1,"cobblestone",3,"stick",2);

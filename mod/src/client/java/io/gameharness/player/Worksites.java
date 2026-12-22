@@ -36,12 +36,17 @@ final class Worksites {
 
     Access get(Cell target) { return quoted.get(target); }
 
+    List<Cell> stances() {
+        if(stands==null)stands=Navigation.workStances(read,scene.feet(),128,danger);
+        return stands;
+    }
+
     Access quote(Cell target,boolean travel) {
         if(quoted.containsKey(target))return quoted.get(target);
-        if(stands==null)stands=travel?Navigation.workStances(read,scene.feet(),128,danger):List.of(scene.feet());
+        var candidates=travel?stances():List.of(scene.feet());
         Access best=null;
         int order=0;
-        for(var stance:stands) {
+        for(var stance:candidates) {
             double walk=stance.horizontal(scene.feet())+.025*order++;
             if(best!=null && walk>=best.cost())continue;
             if(stance.down().equals(target) || stance.horizontal(target)>5.5)continue;

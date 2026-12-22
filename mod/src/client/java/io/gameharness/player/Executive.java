@@ -44,6 +44,9 @@ public final class Executive implements AutoCloseable {
     Progress.Result movement() {return movement.result();}
     private int divertUntil;
     private Cell lead;
+    private final Descent descent=new Descent();
+    private Descent.Lip lip;
+    private int lipAt;
     private final Approaches approaches=new Approaches();
     private boolean relocating;
     private double heading;
@@ -117,12 +120,12 @@ public final class Executive implements AutoCloseable {
     }
 
     private void clearRoute() {
-        leg=null;legIndex=0;expected=destination=focus=null;look=null;nextScan=0;relocating=false;contacting=null;lead=null;
+        leg=null;legIndex=0;expected=destination=focus=null;look=null;nextScan=0;relocating=false;contacting=null;lead=null;lip=null;
     }
 
     private void resetScope(Scene s) {
         boolean changing=dimension!=null;
-        approaches.clear();divertUntil=0;
+        approaches.clear();descent.reset();divertUntil=0;
         avoid.clear();viewed.clear();failures.clear();walked.clear();defense.reset();
         barter.reset();planner.heat.reset();planner.intentions.reset();
         current=advice="";clearRoute();last=null;previous=null;outsideMenu=null;evaluated=-100;
@@ -221,6 +224,9 @@ public final class Executive implements AutoCloseable {
         }
         if(s.tick()<divertUntil)rejected.add("seek a different exit after low net motion");
         if(s.tick()>=adviseUntil)advice="";
+        if(lip!=null && s.feet().y()<lip.from().y()) {
+            lip=null;expected=null;evaluated=-100;
+        }
         if(s.tick()-evaluated>=5 || stockChanged || effect.startsWith("removed")) {
             failures.values().removeIf(f->f.until()<=s.tick());
             avoid.values().removeIf(end->end<=s.tick());
@@ -278,6 +284,11 @@ public final class Executive implements AutoCloseable {
     private Decision attempt(Scene s,Deliberation.Option item) {
         Cell p=item.at();
         blocked="opportunity changed";
+        if(p!=null && policy.permits("travel") && (item.verb().equals("approach")
+                || item.verb().equals("recover") || item.verb().equals("mine") || item.verb().equals("travel"))) {
+            var lower=descend(s,item);
+            if(lower!=null)return lower;
+        }
         if(item.verb().equals("approach")) {
             if(lead==null)lead=p;
             var known=memory.read(lead);
@@ -371,6 +382,34 @@ public final class Executive implements AutoCloseable {
         double radius=switch(item.verb()) {case "hunt","mine","inspect","craft" -> 2.7;
             case "recover","enter" -> .8;default -> 1.2;};
         return approach(s,p,radius);
+    }
+
+    private Decision descend(Scene s,Deliberation.Option item) {
+        Cell goal=item.at();
+        if(!s.grounded())return null;
+        if(lip==null) {
+            if(s.feet().y()-goal.y()<2 || s.feet().horizontal(goal)>12 || goal.equals(s.hit()))return null;
+            var option=descent.find(s,memory::read,planner.sites.stances(),goal,q->danger(s,q));
+            if(option==null)return null;
+            lip=option.lip();lipAt=s.tick();
+        }
+        if(s.tick()-lipAt>65 || danger(s,lip.from())>0) {lip=null;return null;}
+        if(!s.feet().equals(lip.from())) {
+            var trip=approach(s,lip.from(),0);
+            if(trip==null)lip=null;
+            return trip;
+        }
+        var step=descent.step(s,memory::read,lip);
+        if(step==null){lip=null;return null;}
+        if(step.move()==null)return decision(step,"inspect","check landing below the lip",lip.column(),"",null);
+        Cell landing=step.move().cell();
+        if(danger(s,landing)>0){lip=null;return null;}
+        if(!landing.equals(expected)) {
+            expected=landing;
+            bestDistance=s.position().horizontal(expected.base());
+            stepStart=s.tick();
+        }
+        return decision(step,"descend","step onto lower supported ground",landing,"",null);
     }
 
     private boolean safeToCut(Cell at,Scene s) {

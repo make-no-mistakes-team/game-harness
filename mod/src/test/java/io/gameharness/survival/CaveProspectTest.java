@@ -327,4 +327,93 @@ final class CaveProspectTest {
         sight.enterDimension(World.NETHER);
         assertEquals(LOOK, next(feet), "a prior dimension cannot spend these checks");
     }
+
+    private CaveProspect.Action inside(BlockPos feet) {
+        search.observe(sight, feet, IRON, -90, true);
+        search.reconsiderOre(sight, feet, Set.of(), q -> false);
+        return search.next(paths, sight, null, caves, feet, 16, ++tick, q -> false, q -> true);
+    }
+
+    @Test void ceilingAndFloorSamplesInOneDescendingPassageDoNotSpendTheOpeningBudget() {
+        var lip = start.east(4);
+        for (int i = 0; i <= 4; i++) tread(start.east(i));
+        sight.recordCaveFace(Blocks.STONE.getDefaultState(), lip.up(2), start, start.toCenterPos(), 6, 0, tick);
+        assertEquals(WALK, next(start));
+        assertEquals(lip, search.plan().bestNode());
+        search.settled(lip, RouteExecutor.Status.COMPLETE);
+        assertEquals(LOOK, next(lip));
+        assertTrue(search.look().x > lip.getX() + 3 && search.look().y < lip.getY() + 1);
+        look();
+        var feet = lip;
+        for (int leg = 0; leg < 4; leg++) {
+            for (int i = 1; i <= 9; i++) {
+                var point = feet.east(i).down(i / 3);
+                tread(point);
+                sight.recordCaveFace(Blocks.STONE.getDefaultState(), point.up(i % 3), feet,
+                    feet.toCenterPos(), 1, 0, tick);
+            }
+            assertEquals(WALK, inside(feet));
+            assertTrue(search.plan().steps().stream().allMatch(s -> s.toBreak().isEmpty()
+                && s.toPlace().isEmpty() && s.to().getX() > s.from().getX()));
+            assertEquals(feet.east(9).down(3), search.plan().bestNode());
+            feet = search.plan().bestNode();
+            search.settled(feet, RouteExecutor.Status.COMPLETE);
+        }
+        assertEquals(LOOK, inside(feet));
+        look();
+        assertEquals(REPORT, inside(feet));
+        assertTrue(search.report(feet).contains("4 passage"));
+    }
+
+    @Test void obstructionAtTheLipCanRedirectIntoAHigherSidePassageAndOreCanInterrupt() {
+        for (int i = 0; i <= 8; i++) tread(start.east(i));
+        for (int i = 1; i <= 6; i++) tread(start.north(i).up(1));
+        assertEquals(WALK, inside(start));
+        assertEquals(start.east(8), search.plan().bestNode());
+        search.settled(start, RouteExecutor.Status.STUCK);
+        assertEquals(WALK, inside(start));
+        assertEquals(start.north(6).up(), search.plan().bestNode());
+        var ore = start.west().down();
+        seen(ore, Blocks.IRON_ORE);
+        seen(ore.up(), Blocks.WATER);
+        assertEquals(LOOK, inside(start));
+        assertEquals(ore, search.lead().face());
+        assertNull(search.plan());
+    }
+
+    @Test void anUnreturnableDropAndAFloodedPassageDoNotBuyAnExploratoryWalk() {
+        tread(start);
+        for (int i = 1; i <= 6; i++) {
+            tread(start.east(i).down(2));
+            seen(start.east(i).up(), Blocks.AIR);
+            tread(start.west(i));
+        }
+        seen(start.west(), Blocks.WATER);
+        opening(start.east(6).down(2));
+        for (int i = 0; i < 6; i++) {
+            var action = inside(start);
+            if (action == REPORT) return;
+            assertEquals(LOOK, action);
+            assertNull(search.plan());
+            look();
+        }
+        fail("the unsupported lip should have been retired");
+    }
+
+    @Test void turnIntoAShadedBranchBeforeContinuingAcrossAnOpenShelf() {
+        var lip = start.east(4);
+        for (int i = 0; i <= 4; i++) tread(start.east(i));
+        opening(lip);
+        assertEquals(WALK, next(start));
+        search.settled(lip, RouteExecutor.Status.COMPLETE);
+        for (int i = 1; i <= 9; i++) tread(lip.east(i));
+        for (int i = 1; i <= 6; i++) tread(lip.south(i).down(i / 2));
+        var end = lip.south(6).down(3);
+        sight.recordCaveFace(Blocks.STONE.getDefaultState(), end.up(), lip, lip.toCenterPos(), 0, 0, tick);
+        assertEquals(WALK, next(lip));
+        assertEquals(end, search.plan().bestNode());
+        search.settled(end, RouteExecutor.Status.COMPLETE);
+        assertEquals(LOOK, inside(end));
+        assertTrue(search.look().z > end.getZ() + 3);
+    }
 }

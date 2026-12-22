@@ -4,6 +4,7 @@ import io.gameharness.survival.Perception.OreKind;
 import io.gameharness.survival.TaskRunner.Task;
 import io.gameharness.survival.TaskRunner.TaskKind;
 import java.util.ArrayList;
+import java.util.HashSet;
 import java.util.List;
 import java.util.Objects;
 import java.util.Set;
@@ -28,7 +29,11 @@ final class CaveProspect {
     private final List<Checked> checked = new ArrayList<>();
     private final List<BlockPos> views = new ArrayList<>();
     private final List<OreSite> examinedOre = new ArrayList<>();
+    private final Set<BlockPos> walked = new HashSet<>();
+    private final Set<BlockPos> obstructed = new HashSet<>();
     private BlockPos lastFeet, lastOre;
+    private boolean inside, passage;
+    private int advances;
     private OreKind kind;
     private Lead lead;
     private Pathfinder.Plan plan;
@@ -119,7 +124,7 @@ final class CaveProspect {
                 + Math.max(0, 2 - .15 * Math.abs(p.getY() - hint)) - distance * .7;
             if (score + 16 <= bestScore) continue;
             var stand = landing(sight, p, feet, avoid);
-            if (tried(p, stand)) continue;
+            if (tried(p, stand) || stand != null && (obstructed.contains(stand) || covered(stand))) continue;
             if (stand != null) {
                 score += 10;
                 for (var side : Direction.Type.HORIZONTAL)
@@ -132,6 +137,8 @@ final class CaveProspect {
         }
         return choice;
     }
+
+    boolean followingPassage() { return passage; }
 
     Lead lead() { return lead; }
     Pathfinder.Plan plan() { return plan; }
@@ -178,7 +185,7 @@ final class CaveProspect {
         look = null;
         views.clear();
         aligned = turning = failures = legs = attempts = 0;
-        flank = triedDrop = returned = false;
+        flank = triedDrop = returned = passage = false;
         remoteOre = next != null && next.ore() && OreAccess.remote(feet, next.face());
         if (next != null) {
             best = Math.sqrt(feet.getSquaredDistance(next.face()));
@@ -190,11 +197,18 @@ final class CaveProspect {
     // A new order, meal or tool replacement cannot buy another staircase
     // or another lap at the same spot. Moving elsewhere can expose new ground.
     void observe(Perception sight, BlockPos feet, OreKind ore, float yaw) {
+        observe(sight, feet, ore, yaw, false);
+    }
+
+    void observe(Perception sight, BlockPos feet, OreKind ore, float yaw, boolean inside) {
+        this.inside = inside;
         active = true;
         if (epoch != sight.searchEpoch() || lastFeet == null || feet.getSquaredDistance(lastFeet) > 24 * 24) {
             epoch = sight.searchEpoch();
             heading = yaw;
-            spent = reserved = surveys = widens = looks = 0;
+            spent = reserved = surveys = widens = looks = advances = 0;
+            walked.clear();
+            obstructed.clear();
             checked.clear();
             examinedOre.clear();
             lastOre = null;
@@ -206,6 +220,7 @@ final class CaveProspect {
             select(null, feet);
         }
         lastFeet = feet.toImmutable();
+        walked.add(lastFeet);
         spent++;
     }
 
@@ -240,7 +255,7 @@ final class CaveProspect {
         var dest = stand == null ? lead.face() : stand;
         double range = stand == null ? 3 : 0;
         if (feet.getSquaredDistance(dest) <= range * range || flank && views.contains(dest)) return false;
-        var goal = new Approach(sight, dest, range, avoid, mayCut);
+        var goal = new Approach(sight, dest, range, avoid.or(obstructed::contains), mayCut, !lead.ore());
         var walk = paths.search(sight, player, feet, goal, WALK);
         if (!walk.isEmpty() && (walk.complete() || failures == 0
                 && Math.sqrt(walk.bestNode().getSquaredDistance(dest)) + 2 <= Math.sqrt(feet.getSquaredDistance(dest)))) {
@@ -260,7 +275,7 @@ final class CaveProspect {
     }
 
     private record Approach(Perception sight, BlockPos dest, double range, Predicate<BlockPos> avoid,
-                            Predicate<BlockPos> mayCut) implements Pathfinder.Goal {
+                            Predicate<BlockPos> mayCut, boolean exploring) implements Pathfinder.Goal {
         public boolean isSatisfied(int x, int y, int z) {
             var p = new BlockPos(x, y, z);
             return p.getSquaredDistance(dest) <= range * range && tread(sight, p);
@@ -272,6 +287,9 @@ final class CaveProspect {
 
         public boolean allowsStep(Pathfinder.Step step) {
             var p = step.to();
+            // The alternate route around a failed passage must still allow
+            // a return. A larger drop needs a separate descent decision.
+            if (exploring && step.from().getY() - p.getY() > 1) return false;
             if (!LavaSearch.safeColumn(sight, p) || Pathfinder.isAdjacentToOpenLavaDrop(sight, p.getX(), p.getY(), p.getZ())
                     || avoid.test(p) || !step.toPlace().isEmpty()) return false;
             for (var cut : step.toBreak()) {
@@ -287,12 +305,13 @@ final class CaveProspect {
     // existing sight when there is no opening in view. No blind cuts here.
     private boolean moveView(CaveExplorer caves, Perception sight, BlockPos feet, Predicate<BlockPos> avoid) {
         var walks = PortalWorksite.walks(PortalCaster.observedProbe(sight), feet, lead == null ? 10 : 6,
-            Set.of(), (a, b) -> tread(sight, b) && !avoid.test(b));
+            Set.of(), (a, b) -> tread(sight, b) && !avoid.test(b) && !obstructed.contains(b));
         BlockPos next = null;
         double bestScore = Double.NEGATIVE_INFINITY;
         double bearing = Math.toRadians(heading + 90);
         for (var entry : walks.entrySet()) {
             var p = entry.getKey();
+            if (inside && covered(p)) continue;
             if (p.getSquaredDistance(feet) < 4 || views.stream().anyMatch(old -> old.getSquaredDistance(p) < 4)) continue;
             int x = p.getX() - feet.getX(), z = p.getZ() - feet.getZ();
             double score;
@@ -316,8 +335,80 @@ final class CaveProspect {
         return true;
     }
 
+    // Nearby floor, wall and ceiling samples often describe one passage.
+    // Count the ground we actually covered, independent of sight buckets.
+    private boolean covered(BlockPos p) {
+        for (var old : walked) if (p.getSquaredDistance(old) < 4) return true;
+        return false;
+    }
+
+    private boolean freshFace(BlockPos face) {
+        for (var old : walked) {
+            int height = face.getY() - old.getY();
+            if (height >= 0 && height <= 4 && face.withY(old.getY()).getSquaredDistance(old) < 4) return false;
+        }
+        return true;
+    }
+
+    // Follow a returnable floor beyond a mouth before trying other angles
+    // on that same mouth. Each cardinal step is reversible: a single rise
+    // or drop with observed head clearance on the lower side. No cuts here.
+    private boolean advance(Perception sight, BlockPos feet, int tick, Predicate<BlockPos> avoid) {
+        if (!tread(sight, feet) || avoid.test(feet)) return false;
+        var walks = PortalWorksite.walks(PortalCaster.observedProbe(sight), feet, 10, Set.of(),
+            (from, to) -> !obstructed.contains(to) && tread(sight, to) && !avoid.test(to)
+                && !PortalWorksite.exposedDrop(sight, from, to));
+        var nearby = sight.observedCaveSights().stream()
+            .filter(s -> tick - s.tick() <= 3600 && feet.getSquaredDistance(s.pos()) <= 16 * 16
+                && Pathfinder.dry(sight.getObserved(s.pos()))
+                && freshFace(s.pos())).toList();
+        Vec3d course = lead == null ? Vec3d.fromPolar(0, heading) : bearing;
+        double bestScore = Double.NEGATIVE_INFINITY;
+        BlockPos target = null;
+        for (var entry : walks.entrySet()) {
+            var p = entry.getKey();
+            var delta = Vec3d.of(p.subtract(feet));
+            double distance = delta.horizontalLength();
+            if (distance < 2 || covered(p)) continue;
+            // A shaded wall beside a shelf is useful even when there is
+            // no ray to the floor directly beneath that particular wall.
+            double shade = 0;
+            for (var sample : nearby) {
+                double gap = sample.pos().getSquaredDistance(p);
+                if (gap <= 16) shade = Math.max(shade, 11 - sample.skyLight() - .5 * Math.sqrt(gap));
+            }
+            double forward = delta.dotProduct(course);
+            // Without a fresh cave sample, extend a passage under a roof
+            // but don't turn back onto a parallel strip of daylight.
+            if (shade <= 0 && (!inside || forward < -.1)) continue;
+            double descent = Math.clamp(-delta.y, -2, 4);
+            double score = distance + .65 * forward + .7 * shade + .65 * descent
+                - .4 * entry.getValue().distance();
+            if (score > bestScore) {
+                target = p;
+                bestScore = score;
+            }
+        }
+        if (target == null) return false;
+        select(new Lead(target, target, false, false), feet);
+        passage = true;
+        plan = PortalWorksite.path(walks, target);
+        return true;
+    }
+
     void settled(BlockPos feet, RouteExecutor.Status result) {
         if (result == RouteExecutor.Status.RUNNING || plan == null) return;
+        if (result == RouteExecutor.Status.COMPLETE && feet.equals(plan.bestNode())) {
+            for (var step : plan.steps()) walked.add(step.to());
+            if (passage) advances++;
+        } else if (passage) {
+            for (var step : plan.steps()) {
+                if (step.from().equals(feet)) {
+                    obstructed.add(step.to());
+                    break;
+                }
+            }
+        }
         if (lead != null) {
             double remaining = Math.sqrt(feet.getSquaredDistance(lead.face()));
             if (result == RouteExecutor.Status.COMPLETE && remaining + 1 <= best) {
@@ -327,6 +418,11 @@ final class CaveProspect {
             legs++;
         }
         plan = null;
+    }
+
+    void inspectFloor(Perception sight) {
+        if (lead == null || lead.ore() || look == null) return;
+        sight.inspectBankApproach(BlockPos.ofFloored(look), turning);
     }
 
     void looked(boolean facing) {
@@ -344,12 +440,26 @@ final class CaveProspect {
                 int hint, int tick, Predicate<BlockPos> avoid, Predicate<BlockPos> mayCut) {
         if (plan != null) return Action.WALK;
         if (spent > 1400 || checked.size() + examinedOre.size() >= 8) return Action.REPORT;
+        boolean atOpening = lead == null ? inside : !lead.ore() && (passage || feet.equals(lead.stand()));
+        if (atOpening && look == null) {
+            if (advance(sight, feet, tick, avoid)) return Action.WALK;
+            if (lead != null) {
+                // Check the floor ahead once. Looking straight up at a
+                // ceiling sample cannot reveal the next landing.
+                if (attempts == 0) {
+                    look = Vec3d.ofCenter(feet).add(bearing.multiply(5)).add(0, -.5, 0);
+                    return Action.LOOK;
+                }
+                retire(sight, feet);
+            }
+        }
         if (lead == null) {
             var opening = opening(caves, sight, feet, hint, tick, avoid);
             if (opening != null) select(opening, feet);
         }
         if (look != null) return Action.LOOK;
         if (lead == null) {
+            if (inside && advances > 0) return Action.REPORT;
             if (surveys < 2) {
                 look = Vec3d.ofCenter(feet).add(Vec3d.fromPolar(15, heading + (surveys == 0 ? 50 : -50)).multiply(9));
                 return Action.LOOK;
@@ -371,7 +481,8 @@ final class CaveProspect {
             if (attempts < 2 || attempts == 2 && feet.equals(lead.stand()) && !views.contains(feet)) {
                 views.add(feet.toImmutable());
                 var face = Vec3d.ofCenter(lead.face());
-                if (!lead.ore() && feet.getSquaredDistance(lead.face()) < 4)
+                if (!lead.ore() && lead.face().getY() >= feet.getY()
+                        && feet.getSquaredDistance(lead.face().withY(feet.getY())) < 4)
                     face = Vec3d.ofCenter(feet).add(bearing.multiply(4)).add(0, 1, 0);
                 look = attempts == 0 ? face : face.add(-bearing.z * 1.5, .65, bearing.x * 1.5);
                 return Action.LOOK;
@@ -380,7 +491,7 @@ final class CaveProspect {
             // the survey over known dry ground, with no construction.
             if (remoteOre && !returned && !views.isEmpty() && !feet.equals(views.getFirst())) {
                 returned = true;
-                var home = new Approach(sight, views.getFirst(), 0, avoid, p -> false);
+                var home = new Approach(sight, views.getFirst(), 0, avoid, p -> false, false);
                 var back = paths.search(sight, player, feet, home, WALK);
                 if (back.complete() && !back.isEmpty() && back.steps().size() <= 8 && SurfaceLava.safe(sight, back)) {
                     plan = back;
@@ -395,9 +506,11 @@ final class CaveProspect {
     String report(BlockPos feet) {
         String ore = lastOre == null ? "" : " Saw " + kind.name().toLowerCase(java.util.Locale.ROOT) + " at "
             + lastOre.toShortString() + (wet ? " near fluid." : " without a safe approach.");
-        return "No further supported cave approach from " + feet.toShortString() + ". Tried " + checked.size()
-            + (checked.size() == 1 ? " opening" : " openings") + " with " + looks + " views and " + widens
-            + (widens == 1 ? " move" : " moves") + " to widen the search." + ore
+        String reason = spent > 1400 || checked.size() + examinedOre.size() >= 8
+            ? "Reached the local search limit at " : "No further supported cave approach from ";
+        return reason + feet.toShortString() + ". Tried " + checked.size()
+            + (checked.size() == 1 ? " opening" : " openings") + " with " + looks + " views. Followed "
+            + advances + (advances == 1 ? " passage leg." : " passage legs.") + ore
             + " Choose another area or an explicit excavation.";
     }
 }

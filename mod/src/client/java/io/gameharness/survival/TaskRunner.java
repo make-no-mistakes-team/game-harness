@@ -6129,7 +6129,9 @@ final class TaskRunner {
             if (route.hasPlan()) search.settled(feet, route.tick(tick, true));
             return;
         }
-        search.observe(perception, feet, kind, player.getYaw());
+        boolean inside = CaveProspect.entered(perception, feet, true,
+            world.getLightLevel(net.minecraft.world.LightType.SKY, feet), hasRockRoofAbove(world, feet));
+        search.observe(perception, feet, kind, player.getYaw(), inside);
         if (search.plan() != null && (!search.owns(route.currentPlan()) || !search.onLeg(feet)))
             search.settled(feet, RouteExecutor.Status.INVALIDATED);
         if (!route.hasPlan() || tick % 5 == 0)
@@ -6138,11 +6140,10 @@ final class TaskRunner {
         var action = search.next(pathfinder, perception, player, caves, feet, hint, tick,
             p -> !safeOreStep(p) || oreThreatened(feet, p), p -> safeMineCut(p, false) && !portal.protects(p));
         var lead = search.lead();
-        if (lead == null) {
-            caves.resumeSurfaceScout(tick);
-        } else if (lead.face().getSquaredDistance(feet) <= 25 && CaveProspect.entered(perception, feet, true,
-                world.getLightLevel(net.minecraft.world.LightType.SKY, feet), hasRockRoofAbove(world, feet))) {
+        if (inside) {
             if (caves.mode() != CaveExplorer.Mode.EXPLORING_CAVE) caves.beginExploringCave(feet, tick);
+        } else if (lead == null) {
+            caves.resumeSurfaceScout(tick);
         } else if (caves.activeEntrance() == null || !lead.face().equals(caves.activeEntrance().pos)
                 || caves.mode() != CaveExplorer.Mode.APPROACHING_ENTRANCE) {
             caves.beginApproachEntrance(new CaveExplorer.Entrance(lead.face(), lead.face().getY(), lead.ravine(), tick), tick);
@@ -6160,6 +6161,7 @@ final class TaskRunner {
                 motor.lookAtPoint(point, Motor.LookMode.SCAN);
                 perception.inspectChannelPoint(point);
                 perception.inspectChannelPoint(point.add(0, -1, 0));
+                search.inspectFloor(perception);
                 search.looked(player.getRotationVec(1).dotProduct(point.subtract(player.getEyePos()).normalize()) > .9);
                 statusText = lead == null ? "looking along the exposed rock"
                     : lead.ore() ? "checking the ore from dry ground" : "checking the opening for a safe way in";
@@ -6171,7 +6173,8 @@ final class TaskRunner {
                         "landing", search.plan().bestNode().toShortString(),
                         "lead", lead == null ? "" : lead.face().toShortString());
                 }
-                statusText = (lead == null ? "checking another shelf near " : lead.ore()
+                statusText = (search.followingPassage() ? "following the open passage to "
+                    : lead == null ? "checking another shelf near " : lead.ore()
                     ? "approaching an ore viewpoint at " : "taking a dry approach to ") + search.plan().bestNode().toShortString();
                 var result = route.tick(tick, true);
                 search.settled(feet, result);

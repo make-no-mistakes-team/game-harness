@@ -169,8 +169,14 @@ public final class Motion {
             if (owner.getOffHandStack().isOf(Items.SHIELD)) return Hand.OFF_HAND;
             name = "shield";
         }
-        if (matches(owner.getMainHandStack(),name)) return Hand.MAIN_HAND;
         var pack=owner.getInventory();
+        if(name==null && frame.action()==MINE && owner.getMainHandStack().isDamageable()) {
+            for(int i=0;i<9;i++)if(!pack.getStack(i).isDamageable()) {
+                pack.setSelectedSlot(i);
+                break;
+            }
+        }
+        if (matches(owner.getMainHandStack(),name)) return Hand.MAIN_HAND;
         for (int i=0; i<9; i++) {
             if (!matches(pack.getStack(i),name)) continue;
             pack.setSelectedSlot(i);

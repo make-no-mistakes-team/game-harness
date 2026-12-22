@@ -18,6 +18,7 @@ final class Deliberation {
     private final Set<String> ids = new HashSet<>();
     private final WorldMemory memory;
     private Cell direction;
+    final GroundCheck ground=new GroundCheck();
     final SearchCues cues;
     final Worksites sites=new Worksites();
     final Intentions intentions=new Intentions();
@@ -211,6 +212,11 @@ final class Deliberation {
             double cost=contact ? 0 : approach.cost();
             add("mine",state.id(),site,-1,"obtain "+subject+" for "+item,
                 value+8*p.bias("mine")+(contact?5:0)-cost);
+        }
+        if(!accessible && (subject.equals("stone") || subject.equals("cobblestone"))) {
+            var edge=ground.offer(s,p,memory::geometry);
+            if(edge!=null && ids.add("inspect-stone-soil"))ready.add(new Option(
+                "inspect-stone-soil","inspect","stone",edge,-1,"sample a shallow bank for rock",value-3));
         }
         if(!accessible && p.permits("travel") && (lead==null || s.feet().horizontal(lead)>8)) {
             Cell clue=cues.woodland(s,subject);

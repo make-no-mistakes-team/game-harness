@@ -134,7 +134,7 @@ public final class Executive implements AutoCloseable {
 
     private void resetScope(Scene s) {
         boolean changing=dimension!=null;
-        approaches.clear();planner.cues.reset();descent.reset();divertUntil=0;
+        approaches.clear();planner.cues.reset();planner.ground.reset();descent.reset();divertUntil=0;
         avoid.clear();viewed.clear();failures.clear();walked.clear();defense.reset();
         barter.reset();planner.heat.reset();planner.intentions.reset();
         current=advice="";clearRoute();last=null;previous=null;outsideMenu=null;evaluated=-100;
@@ -281,7 +281,7 @@ public final class Executive implements AutoCloseable {
     }
 
     private int budget(Deliberation.Option item) {
-        return switch(item.verb()){case "mine" -> 110; case "craft","smelt" -> 120;case "eat" -> 48; default -> 36;};
+        return switch(item.verb()){case "mine" -> 110; case "craft","smelt" -> 120;case "eat" -> 48; case "inspect" -> 64; default -> 36;};
     }
 
     private void refuse(Scene s,Deliberation.Option item,String reason) {
@@ -297,6 +297,16 @@ public final class Executive implements AutoCloseable {
                 || item.verb().equals("recover") || item.verb().equals("mine") || item.verb().equals("travel"))) {
             var lower=descend(s,item);
             if(lower!=null)return lower;
+        }
+        if(item.id().equals("inspect-stone-soil")) {
+            var work=planner.ground;
+            var move=work.act(s,policy,memory::geometry,p);
+            if(move==null) {evaluated=-100;blocked="shallow bank exhausted or unsafe";return null;}
+            if(move.action()==MINE && !safeToCut(move.block(),s))return null;
+            if(move.move()!=null && !work.target().equals(expected)){
+                expected=work.target();bestDistance=s.position().horizontal(expected.base());stepStart=s.tick();
+            }
+            return decision(move,"prospect",work.reason(),work.target(),"",null);
         }
         if(item.verb().equals("inspect") && planner.cues.active(p,item.subject())) {
             if(!Worksites.foliage(memory.read(p))) {planner.cues.retire(p);return null;}

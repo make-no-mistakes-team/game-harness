@@ -15,6 +15,8 @@ final class Approaches {
         observing=null;
     }
 
+    void retire(Cell from) { exhausted.add(from);observing=null; }
+
     boolean tried(Cell from) { return exhausted.contains(from); }
 
     boolean inspect(Cell from,int tick) {

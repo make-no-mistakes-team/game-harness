@@ -24,6 +24,23 @@ class WorksitesTest {
             .map(e->new Scene.Seen(e.getKey(),e.getValue())).toList(),Map.of());
     }
 
+    @Test void unpricedSightingsCannotTradeMovementAuthorityAcrossABlockBoundary() {
+        var facts=strip(3);
+        facts.put(AT.plus(4,0,0),WOOD);
+        facts.put(AT.plus(4,0,2),WOOD);
+        facts.put(AT.plus(1,1,1),STONE);
+        facts.put(AT.plus(1,1,0),STONE);
+        facts.put(AT.plus(1,1,2),STONE);
+        try(var world=new WorldMemory();var actor=new Executive(world,"wooden_pickaxe",Set.of())) {
+            for(int t=1;t<=50;t++) {
+                var scene=ExecutiveTest.sample(t,AT.base().plus(0,0,.5+.1*Math.cos(Math.PI*t/5)),
+                    view(facts,t).observations(),Map.of());
+                var d=actor.tick(scene);
+                assertEquals(List.of("approach-logs"),d.choices().stream().map(Deliberation.Option::id).toList());
+            }
+        }
+    }
+
     @Test void routeToAReachableFaceBeforeALeadAcrossAVoid() {
         var facts=strip(11);
         facts.put(AT.plus(0,1,11),WOOD);

@@ -193,6 +193,7 @@ final class Deliberation {
         })==null) {stock(s,p,tool,1,value,depth+1);return;}
         var targets=memory.nearest(s.feet(),v->source(subject,v.id()),32,32);
         if(targets.isEmpty())reasons.add("no observed "+subject);
+        Cell lead=null;
         for (Cell site:targets) {
             if(site.equals(s.feet().down()))continue;
             var state=memory.read(site);
@@ -200,10 +201,20 @@ final class Deliberation {
             if(direction==null) direction=site;
             var approach=sites.quote(site,p.permits("travel"));
             boolean contact=site.equals(s.hit());
-            if(!contact && approach==null && site.horizontal(s.feet())<4.2)continue;
-            double cost=approach!=null ? approach.cost():22+s.eye().distance(site.center())*.8;
+            if(!contact && approach==null) {
+                if(lead==null)lead=site;
+                continue;
+            }
+            double cost=contact ? 0 : approach.cost();
             add("mine",state.id(),site,-1,"obtain "+subject+" for "+item,
-                value+8*p.bias("mine")+(contact?5:0)-(contact?0:cost));
+                value+8*p.bias("mine")+(contact?5:0)-cost);
+        }
+        // A group of sightings without any usable stance is one search
+        // problem. Do not offer those blocks as actionable mining jobs.
+        if(lead!=null && p.permits("travel")) {
+            var id="approach-"+subject;
+            if(ids.add(id))ready.add(new Option(id,"approach",subject,lead,-1,
+                "find access to "+subject,value-30));
         }
     }
 }

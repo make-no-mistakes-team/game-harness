@@ -105,6 +105,8 @@ final class PlayerChannel implements AutoCloseable {
         if(started==0)started=System.nanoTime();
         long elapsed=ms();
         int revision=exec.revision();
+        var motion=exec.movement();
+        int stalled=exec.stalled(s.tick());
         boolean project=s.tick()%5==0||revision!=lastRevision||!action.effect().isEmpty()&&s.tick()%2==0;
         lastRevision=revision;
         var goals=exec.policy().goals();
@@ -117,6 +119,7 @@ final class PlayerChannel implements AutoCloseable {
             row.addProperty("ms",elapsed);row.addProperty("x",s.position().x());row.addProperty("y",s.position().y());
             row.addProperty("z",s.position().z());row.addProperty("yaw",s.yaw());row.addProperty("pitch",s.pitch());
             row.addProperty("health",s.health());row.addProperty("food",s.food());row.addProperty("goal",goal);
+            row.add("motion",JSON.toJsonTree(motion));row.addProperty("stalledTicks",stalled);
             row.addProperty("method",action.method());row.addProperty("reason",auxiliary.isEmpty()?action.reason():auxiliary);
             row.addProperty("effect",action.effect());row.addProperty("hold",action.hold());
             row.add("rejected",JSON.toJsonTree(action.rejected()));row.add("choices",JSON.toJsonTree(action.choices()));

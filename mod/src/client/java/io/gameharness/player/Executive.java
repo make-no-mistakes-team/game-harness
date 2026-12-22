@@ -40,6 +40,10 @@ public final class Executive implements AutoCloseable {
     private double bestDistance;
     private int stepStart, nextScan, contactStart;
     private Cell contacting;
+    private final Progress movement=new Progress();
+    Progress.Result movement() {return movement.result();}
+    private int divertUntil;
+    private Cell lead;
     private final Approaches approaches=new Approaches();
     private boolean relocating;
     private double heading;
@@ -113,12 +117,12 @@ public final class Executive implements AutoCloseable {
     }
 
     private void clearRoute() {
-        leg=null;legIndex=0;expected=destination=focus=null;look=null;nextScan=0;relocating=false;contacting=null;
+        leg=null;legIndex=0;expected=destination=focus=null;look=null;nextScan=0;relocating=false;contacting=null;lead=null;
     }
 
     private void resetScope(Scene s) {
         boolean changing=dimension!=null;
-        approaches.clear();
+        approaches.clear();divertUntil=0;
         avoid.clear();viewed.clear();failures.clear();walked.clear();defense.reset();
         barter.reset();planner.heat.reset();planner.intentions.reset();
         current=advice="";clearRoute();last=null;previous=null;outsideMenu=null;evaluated=-100;
@@ -184,6 +188,7 @@ public final class Executive implements AutoCloseable {
         approaches.moved(s.feet());
         search.observe(s);
         settle(s);
+        var outcome=movement.observe(s,last==null ? null : last.frame(),effect);
         boolean stockChanged=previous==null || previous.menu() || !previous.inventory().equals(s.inventory());
         previous=s;
         rejected.clear();
@@ -206,6 +211,15 @@ public final class Executive implements AutoCloseable {
                     "land","finish verified step",expected,"",null);
             clearRoute();
         }
+        if(outcome.revise() && s.tick()>=divertUntil && last!=null && last.frame().move()!=null) {
+            // Abort the failed physical course before dispatch, including
+            // when the policy and candidate names have already changed.
+            if(expected!=null && !expected.equals(s.feet()))avoid.put(expected,s.tick()+30);
+            approaches.retire(s.feet());
+            divertUntil=s.tick()+54;
+            evaluated=-100;current=advice="";clearRoute();
+        }
+        if(s.tick()<divertUntil)rejected.add("seek a different exit after low net motion");
         if(s.tick()>=adviseUntil)advice="";
         if(s.tick()-evaluated>=5 || stockChanged || effect.startsWith("removed")) {
             failures.values().removeIf(f->f.until()<=s.tick());
@@ -223,13 +237,16 @@ public final class Executive implements AutoCloseable {
         // can still take over. A new ID for a distant lead cannot.
         if(relocating && leg!=null && ranked.stream().noneMatch(o->
                 o.verb().equals("eat") || o.verb().equals("recover")
-                || o.at()!=null && o.at().center().distance(s.eye())<=4.2)) {
+                || !o.verb().equals("approach") && o.at()!=null && o.at().center().distance(s.eye())<=4.2)) {
             var step=walk(s);
             if(step!=null)return step;
             relocating=false;
         }
         int probes=0;
         for(var item:ranked) {
+            if(s.tick()<divertUntil && (item.verb().equals("approach") || item.verb().equals("travel")
+                    || item.verb().equals("mine") && !item.at().equals(s.hit()) &&
+                        (planner.sites.get(item.at())==null || !planner.sites.get(item.at()).stance().equals(s.feet()))))continue;
             if(!planner.intentions.available(item.id(),s.tick())) { rejected.add("no progress at "+item.id());continue; }
             var ban=failures.get(item.id());
             if(ban!=null){rejected.add(item.verb()+" "+ban.cause());continue;}
@@ -245,7 +262,7 @@ public final class Executive implements AutoCloseable {
             refuse(s,item,blocked);
         }
         if(!current.isEmpty()){current="";clearRoute();}
-        return explore(s,planner.direction());
+        return explore(s,s.tick()<divertUntil?null:planner.direction());
     }
 
     private int budget(Deliberation.Option item) {
@@ -261,6 +278,12 @@ public final class Executive implements AutoCloseable {
     private Decision attempt(Scene s,Deliberation.Option item) {
         Cell p=item.at();
         blocked="opportunity changed";
+        if(item.verb().equals("approach")) {
+            if(lead==null)lead=p;
+            var known=memory.read(lead);
+            if(known==null || !Deliberation.source(item.subject(),known.id()))return null;
+            return approach(s,lead,1.6);
+        }
         if(item.verb().equals("explore")) {
             var action=explore(s,null);
             if(!action.method().equals("blocked"))return action;
@@ -299,11 +322,12 @@ public final class Executive implements AutoCloseable {
                         !mine&&!place&&!(item.verb().equals("craft")?"crafting_table":"furnace").equals(block.id()))return null;
                 if(mine && !p.equals(s.hit())) {
                     var quote=planner.sites.get(p);
-                    if(quote!=null && !quote.stance().equals(s.feet())) {
+                    if(quote==null) {evaluated=-100;return null;}
+                    if(!quote.stance().equals(s.feet())) {
                         contacting=null;
                         return approach(s,quote.stance(),0);
                     }
-                    if(quote!=null && s.grounded()) {
+                    if(s.grounded()) {
                         var live=Worksites.price(memory::read,s.feet(),s.eye(),p,0);
                         if(live==null) {evaluated=-100;blocked="access changed";return null;}
                         Cell face=live.screen()==null ? p : live.screen();

@@ -65,6 +65,8 @@ const changed = (s: Observation, watch: string[]) =>
     s.food < 8,
     s.goal,
     s.choices.length === 0,
+    s.motion?.state ?? "clear",
+    (s.stalledTicks ?? 0) >= 70 && s.method !== "menu",
     s.rejected.length > 0,
     s.contacts.some((c) => c.hostile && c.attacking),
     watch.map((id) => [

@@ -11,6 +11,8 @@ export interface Policy {
 export interface Observation extends Position {
   tick: number; life: number; visit: number; dimension: string; revision: number;
   health: number; food: number; inventory: Record<string,number>;
+  motion?: {state: string; ticks: number; travel: number; extent: number};
+  stalledTicks?: number;
   method: string; reason: string; effect: string; goal: string;
   choices: {id:string; score:number; reason:string; verb?:string; subject?:string; at?:Position}[]; rejected: string[];
   landmarks: {cell: Position; id:string; age:number}[];

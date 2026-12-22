@@ -18,13 +18,15 @@ import net.minecraft.util.math.BlockPos;
 import net.minecraft.util.math.Vec3d;
 import net.minecraft.world.World;
 
-/** One deliberate use per order. The strategist chooses where to stand and whether to spend another Eye. */
+/** Single uses stay separate from an explicitly budgeted overland search. */
 final class EyeSearch {
     private final MinecraftClient client;
     private final Motor motor;
     private final Perception perception;
     private final GuiHands gui;
     private final List<EyeFlight.Bearing> bearings = new ArrayList<>();
+    private Search search, suspended;
+    private TaskRunner.Task paused;
     private EyeFlight previous;
     private EyeFlight flight;
     private Insertion insertion;
@@ -44,6 +46,72 @@ final class EyeSearch {
     String status() { return status; }
     boolean committed() { return swapping || flight != null || insertion != null; }
 
+    static boolean searching(TaskRunner.Task task) {
+        return task != null && task.kind() == TaskRunner.TaskKind.EYE && task.target() != null
+            && task.target().startsWith("search:");
+    }
+
+    static final class Search {
+        final int maxThrows, keepEyes;
+        int throwsUsed, debits, recovered;
+        EyeFlight.Leg leg;
+        private double closest;
+        private int advancedAt;
+
+        private Search(int maxThrows, int keepEyes) {
+            this.maxThrows = maxThrows;
+            this.keepEyes = keepEyes;
+        }
+
+        static Search authorize(TaskRunner.Task task) {
+            if (!searching(task) || !"model".equals(task.source()) || task.pos() != null
+                    || task.count() < 1 || task.count() > 8 || !task.target().matches("search:(0|[1-9][0-9]?)"))
+                return null;
+            int reserve = Integer.parseInt(task.target().substring(7));
+            return reserve <= 64 ? new Search(task.count(), reserve) : null;
+        }
+
+        boolean funded(int carried) {
+            return leg == null && throwsUsed < maxThrows && carried > keepEyes;
+        }
+
+        String settle(EyeFlight flight, int carried, List<EyeFlight.Bearing> rays, int tick, boolean retiring) {
+            if (!flight.paid()) return "failed";
+            debits++;
+            if (flight.recovered(carried)) recovered++;
+            if (retiring) return "partial";
+            if (flight.descending()) return "completed";
+            if (flight.bearing() == null || flight.bearing().span() < 6) return "partial";
+            travel(EyeFlight.nextLeg(rays), tick);
+            return leg != null ? null : "partial";
+        }
+
+        void travel(EyeFlight.Leg next, int tick) {
+            leg = next;
+            closest = Double.POSITIVE_INFINITY;
+            advancedAt = tick;
+        }
+
+        boolean stalled(Vec3d pos, int tick) {
+            double remaining = leg.remaining(pos);
+            if (remaining < closest - 3) {
+                closest = remaining;
+                advancedAt = tick;
+            }
+            return tick - advancedAt > 320;
+        }
+
+        String report(String detail) {
+            return detail + " (" + throwsUsed + "/" + maxThrows + " throws, " + debits
+                + " debits, " + recovered + " recovered, reserve " + keepEyes + ")";
+        }
+    }
+
+    String report(String detail) { return search == null ? detail : search.report(detail); }
+    EyeFlight.Leg leg() { return search == null ? null : search.leg; }
+    Vec3d approach() { return search == null || flight == null ? null : flight.approach(); }
+    Vec3d pickup(int tick) { return search == null || flight == null ? null : flight.pickup(tick); }
+
     private void rememberFlight() {
         if (flight != null && flight.paid()) {
             previous = flight;
@@ -56,35 +124,84 @@ final class EyeSearch {
         flight = null;
     }
 
-    void reset() {
+    void finish(TaskRunner.Task task, boolean interrupted) {
+        if (interrupted && search != null) {
+            suspended = search;
+            paused = task;
+        }
         rememberFlight();
+        search = null;
         insertion = null;
         frame = null;
         swapping = false;
         preparing = 0;
     }
 
+    // Only the original physical job can resume its grant after a meal.
+    Search begin(TaskRunner.Task task, Vec3d from, int tick) {
+        if (paused == task && suspended != null) {
+            search = suspended;
+            if (search.leg != null) search.advancedAt = tick;
+        } else {
+            search = Search.authorize(task);
+            if (search != null && previous != null && !previous.descending() && previous.bearing() != null) {
+                // Reuse a nearby deliberate locate instead of paying to repeat it.
+                var ray = previous.bearing();
+                if (Math.hypot(from.x - ray.x(), from.z - ray.z()) < 20)
+                    search.travel(EyeFlight.nextLeg(bearings), tick);
+            }
+        }
+        paused = null;
+        suspended = null;
+        return search;
+    }
+
     void resetForLife() {
-        reset();
+        finish(null, false);
+        paused = null;
+        suspended = null;
         bearings.clear();
         previous = null;
         status = "ready";
     }
 
-    String tick(TaskRunner.Task task, ClientPlayerEntity player, ClientWorld world, int tick) {
+    String tick(TaskRunner.Task task, ClientPlayerEntity player, ClientWorld world, int tick, boolean retiring, boolean landed) {
         if (!World.OVERWORLD.equals(world.getRegistryKey())) return blocked("Eyes need the Overworld");
         int carried = GuiHands.countItem(player, Items.ENDER_EYE);
         // A use can consume the last Eye. Settle it before asking for another item or slot.
-        if (flight != null) return watch(player, tick, carried);
+        if (flight != null) return watch(player, tick, carried, retiring);
         if (insertion != null) return confirmFrame(tick, carried);
-        boolean locate = "locate".equals(task.target());
-        if (!locate && !"insert".equals(task.target())) return blocked("choose locate or insert");
         if (gui.isBusy() || client.currentScreen != null) return null;
         int slot = motor.findHotbarItem(Items.ENDER_EYE);
         if (swapping) {
             swapping = false;
             gui.acknowledgeDone();
             if (slot < 0) return blocked("could not move an Eye to the hotbar");
+        }
+        if (retiring) return null;
+        if (search == null && searching(task) && begin(task, player.getPos(), tick) == null)
+            return blocked("invalid Eye search budget");
+        boolean locate = search != null || "locate".equals(task.target());
+        if (!locate && !"insert".equals(task.target())) return blocked("choose locate, search or insert");
+        if (search != null) {
+            if (search.leg != null) {
+                var leg = search.leg;
+                if (!landed || leg.remaining(player.getPos()) > leg.radius() + 1.5) {
+                    if (landed && search.stalled(player.getPos(), tick))
+                        return blocked("no nearer safe approach along the Eye bearing");
+                    status = leg.estimate() ? "approaching the crossing of Eye bearings"
+                        : "moving off the first bearing for another sighting";
+                    return null;
+                }
+                search.leg = null;
+            }
+            if (!search.funded(carried)) {
+                status = search.throwsUsed >= search.maxThrows ? "Eye throw budget exhausted"
+                    : "keeping the authorized Eye reserve";
+                return search.throwsUsed > 0 ? "partial" : "blocked";
+            }
+            if (!perception.canSurvey(player) || player.isOnFire() || player.hurtTime > 0)
+                return blocked("unsafe to follow another Eye");
         }
         if (carried == 0) return blocked("no Eye of Ender in inventory");
         if (locate && (previous != null && previous.stillFlying(tick) || !perception.visibleEyes().isEmpty())) {
@@ -127,15 +244,37 @@ final class EyeSearch {
                 || client.crosshairTarget.getType() != HitResult.Type.MISS
                 || player.raycast(player.getBlockInteractionRange(), 1, false).getType() != HitResult.Type.MISS) return null;
         if (motor.requestUseOnce()) {
+            if (search != null) search.throwsUsed++;
             flight = new EyeFlight(new Vec3d(player.getX(), player.getBodyY(.5), player.getZ()), tick, carried);
             status = "watching for the released Eye";
         }
         return null;
     }
 
-    private String watch(ClientPlayerEntity player, int tick, int carried) {
+    private String watch(ClientPlayerEntity player, int tick, int carried, boolean retiring) {
         for (var eye : perception.visibleEyes()) flight.observe(eye.getId(), eye.age, eye.getPos(), tick);
         String result = flight.advance(tick, carried);
+        if (search != null && flight.paid()) {
+            if (retiring) {
+                status = "settled the last Eye release";
+                rememberFlight();
+                return search.settle(previous, carried, bearings, tick, true);
+            }
+            if (!flight.descending() && flight.last() != null) {
+                for (var item : perception.visibleDrops()) {
+                    if (item.getStack().isOf(Items.ENDER_EYE)) flight.observeDrop(item.getId(), item.getPos(), tick);
+                }
+                Vec3d drop = flight.pickup(tick);
+                if (!flight.recovered(carried) && drop != null) {
+                    status = "recovering the dropped Eye";
+                    if (drop.squaredDistanceTo(player.getEyePos()) > 4)
+                        motor.lookAtPoint(drop, Motor.LookMode.NORMAL);
+                    return null;
+                }
+                // Follow through an occlusion until the drop could arrive.
+                if (tick < flight.nextThrowTick() + 5 && !flight.recovered(carried)) result = null;
+            }
+        }
         if (result == null) {
             Vec3d sight = flight.last();
             if (sight != null) {
@@ -157,7 +296,13 @@ final class EyeSearch {
             status = ("partial".equals(result) ? "lost the Eye early; short track " : "observed Eye bearing ")
                 + flight.bearing().degrees() + " degrees (east 0, south 90)";
         }
-        if (result != null) rememberFlight();
+        if (result != null) {
+            rememberFlight();
+            if (search != null && !"failed".equals(result)) {
+                preparing = 0;
+                return search.settle(previous, carried, bearings, tick, false);
+            }
+        }
         return result;
     }
 
@@ -206,7 +351,22 @@ final class EyeSearch {
     JsonObject snapshot(ClientPlayerEntity player) {
         JsonObject out = new JsonObject();
         if (!World.OVERWORLD.equals(player.getWorld().getRegistryKey())) return out;
-        if (committed()) out.addProperty("pending", status);
+        if (committed() || search != null) out.addProperty("pending", status);
+        if (search != null) {
+            JsonObject progress = new JsonObject();
+            progress.addProperty("maxThrows", search.maxThrows);
+            progress.addProperty("keepEyes", search.keepEyes);
+            progress.addProperty("throwsUsed", search.throwsUsed);
+            progress.addProperty("debits", search.debits + (flight != null && flight.paid() ? 1 : 0));
+            progress.addProperty("recovered", search.recovered);
+            if (search.leg != null) {
+                JsonObject waypoint = new JsonObject();
+                waypoint.addProperty("x", Math.round(search.leg.x()));
+                waypoint.addProperty("z", Math.round(search.leg.z()));
+                progress.add("nextBearingAt", waypoint);
+            }
+            out.add("search", progress);
+        }
         if (previous != null) {
             out.addProperty("nextThrowTick", previous.nextThrowTick());
             if (previous.last() != null) out.add("lastFlightSighting", position(BlockPos.ofFloored(previous.last())));

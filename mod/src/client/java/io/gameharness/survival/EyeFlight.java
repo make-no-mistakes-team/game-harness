@@ -17,6 +17,9 @@ final class EyeFlight {
     private int lastSeen;
     private boolean paid;
     private boolean descending;
+    private Integer dropId;
+    private Vec3d drop;
+    private int dropSeen;
 
     EyeFlight(Vec3d launch, int tick, int carried) {
         this.launch = launch;
@@ -47,6 +50,32 @@ final class EyeFlight {
     int nextThrowTick() { return released + RELEASE_GAP; }
     boolean stillFlying(int tick) { return tick < nextThrowTick(); }
 
+    // A sighting authorizes a short pickup attempt. Only inventory can settle it.
+    boolean recovered(int carried) { return paid && carried >= before; }
+
+    void observeDrop(int entityId, Vec3d pos, int tick) {
+        if (!paid || last == null || tick < nextThrowTick() - 12) return;
+        if (dropId == null) {
+            Vec3d offset = pos.subtract(last);
+            if (offset.horizontalLengthSquared() > 25 || offset.y > 2 || offset.y < -16) return;
+            dropId = entityId;
+        } else if (dropId != entityId) return;
+        drop = pos;
+        dropSeen = tick;
+    }
+
+    Vec3d pickup(int tick) {
+        return tick - dropSeen <= 24 && tick < nextThrowTick() + 100 ? drop : null;
+    }
+
+    // Follow the measured direction before the drop appears. Keep some distance
+    // so the Eye stays in view, and never steer to an inferred underground point.
+    Vec3d approach() {
+        Bearing ray = bearing();
+        if (ray == null || descending || ray.span < 5) return null;
+        return new Vec3d(first.x + ray.dx * 12, first.y, first.z + ray.dz * 12);
+    }
+
     /** Keep watching through short occlusions. A use accepted on the client alone proves nothing. */
     String advance(int tick, int carried) {
         paid |= carried < before;
@@ -73,6 +102,36 @@ final class EyeFlight {
     }
 
     record Estimate(double x, double z, double crossing) {}
+
+    record Leg(double x, double z, int radius, boolean estimate) {
+        double remaining(Vec3d at) { return Math.hypot(x - at.x, z - at.z); }
+    }
+
+    // Travel well along the first sighting while creating a lateral baseline.
+    // Avoid tiny crossings where rounding or a short flight dominates the estimate.
+    static Leg nextLeg(List<Bearing> bearings) {
+        if (bearings.isEmpty() || bearings.getLast().span < 6) return null;
+        Bearing a = bearings.getLast();
+        var target = estimate(bearings.stream().filter(b -> b.span >= 6).toList());
+        if (target != null) {
+            double distance = Math.hypot(target.x - a.x, target.z - a.z);
+            if (distance >= 12 && distance <= 3000 && target.crossing >= .035)
+                return new Leg(target.x, target.z, 4, true);
+        }
+        // An almost exact reversal brackets a possible overshoot, but does
+        // not identify the entrance. Bisect it with a new offset sighting.
+        double along = 256, lateral = 112;
+        if (bearings.size() >= 2) {
+            Bearing b = bearings.get(bearings.size() - 2);
+            double separation = (b.x - a.x) * a.dx + (b.z - a.z) * a.dz;
+            if (b.span >= 6 && a.dx * b.dx + a.dz * b.dz < -.97 && separation > 0) {
+                along = Math.clamp(separation / 2, 14, along);
+                lateral = Math.clamp(along * .25, 8, 64);
+            }
+        }
+        return new Leg(a.x + along * a.dx - lateral * a.dz, a.z + along * a.dz + lateral * a.dx,
+            along < 40 ? 3 : 10, false);
+    }
 
     /** Intersect forward rays, favoring a wide crossing with the latest bearing. */
     static Estimate estimate(List<Bearing> bearings) {

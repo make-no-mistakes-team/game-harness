@@ -113,6 +113,8 @@ final class OrderLedger {
     // Neither the excavation preference nor a rewritten count changes one
     // click. A different explicit block is a different target.
     private static boolean sameAction(Task a, Task b) {
+        // Changing the reserve cannot turn a delayed duplicate into another search.
+        if (EyeSearch.searching(a) && EyeSearch.searching(b)) return true;
         return a.kind() == b.kind()
             && VanillaRecipeCatalog.stripNamespace(a.target()).equalsIgnoreCase(VanillaRecipeCatalog.stripNamespace(b.target()))
             && (Objects.equals(a.pos(), b.pos()) || a.kind() == TaskKind.BARTER

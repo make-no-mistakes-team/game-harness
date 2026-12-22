@@ -340,6 +340,26 @@ class OrderLedgerTest {
         assertEquals("next", queue.getFirst().id());
     }
 
+    @Test void aDelayedBudgetChangeDoesNotAuthorizeASecondSearch() {
+        var original = job("first", EYE, "search:12", 5);
+        start(original);
+        send(true, 100, job("keep", EYE, "search:12", 5));
+        assertSame(original, active);
+        assertTrue(queue.isEmpty());
+        var changed = job("stale", EYE, "search:10", 8);
+        send(false, 100, changed);
+        assertEquals("blocked", outcome(changed));
+        assertTrue(queue.isEmpty());
+        finish("partial");
+        var retry = job("retry", EYE, "search:11", 3);
+        send(true, 120, retry);
+        assertEquals("blocked", outcome(retry));
+        assertTrue(queue.isEmpty());
+        var fresh = job("fresh", EYE, "search:11", 3);
+        send(true, 150, fresh);
+        assertSame(fresh, queue.getFirst());
+    }
+
     @Test void twoExplicitInsertionsAreDistinctButAnUnseenUseDoesNotAuthorizeAnother() {
         Task first = job("a", EYE, "insert", 1);
         Task second = job("b", EYE, "insert", 1);

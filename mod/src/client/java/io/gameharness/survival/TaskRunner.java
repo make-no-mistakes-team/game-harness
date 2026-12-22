@@ -1353,6 +1353,7 @@ final class TaskRunner {
             && !player.isUsingItem() && !player.isSleeping() && !player.hasVehicle()
             && !motor.isMining() && !miningFace.working(tick) && !descent.isActivelyDescending()
             && !route.isMidPillar() && packing == null && switch (active.kind()) {
+                case EYE -> overlandWaypoint;
                 case EXPLORE, EXPLORE_CAVE, NAVIGATE, DIG_DOWN, GATHER_FLINT, GATHER_FOOD,
                         GATHER_WOOD, MINE_STONE, MINE_ORE, GATHER_BLOCK, HUNT_ENTITY -> true;
                 default -> false;
@@ -1630,7 +1631,7 @@ final class TaskRunner {
 
         // Do not wait for a model round trip to address a missing recovery meal.
         Task meal = null;
-        if (!smeltCommitted() && !route.isMidPillar() && packing == null && !foodRecoveryCommitted()
+        if (!smeltCommitted() && !eyes.committed() && !route.isMidPillar() && packing == null && !foodRecoveryCommitted()
                 && !committedOreWork() && !miningFace.working(currentTick) && !descent.isActivelyDescending()
                 && !portal.isCommitted() && !player.isUsingItem() && player.isOnGround() && !player.isTouchingWater()
                 && client.currentScreen == null && pendingUse == null && furnacePickup == null) {
@@ -1734,6 +1735,7 @@ final class TaskRunner {
         }
         int maxTicks = taskLimit(active, perception.isDiagnosticRevealOres());
         if (!committedOreWork() && (portal == null || portal.canPause())
+                && !(active.kind() == TaskKind.EYE && mustFinishAction(currentTick))
                 && effectiveActiveTicks(activeTicks, climbTicksSpent) > maxTicks) {
             if (descent != null && descent.isActivelyDescending()) descent.clearActive();
             if (portal != null && portal.isActive()) portal.clearActive();
@@ -1814,11 +1816,13 @@ final class TaskRunner {
             return;
         }
 
-        if (active.kind() == TaskKind.EYE || active.kind() == TaskKind.ENGAGE) {
-            boolean eye = active.kind() == TaskKind.EYE;
-            String result = eye ? eyes.tick(active, player, world, currentTick)
-                : ranged.tick(active, player, world, currentTick);
-            statusText = eye ? eyes.status() : ranged.status();
+        if (active.kind() == TaskKind.EYE) {
+            tickEye(player, world, currentTick);
+            return;
+        }
+        if (active.kind() == TaskKind.ENGAGE) {
+            String result = ranged.tick(active, player, world, currentTick);
+            statusText = ranged.status();
             if (result != null) finishActive(result, statusText, currentTick);
             return;
         }
@@ -5299,6 +5303,8 @@ final class TaskRunner {
     }
 
     static int taskLimit(Task task, boolean diagnostic) {
+        // Long overland approaches are bounded separately by actual closing distance.
+        if (EyeSearch.searching(task)) return 30000;
         int limit = maxTaskTicks(task.kind(), diagnostic);
         // A dry obsidian cut alone costs about 188 ticks with diamond.
         if (task.kind() == TaskKind.GATHER_BLOCK && task.target() != null
@@ -5319,6 +5325,7 @@ final class TaskRunner {
         int limit = taskLimit(work, diagnostic);
         switch (work.kind()) {
             case EXPLORE -> { if (!caveTrip) limit = scoutLimit(work); }
+            case EYE -> { if (!EyeSearch.searching(work)) return false; }
             case GATHER_WOOD, GATHER_FOOD, GATHER_FLINT, GATHER_BLOCK, MINE_STONE,
                  MINE_ORE, EXPLORE_CAVE, NAVIGATE, DIG_DOWN, FILL_WATER, HUNT_ENTITY -> { }
             default -> { return false; }
@@ -5560,9 +5567,17 @@ final class TaskRunner {
             && LavaSearch.bestClusterSize(perception, player.getBlockPos(), 40) >= minimum;
     }
 
+    private BlockPos surfaceWaypoint() {
+        if (!overlandWaypoint || active == null) return null;
+        if (active.kind() != TaskKind.EYE) return active.pos();
+        var leg = eyes.leg();
+        return leg == null ? null : BlockPos.ofFloored(leg.x(), client.player.getY(), leg.z());
+    }
+
     private double surfaceBearing(ClientPlayerEntity player) {
-        if (overlandWaypoint && active != null && active.pos() != null) {
-            return Math.atan2(active.pos().getZ() + .5 - player.getZ(), active.pos().getX() + .5 - player.getX());
+        BlockPos at = surfaceWaypoint();
+        if (at != null) {
+            return Math.atan2(at.getZ() + .5 - player.getZ(), at.getX() + .5 - player.getX());
         }
         if (survey.pending() && survey.hasBearing()) return survey.bearing();
         if (resourceSearch() && expedition.hasBearing()) return expedition.bearing();
@@ -5758,6 +5773,59 @@ final class TaskRunner {
         return walkOverland(player, world, tick, dest, range);
     }
 
+    private void tickEye(ClientPlayerEntity player, ClientWorld world, int tick) {
+        var before = eyes.leg();
+        Vec3d priorDrop = eyes.pickup(tick);
+        boolean landed = player.isOnGround() && !player.isTouchingWater() && !player.hasVehicle()
+            && !route.isMidPillar() && !route.isMidBridge() && !passageCommitted();
+        boolean retiring = changingPlan || dispatchStopped;
+        String result = eyes.tick(active, player, world, tick, retiring, landed);
+        statusText = eyes.status();
+        if (result != null) {
+            finishActive(result, statusText, tick);
+            return;
+        }
+        if (retiring) return;
+        var leg = eyes.leg();
+        if (leg != before || (priorDrop == null) != (eyes.pickup(tick) == null)) {
+            route.clear();
+            replanCooldown = overlandDetourUntil = 0;
+            overlandWaypoint = leg != null;
+            if (overlandWaypoint) {
+                course.beginLeg(active, player.getPos(), tick);
+                exploreHeadingRad = surfaceBearing(player);
+                course.orient(exploreHeadingRad);
+            }
+        }
+        if (leg != null) {
+            BlockPos destination = surfaceWaypoint();
+            if (behindRetreat(player.getBlockPos(), destination)) {
+                finishActive("partial", "Eye bearing leads back toward pursuers", tick);
+                return;
+            }
+            if (!trySurfaceChannel(player, world, tick))
+                walkOverland(player, world, tick, destination, leg.radius());
+            return;
+        }
+        // Keep the flight in view on a walking approach. A visible falling
+        // stack changes the target to contact, with no mining or building.
+        Vec3d drop = eyes.pickup(tick);
+        Vec3d target = drop != null ? drop : eyes.approach();
+        if (target == null || !safeForFood(player, tick)) return;
+        BlockPos at = BlockPos.ofFloored(target);
+        if (behindRetreat(player.getBlockPos(), at) || perception.isNearKnownLava(at.getX(), at.getY(), at.getZ())) return;
+        if (drop != null && dryApproach(player.getBlockPos(), at) && !player.horizontalCollision) {
+            route.clear();
+            if (drop.subtract(player.getPos()).horizontalLengthSquared() > .25)
+                motor.moveToward(drop, false, false, false, true);
+            return;
+        }
+        var goal = drop != null && Math.abs(drop.y - player.getY()) < 2
+            ? Pathfinder.Goal.near(at, .5)
+            : Pathfinder.Goal.nearXZ(at.getX(), at.getZ(), drop == null ? 5 : 1);
+        if (navigateToward(player, goal, HarvestPickup.WALK, tick) != RouteExecutor.Status.RUNNING) route.clear();
+    }
+
     private boolean walkOverland(ClientPlayerEntity player, ClientWorld world, int tick, BlockPos dest, double range) {
         double direct = surfaceBearing(player);
         course.orient(direct);
@@ -5766,7 +5834,8 @@ final class TaskRunner {
             exploreForResources(player, world, tick, "skirting terrain toward surface waypoint");
             return true;
         }
-        if (active.kind() == TaskKind.NAVIGATE && !route.hasPlan() && tryBoatCrossing(player, world, tick, direct)) return true;
+        if ((active.kind() == TaskKind.NAVIGATE || active.kind() == TaskKind.EYE)
+                && !route.hasPlan() && tryBoatCrossing(player, world, tick, direct)) return true;
         Pathfinder.Goal waypoint = Pathfinder.Goal.nearXZ(dest.getX(), dest.getZ(), range);
         // A partial approach cannot spend blocks. The crossing planner
         // below handles a funded bridge to observed land if needed.
@@ -10566,7 +10635,7 @@ final class TaskRunner {
         return active != null && !caveJourney.active() && switch (active.kind()) {
             case EXPLORE, GATHER_FOOD -> true;
             case GATHER_WOOD, GATHER_BLOCK -> woodTask();
-            case NAVIGATE, FILL_WATER -> overlandWaypoint;
+            case NAVIGATE, FILL_WATER, EYE -> overlandWaypoint;
             default -> false;
         };
     }
@@ -10666,7 +10735,7 @@ final class TaskRunner {
         boolean climbing = belowSurfaceRim(player);
         if (trunk == null && !climbing && isUndergroundOrRoofed(player, world)) return false;
         nextPassageTick = tick + 12;
-        BlockPos waypoint = overlandWaypoint ? active.pos() : null;
+        BlockPos waypoint = surfaceWaypoint();
         double heading = trunk == null ? surfaceBearing(player)
             : Math.atan2(trunk.getZ() + .5 - player.getZ(), trunk.getX() + .5 - player.getX());
         if (tryChannelSwim(player, tick, heading)) return true;
@@ -11279,8 +11348,9 @@ final class TaskRunner {
                 || player.getAir() < 200 || player.isInLava() || player.isUsingItem() || portal.isActive()
                 || (escapeHeading != null && tick - escapedAt < 100) || !perception.visibleHostiles().isEmpty()
                 || perception.hasIncomingArrow() || perception.observedWater().isEmpty()) return false;
-        if (overlandWaypoint && Math.hypot(active.pos().getX() - player.getX(), active.pos().getZ() - player.getZ())
-                <= Math.max(active.count(), 2.5) + 8) return false;
+        BlockPos waypoint = surfaceWaypoint();
+        if (waypoint != null && Math.hypot(waypoint.getX() - player.getX(), waypoint.getZ() - player.getZ())
+                <= Math.max(active.kind() == TaskKind.EYE ? eyes.leg().radius() : active.count(), 2.5) + 8) return false;
         double bearing = surfaceBearing(player);
         if (shoreExit.avoidsReturn(tick, bearing) || !course.allowsWater(player.getPos(), bearing, tick)
                 || reflexes.flood.near(player.getBlockPos()) || isUndergroundOrRoofed(player, world)
@@ -11502,7 +11572,7 @@ final class TaskRunner {
         }
         BlockPos requested = wet || active == null ? null : woodTask()
             ? (activeTargetBlock != null ? activeTargetBlock : treeApproach.target)
-            : overlandWaypoint ? active.pos() : null;
+            : surfaceWaypoint();
         if (!course.startSwim(feet, heading, tick, this::channelCell,
                 channelObjective(requested) ? requested : null)) {
             if (wet || hunt.committed(tick) || escapeHeading != null && tick - escapedAt < 100
@@ -13237,7 +13307,11 @@ final class TaskRunner {
             boolean observing = FieldWork.observation(active);
             if (observing && "surface".equals(active.target()) && client != null && client.player != null)
                 observation.endScout(client.player.getBlockPos());
-            if (active.kind() == TaskKind.EYE) eyes.reset();
+            if (active.kind() == TaskKind.EYE) {
+                detail = eyes.report(detail);
+                overlandWaypoint = false;
+                eyes.finish(active, queue.contains(active));
+            }
             if (active.kind() == TaskKind.ENGAGE) ranged.reset();
             var physical = orders.finish(active, queue, outcome, detail, tick, this::satisfiedNow, this::recordReceipt);
             if (TaskPolicy.lavaSurvey(active)) {

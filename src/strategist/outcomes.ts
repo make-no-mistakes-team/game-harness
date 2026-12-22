@@ -40,6 +40,9 @@ const operation = z.union([
   z.strictObject({ outcome: z.literal("use"), block: id, at }),
   z.strictObject({ outcome: z.literal("use"), item: id, at }),
   z.strictObject({ outcome: z.literal("use"), eye: z.enum(["locate","insert"]), at }),
+  z.strictObject({ outcome: z.literal("use"), eye: z.literal("search"),
+    maxThrows: z.int().min(1).max(8).describe("Follow visible flights overland, recover drops and rethrow up to this many times including the first throw."),
+    keepEyes: z.int().min(0).max(64).describe("Minimum carried stock after each release. Reserve enough to fill the frames.") }),
   z.strictObject({ outcome: z.literal("use"), barter: z.literal("piglin"), maxIngots: z.int().min(1).max(64), at }),
   z.strictObject({ outcome: z.literal("use"), sleep: z.enum(["anchor","portable"]) }),
   z.strictObject({ outcome: z.literal("use"), camp: z.enum(["establish","smelt","return","resupply","pack"]), batch: stock }),
@@ -83,6 +86,7 @@ function physical(result: Result) {
     case "use":
       if ("block" in result) return skill("interact_block", result.block, 1, result.at);
       if ("item" in result) return skill("use_item", result.item, 1, result.at);
+      if ("maxThrows" in result) return skill("eye", "search:" + result.keepEyes, result.maxThrows);
       if ("eye" in result) return skill("eye", result.eye, 1, result.at);
       if ("sleep" in result) return skill("sleep", result.sleep);
       if ("barter" in result) return skill("barter", result.barter, result.maxIngots, result.at);

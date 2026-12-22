@@ -60,6 +60,20 @@ test("all six outcome families retain all original physical skills and distingui
   }
 });
 
+test("Eye search budgets are explicit and cannot become standing field work or change a single throw", () => {
+  const validators = z.fromJSONSchema(JSON.parse(JSON.stringify(planTool.parameters)));
+  const result = {outcome:"use",eye:"search",keepEyes:12,maxThrows:5};
+  const sample = {...submission({}),tasks:[order(result)]};
+  expect(validators.safeParse(sample).success).toBeTrue();
+  expect(ok(parse(sample)).tasks[0]).toMatchObject({kind:"eye",target:"search:12",count:5,x:null,y:null,z:null});
+  expect(ok(parse({tasks:[order({outcome:"use",eye:"locate",at:null})]})).tasks[0])
+    .toMatchObject({kind:"eye",target:"locate",count:1});
+  for (const patch of [{maxThrows:0},{maxThrows:9},{keepEyes:-1},{keepEyes:65},{keepEyes:undefined},{at},{eye:"locate"}]) {
+    expect(typeof parse({tasks:[order({...result,...patch})]})).toBe("string");
+  }
+  expect(typeof parse({tasks:[],fieldWork:[{when:"idle",result}]},true)).toBe("string");
+});
+
 test("an alternative references a real physical job or this revision's exact ordinal", () => {
   const plan = ok(parse({ tasks:[order(search)], onEnd:[{job:"$1",when:"blind",next:reach}],
     encounter:{job:"$1",target:"blaze",radius:10,ticks:200,arrows:2,keepArrows:3} }));

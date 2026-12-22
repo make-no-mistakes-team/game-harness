@@ -108,6 +108,118 @@ final class EyeSearchTest {
         assertNull(EyeFlight.estimate(List.of(east, ray(20, -20, 0, -8))));
     }
 
+    private static TaskRunner.Task search(String target, int count) {
+        return new TaskRunner.Task("search", TaskRunner.TaskKind.EYE, target, count, null, true, "model");
+    }
+
+    private static EyeFlight flight(Vec3d start, Vec3d delta, int before) {
+        var eye = new EyeFlight(start, 0, before);
+        eye.observe(1, 1, start, 2);
+        eye.observe(1, 45, start.add(delta), 46);
+        eye.advance(90, before - 1);
+        return eye;
+    }
+
+    @Test
+    void paidFlightLeadsToAnOffsetSightingThenOverlandToACrossingAndOnlyADiveCompletes() {
+        var search = EyeSearch.Search.authorize(search("search:12", 3));
+        assertNotNull(search);
+        assertFalse(search.funded(12));
+        assertTrue(search.funded(13));
+        search.throwsUsed++;
+        var first = flight(Vec3d.ZERO, new Vec3d(12, 8, 0), 13);
+        assertEquals(new Vec3d(12, 0, 0), first.approach());
+        assertNull(search.settle(first, 13, List.of(first.bearing()), 90, false));
+        assertFalse(search.funded(13), "no repeated throws from the same spot");
+        assertEquals(1, search.recovered);
+        assertFalse(search.leg.estimate());
+        assertTrue(search.leg.x() > 150 && Math.abs(search.leg.z()) > 60);
+        var secondSpot = new Vec3d(search.leg.x(), 35, search.leg.z());
+        var delta = new Vec3d(1620 - secondSpot.x, 0, -secondSpot.z).normalize().multiply(12).add(0, 8, 0);
+        var second = flight(secondSpot, delta, 13);
+        search.leg = null;
+        assertTrue(search.funded(13));
+        search.throwsUsed++;
+        assertNull(search.settle(second, 13, List.of(first.bearing(), second.bearing()), 1200, false));
+        assertTrue(search.leg.estimate());
+        assertEquals(1620, search.leg.x(), .01);
+        assertEquals(0, search.leg.z(), .01);
+        assertFalse(search.stalled(secondSpot, 1200));
+        assertFalse(search.stalled(secondSpot.add(24, 0, 0), 1500));
+        assertTrue(search.stalled(secondSpot.add(21, 0, 0), 1900), "backtracking does not renew travel");
+        var dive = flight(new Vec3d(1619, 64, 0), new Vec3d(.1, -.6, 0), 13);
+        search.leg = null;
+        assertTrue(search.funded(13));
+        search.throwsUsed++;
+        assertNull(dive.approach());
+        assertEquals("completed", search.settle(dive, 12, List.of(), 9000, false));
+        assertNull(search.leg);
+        assertFalse(search.funded(15));
+        assertEquals(2, search.recovered);
+        assertEquals(3, search.debits);
+    }
+
+    @Test
+    void recoveryNeedsANearbyDropAndStockReceiptAndExpiresEvenIfVisible() {
+        var eye = flight(Vec3d.ZERO, new Vec3d(12, 8, 0), 2);
+        var falling = new Vec3d(12, 6, 0);
+        eye.observeDrop(5, falling, 40);
+        eye.observeDrop(6, Vec3d.ZERO, 85);
+        assertNull(eye.pickup(85));
+        eye.observeDrop(7, falling, 86);
+        eye.observeDrop(8, falling.add(1, 0, 0), 87);
+        assertEquals(falling, eye.pickup(87));
+        assertFalse(eye.recovered(1));
+        assertNull(eye.pickup(113));
+        eye.observeDrop(7, new Vec3d(12, 0, 0), 123);
+        assertNotNull(eye.pickup(123));
+        assertTrue(eye.recovered(2));
+        eye.observeDrop(7, new Vec3d(12, 0, 0), 190);
+        assertNull(eye.pickup(190));
+    }
+
+    @Test
+    void refusesImplicitOrReplayedSpendingAndNeverTravelsOnAShortOrRetiredTrack() {
+        for (String invalid : List.of("locate", "insert", "search", "search:-1", "search:65", "search:3:0"))
+            assertNull(EyeSearch.Search.authorize(search(invalid, 2)));
+        assertNull(EyeSearch.Search.authorize(search("search:1", 0)));
+        assertNull(EyeSearch.Search.authorize(search("search:1", 9)));
+        var search = EyeSearch.Search.authorize(search("search:12", 2));
+        var lost = flight(Vec3d.ZERO, new Vec3d(3, 1, 0), 13);
+        assertNull(lost.approach());
+        assertEquals("partial", search.settle(lost, 12, List.of(lost.bearing()), 90, false));
+        assertNull(search.leg);
+        assertFalse(search.funded(12));
+        var good = flight(Vec3d.ZERO, new Vec3d(10, 4, 0), 13);
+        assertEquals("partial", search.settle(good, 12, List.of(good.bearing()), 90, true));
+        assertNull(search.leg);
+        assertEquals(0, search.recovered);
+        var bracket = EyeFlight.nextLeg(List.of(ray(0, 0, 12, 0), ray(80, 0, -12, 0)));
+        assertFalse(bracket.estimate());
+        assertEquals(40, bracket.x(), .01);
+        assertNotEquals(0, bracket.z());
+    }
+
+    @Test
+    void aMealCannotRefreshTheSameJobsThrowBudgetOrGiveItToAnotherLife() {
+        var eyes = new EyeSearch(null, null, null, null);
+        var task = search("search:12", 1);
+        var grant = eyes.begin(task, Vec3d.ZERO, 10);
+        grant.throwsUsed++;
+        var ray = ray(0, 0, 10, 0);
+        grant.travel(EyeFlight.nextLeg(List.of(ray)), 100);
+        eyes.finish(task, true);
+        assertNull(eyes.leg());
+        assertSame(grant, eyes.begin(task, Vec3d.ZERO, 500));
+        assertNotNull(eyes.leg());
+        grant.leg = null;
+        assertFalse(grant.funded(18));
+        eyes.finish(task, true);
+        eyes.resetForLife();
+        assertNotSame(grant, eyes.begin(task, Vec3d.ZERO, 550));
+        assertNull(eyes.leg());
+    }
+
     @Test
     void choosesAWitnessedReachableSocketAndNeverSubstitutesForAnExplicitOrder() {
         var full = BlockPos.ORIGIN;

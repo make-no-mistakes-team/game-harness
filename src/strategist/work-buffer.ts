@@ -159,11 +159,11 @@ function routeRisk(work: Order, trip: Expedition, y: number | undefined, leadSec
   // losing most of that ground may leave no safe alternative.
   if (trip.phase === "detour" && trip.bestNetBlocks !== undefined && trip.netBlocks !== undefined
       && trip.bestNetBlocks - trip.netBlocks >= 6) return { id: work.id, reason: "retreat" };
-  // Only horizontal surveys can stop at forty blind cuts. Allow roughly
-  // two cuts per block and wait for at least half the probe as evidence.
+  // Give the strategist time to arrange a return before a horizontal
+  // survey ends. Directed tunnelling has no such stopping point.
   const level = work.pos?.[1];
   if (!work.target.startsWith("seek:underground:") && trip.cutsWithoutView !== undefined
-      && trip.cutsWithoutView >= Math.max(20, 40 - 2 * leadSec)
+      && trip.cutsWithoutView >= Math.max(10, 24 - 2 * leadSec)
       && (level === undefined || y !== undefined && Math.abs(Math.floor(y) - level) <= 4))
     return { id: work.id, reason: "probe" };
 }
@@ -335,9 +335,9 @@ export function continuityPrompt(buffer: WorkBuffer) {
     const warning = buffer.routeRisk.reason === "probe"
       ? "The survey has cut through rock without finding an opening."
       : "The underground detour has lost ground after a failed approach.";
-    const reserve = buffer.searchId ? "You may authorize a bounded alternative with if_partial."
+    const reserve = buffer.searchId ? "Plan for a partial result now. If the safe next step is to back out of a blind Nether probe, send tasks=[], replaceQueue=false, fieldWork=[{when:'if_partial',kind:'navigate',target:'last_opening',count:2}]. This will not interrupt a successful search. Otherwise consider an if_partial search in a different direction."
       : "This journey has no if_partial slot. Use replaceQueue=false to append independent work or grant idle fieldWork only if it would help after either outcome.";
-    return `${warning} This leg may stop short. Consider a useful next step now while the player checks the route. ${reserve} If the choice needs new evidence, wait.`;
+    return `${warning} This leg may stop short. ${reserve} A keep with no fallback leaves the player waiting for another decision if the search fails.`;
   }
   const handoffs = {
     partial: "The current task may end with a partial result. Check which orders would still be possible with the supplies in hand.",

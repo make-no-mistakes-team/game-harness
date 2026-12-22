@@ -80,6 +80,24 @@ final class OutlookTest {
         assertFalse(sky.summary(feet.east(15)).has("lastOpenZ"));
     }
 
+    @Test void aBlindProbeKeepsTheActualViewpointButCannotReturnAcrossDimensionsOrFromFarAway() {
+        sky.begin(feet, 1, -90);
+        sky.ray(-90, 0, 42);
+        sky.ray(-75, 0, 40);
+        sky.finish(feet);
+        var tunnel = feet.west(17);
+        sky.begin(tunnel, 100, -90);
+        assertEquals(feet, sky.returnPoint(tunnel));
+        assertNull(sky.returnPoint(feet.west(49)));
+        assertNull(sky.returnPoint(feet.east(3)));
+        var view = sky.summary(tunnel).getAsJsonObject("viewpoints").getAsJsonObject("E");
+        assertEquals(40, view.get("range").getAsInt());
+        assertEquals(feet.getX(), view.get("x").getAsInt());
+        sky.reset();
+        assertNull(sky.returnPoint(tunnel));
+        assertFalse(sky.summary(tunnel).has("viewpoints"));
+    }
+
     @Test void theSurveyStopsForActionAndDoesNotLoopEvenWhenTheViewIsObstructed() {
         sky.begin(feet, 0, 60);
         Float first = sky.survey(60, 0, true);

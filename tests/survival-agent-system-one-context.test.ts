@@ -132,7 +132,8 @@ test("resolved failures and expired drops cannot elicit new pivot or recovery ad
 
 test("strategist links actual prompt exposure, backs off repeated transport errors and drops pre-respawn plans", async () => {
   const child = Bun.spawn([process.execPath, new URL("./helpers/strategist-tactical.fixture.ts", import.meta.url).pathname], {
-    env: { ...process.env, GAMEHARNESS_GUI_TELEMETRY: "", TYPESAFE_API_KEY: "fixture", TYPESAFE_API_URL: "http://localhost/" },
+    env: { ...process.env, GAMEHARNESS_GUI_TELEMETRY: "", GAMEHARNESS_DISABLE_JEV: "",
+      TYPESAFE_API_KEY: "fixture", TYPESAFE_API_URL: "http://localhost/" },
     stdout: "pipe", stderr: "pipe", timeout: 4000,
   });
   const [code, stdout, stderr] = await Promise.all([

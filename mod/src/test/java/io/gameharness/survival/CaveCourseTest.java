@@ -54,6 +54,20 @@ final class CaveCourseTest {
         assertNotEquals(across, walk.bestNode());
     }
 
+    @Test void bendAroundAnObservedWallBeforeStartingABlindTunnel() {
+        for (int i = 0; i <= 10; i++) tread(START.south(i));
+        for (int i = 1; i <= 4; i++) tread(START.south(10).east(i));
+        var order = new TaskRunner.Task("search", TaskRunner.TaskKind.EXPLORE,
+            "seek:open ground", 128, START.east(128), true, "model");
+        trip.admit(order, Vec3d.ofBottomCenter(START), true, true);
+        trip.observe(Vec3d.ofBottomCenter(START), "nether_wastes", 0, 1);
+        trip.plan(START, List.of(), p -> p, p -> true, true, sight);
+        assertFalse(trip.excavating());
+        var way = route(START);
+        assertTrue(way.complete());
+        assertEquals(START.south(10).east(4), way.bestNode());
+    }
+
     @Test void doNotRestartAPartialApproachForOneOrTwoStepsAtTheLip() {
         for (int i = -4; i <= 2; i++) tread(START.east(i));
         plan(START.east(19), false);

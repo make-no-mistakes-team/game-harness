@@ -147,10 +147,17 @@ test("recent net progress moves the arrival review ahead of a walked gallery, wi
   expect(walk.schedule(walk.inspect(state(452, 47))).replenish).toBeFalse();
   const tunnel = new PlanningWindow();
   tunnel.recordOrders(7000);
+  let probes = 0;
   for (let i = 0; i <= 8; i++) {
     const slow = tunnel.inspect(state(i * 20, 25 + i, 2 * i));
-    expect(tunnel.schedule(slow).replenish).toBeFalse();
+    if (tunnel.schedule(slow).replenish) {
+      expect(slow.routeRisk?.reason).toBe("probe");
+      expect(slow.handoff).toBeUndefined();
+      tunnel.requested(slow);
+      probes++;
+    }
   }
+  expect(probes).toBe(1);
   const approach = tunnel.inspect(state(300, 41, 18));
   expect(tunnel.schedule(approach).replenish).toBeTrue();
   expect(approach.handoff?.reason).toBe("arrival");

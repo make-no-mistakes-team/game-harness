@@ -86,6 +86,26 @@ final class SearchReserveTest {
         }
     }
 
+    @Test void aReturnUsesTheOpeningAtDispatchAndExpiresIfNoLongerUseful() {
+        var back = StrategistBridge.parsePlan(WIRE.replace("explore", "navigate")
+            .replace("seek:another pass", "last_opening").replace("48", "2"), "current").fieldWork().getFirst();
+        for (boolean open : List.of(false, true)) {
+            orders.clear();
+            fields.clear();
+            start();
+            assertTrue(fields.reserve("return", back, 40, orders));
+            assertNull(choose(true));
+            finish(search, "partial");
+            BlockPos view = BlockPos.ORIGIN.east(15);
+            var work = fields.choose(true, true, BlockPos.ORIGIN, 105, t -> false, t -> open
+                ? new Task(t.id(), t.kind(), t.target(), t.count(), view, t.safeMode(), t.source()) : null);
+            if (open) assertEquals(view, work.pos());
+            else assertNull(work);
+            assertNull(choose(true));
+            assertFalse(fields.pending());
+        }
+    }
+
     @Test void aDetourAndSuccessfulResumptionCannotTriggerThePartialBranch() {
         start();
         fields.accept("near", false, List.of(new FieldWork.Rule(NEARBY, MINE_ORE, "iron", 5)));

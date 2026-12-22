@@ -1,7 +1,7 @@
 /** Conditional permissions attached to one accepted revision in one visit. */
 const kinds = [
   "gather_wood", "mine_stone", "mine_ore", "gather_flint", "fill_water",
-  "explore_cave", "explore", "gather_food", "cast_portal", "smelt",
+  "explore_cave", "explore", "gather_food", "cast_portal", "smelt", "navigate",
 ] as const;
 
 export interface FieldRule {
@@ -12,7 +12,7 @@ export interface FieldRule {
 }
 
 export const fieldWorkParameter = {
-  description: "Up to three one-shot alternatives. A list normally replaces the remaining permissions. Null keeps them on append or clears on replacement. [] clears. Submit if_partial alone to add one bounded search after a partial result.",
+  description: "Up to three one-shot alternatives. A list normally replaces the remaining permissions. Null keeps them on append or clears on replacement. [] clears. Submit if_partial alone for a bounded search or a return to the last opening.",
   anyOf: [{
     type: "array", maxItems: 3,
     items: {
@@ -31,6 +31,7 @@ export const fieldWorkParameter = {
 function validRule(r: FieldRule) {
   if (!r || !["nearby", "idle", "if_partial"].includes(r.when) || !kinds.includes(r.kind)
       || typeof r.target !== "string" || r.target.length > 85 || !Number.isSafeInteger(r.count)) return false;
+  if (r.kind === "navigate") return r.when === "if_partial" && r.target === "last_opening" && r.count === 2;
   if (r.when === "if_partial") return r.kind === "explore" && r.count >= 1 && r.count <= 512
     && r.target.startsWith("seek:") && !!r.target.replace(/^seek:(?:surface:|underground:)?/, "").trim();
   const stock = r.count >= 1 && r.count <= 64;
@@ -56,7 +57,7 @@ export function parseFieldWork(value: unknown): FieldRule[] | null | string {
   if (!Array.isArray(value) || value.length > 3) return "Submit up to three fieldWork rules, or null.";
   const rules: FieldRule[] = [];
   for (const raw of value) {
-    if (!validRule(raw)) return "Use a listed fieldWork rule, target and count. Use if_partial only for a bounded explore search.";
+    if (!validRule(raw)) return "Use a listed fieldWork rule, target and count. Use if_partial for bounded explore or navigate last_opening with count 2.";
     if (raw.when === "if_partial" && value.length !== 1) return "Submit if_partial alone, without repeating current permissions.";
     const { when, kind, target, count } = raw;
     if (rules.some(r => r.when === when && r.kind === kind && r.target === target && r.count === count))

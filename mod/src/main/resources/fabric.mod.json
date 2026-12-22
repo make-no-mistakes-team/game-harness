@@ -6,6 +6,6 @@
   "environment": "client",
   "entrypoints": { "client": ["io.gameharness.survival.AgentClient"] },
   "mixins": ["survival-agent.mixins.json"],
-  "custom": { "gameharness:model_work_wire": 35, "gameharness:frame_pipe": 3 },
+  "custom": { "gameharness:model_work_wire": 50, "gameharness:frame_pipe": 3 },
   "depends": { "minecraft": "1.21.4", "java": ">=21", "fabricloader": ">=0.16.10", "fabric-api": "*" }
 }

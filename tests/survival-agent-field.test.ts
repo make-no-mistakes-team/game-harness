@@ -38,6 +38,13 @@ test("only a single bounded search can be reserved for a partial result", () => 
   }
 });
 
+test("a return to the last opening is conditional and cannot name an arbitrary destination", () => {
+  const back: FieldRule = { when: "if_partial", kind: "navigate", target: "last_opening", count: 2 };
+  expect(parseFieldWork([back])).toEqual([back]);
+  for (const change of [{ when: "idle" }, { when: "nearby" }, { target: "gate" }, { count: 10 }])
+    expect(typeof parseFieldWork([{ ...back, ...change }])).toBe("string");
+});
+
 test("a requested furnace reserve can accompany mining without enabling speculative loads", () => {
   const search: FieldRule = { when: "nearby", kind: "mine_ore", target: "iron", count: 8 };
   const cook: FieldRule = { when: "idle", kind: "smelt", target: "raw_iron", count: 8 };

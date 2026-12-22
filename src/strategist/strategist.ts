@@ -39,7 +39,7 @@ You may also authorize fieldWork. Up to three one-shot alternatives apply in ord
 - nearby requires a local lead or a funded site. Choose mine_ore (iron, coal, diamond), gather_wood (logs), mine_stone (stone), gather_flint (flint), fill_water (water), explore_cave (lava, inspect a local sound or bank) or cast_portal (shore, frame, either). A cast permission authorizes construction, ignition and entry. A survey alone never does.
 - idle also allows gather_food (food), explore (surface, lava, seek:<purpose>) and explore_cave (iron, coal, diamond, lava). Use total stock 1–64, count 1 for water or portal, target Y for cave, or 0–512 for explore.
 - idle smelt takes raw_iron, raw_gold, raw_copper, raw_meat or sand and a total output count of 1–64. It starts only with a furnace in the pack and enough actual input and fuel for the shortfall. For example, alongside a search you can grant nearby mining and an idle smelt in one decision. Only authorize spending that will still make sense if the search ends elsewhere.
-- if_partial adds one alternative when only one model search (explore or explore_cave) remains. With replaceQueue=false and tasks=[], send just this rule, kind=explore, a different seek:<purpose> and a bounded distance of 1–512. The player keeps existing permissions. It can start the alternative only after this exact search reports partial and no work remains. Success, interruption and replacement do not trigger it. Choose it only when useful.
+- if_partial adds one alternative when only one model search (explore or explore_cave) remains. With replaceQueue=false and tasks=[], send just this rule. Choose kind=explore with a different seek:<purpose> and a bounded distance of 1–512, or in the Nether kind=navigate, target=last_opening, count=2 to retrace a blind probe to the most recent open view within 48 blocks. The player keeps existing permissions. It can start the alternative only after this exact search reports partial and no work remains. Success, interruption and replacement do not trigger it.
 
 Available composable skills:
 - gather_wood: chop nearby trees and pick up logs. target="logs", count=desired total logs.
@@ -663,8 +663,10 @@ export function composeMacroStrategist(options: StrategistOptions,
       parts.push("Nether travel: there is no daylight surface, working water bucket or safe bed. Preserve a way back to an observed gate. " +
         "Use explore seek:<purpose> to survey open ground and flanks, with short probes through rock. Optional x,y,z give a bearing AND preferred elevation. " +
         "Use seek:underground:<purpose> only for deliberate longer tunneling at your chosen height. " +
-        "environment.outlook.sightLines gives recent horizontal sight distances by direction, not walkability. " +
-        "A long tunnel with many cutsWithoutView and little open ground is poor visual coverage. Consider a different height or viewpoint. " +
+        "environment.outlook.sightLines gives current horizontal ranges. viewpoints gives recent places you stood with a wide view in each direction, NOT destinations at that distance. " +
+        "Prefer a long view into unfamiliar terrain over another blind cut from the same pocket. Keep useful junctions and the way back in your notes. " +
+        "A horizontal survey stops after about 24 cutsWithoutView. If a probe fails, use the opening to take a different visible passage. " +
+        "Compare local sources of wood (crimson or warped stems), food and replacement tools with the cost of returning through a possibly deep gate. " +
         "Use travelLeads for portal and spawner positions. The nearest Nether bricks may be a solid support extending into lava. " +
         "travelLeads.masonry gives observed extremes within 48 horizontal blocks of the nearest brick. clearAbove is a brick with two clear cells overhead. " +
         "Compare those heights with lastBlaze, a past sighting, not a current target. A sound is a bearing, not a confirmed target. " +
@@ -761,6 +763,11 @@ export function composeMacroStrategist(options: StrategistOptions,
         return;
       }
       const partial = parsed.fieldWork?.[0]?.when === "if_partial" ? parsed.fieldWork[0] : undefined;
+      if (partial?.kind === "navigate" && st.dimension !== "minecraft:the_nether") {
+        invalidOrder = "A return to last_opening needs a Nether survey.";
+        await logEvent("plan_discarded", { ...request, category: "no_nether_view" });
+        return;
+      }
       const fieldWork = partial ? [{ ...partial, after: buffer.searchId }] : parsed.fieldWork;
       const idleGrant = parsed.fieldWork?.some(rule => rule.when === "idle");
       if (preparingTail && (parsed.replaceQueue || parsed.goalComplete

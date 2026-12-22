@@ -84,7 +84,10 @@ order can start once the queue empties. For an idle smelt, the player
 checks the furnace, inputs and usable fuel in the main inventory and hotbar
 before spending the permission. With `if_partial`, the host binds a
 bounded alternative to the last search's ID. Only a partial result on that
-search can activate it. Pausing to replace a pick preserves the search.
+search can activate it. In the Nether the strategist can ask the player to
+retrace a blind probe to the last opening within 48 blocks. A remembered
+view records where the player stood and how far they saw, not a walkable
+path. Pausing to replace a pick preserves the search.
 A replacement plan clears omitted permissions. An append can preserve them.
 While waiting, the player can inspect a nearby lead or eat. The Player only
 planner stays off throughout a model attempt.

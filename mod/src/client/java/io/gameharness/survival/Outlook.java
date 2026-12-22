@@ -39,6 +39,9 @@ final class Outlook {
     private static final String[] COMPASS = {"E", "SE", "S", "SW", "W", "NW", "N", "NE"};
     private final int[] range = new int[24];
     private final int[] seen = new int[24];
+    // Keep the stance, not an inferred landing at the far end of a ray.
+    private final BlockPos[] viewpoints = new BlockPos[8];
+    private final int[] distances = new int[8], sampled = new int[8];
     private BlockPos origin, lastOpening;
     private int now, turned, settled, began, attempts;
     private float baseYaw, aim;
@@ -46,6 +49,7 @@ final class Outlook {
 
     void reset() {
         origin = lastOpening = null;
+        Arrays.fill(viewpoints, null);
         turning = false;
     }
 
@@ -104,11 +108,22 @@ final class Outlook {
 
     void finish(BlockPos feet) {
         for (int i = 0; i < 8; i++) {
-            if (width(i) >= 16) {
+            int reach = width(i);
+            if (reach >= 16) {
                 lastOpening = feet.toImmutable();
-                return;
+                if (viewpoints[i] == null || now - sampled[i] > 6000 || reach >= distances[i]) {
+                    viewpoints[i] = lastOpening;
+                    distances[i] = reach;
+                    sampled[i] = now;
+                }
             }
         }
+    }
+
+    BlockPos returnPoint(BlockPos feet) {
+        if (lastOpening == null) return null;
+        double d = feet.getSquaredDistance(lastOpening);
+        return d > 16 && d <= 48 * 48 ? lastOpening : null;
     }
 
     JsonObject summary(BlockPos feet) {
@@ -119,6 +134,19 @@ final class Outlook {
             if (width >= 0) views.addProperty(COMPASS[i], width);
         }
         summary.add("sightLines", views);
+        var remembered = new JsonObject();
+        for (int i = 0; i < viewpoints.length; i++) {
+            var pos = viewpoints[i];
+            if (pos == null || now - sampled[i] > 6000 || pos.getSquaredDistance(feet) > 160 * 160) continue;
+            var view = new JsonObject();
+            view.addProperty("x", pos.getX());
+            view.addProperty("y", pos.getY());
+            view.addProperty("z", pos.getZ());
+            view.addProperty("range", distances[i]);
+            view.addProperty("ageTicks", now - sampled[i]);
+            remembered.add(COMPASS[i], view);
+        }
+        if (remembered.size() > 0) summary.add("viewpoints", remembered);
         if (lastOpening != null) {
             summary.addProperty("lastOpenX", lastOpening.getX());
             summary.addProperty("lastOpenY", lastOpening.getY());

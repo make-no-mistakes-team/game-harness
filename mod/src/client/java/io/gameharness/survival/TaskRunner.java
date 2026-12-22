@@ -9150,6 +9150,7 @@ final class TaskRunner {
         var feet = player.getBlockPos();
         BlockPos at;
         switch (task.kind()) {
+            case NAVIGATE -> at = perception.outlook.returnPoint(feet);
             case SMELT -> {
                 return suppliedBatch(player, task.target(), task.count(), tick) ? task : null;
             }

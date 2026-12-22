@@ -94,6 +94,19 @@ try {
   await writeFile(join(root, "auth/gameharness.sqlite"), "");
   const fallback = { when: "if_partial", kind: "explore", target: "seek:underground:another passage", count: 48 };
   {
+    const seek = { ...route, kind: "explore", target: "seek:open gallery", count: 160 };
+    const run = await scenario("blind-probe", {
+      dimension: "minecraft:the_nether", activeTask: seek,
+      resourceExpedition: { phase: "searching", terrain: "underground", netBlocks: 28,
+        targetBlocks: 160, cutsWithoutView: 13, biomeChanges: 0 },
+    }, async () => ({ fieldWork: [{ when: "if_partial", kind: "navigate", target: "last_opening", count: 2 }] }));
+    const plan = await run.readPlan();
+    assert.equal(plan.fieldWork[0].after, seek.id);
+    assert.equal(plan.fieldWork[0].kind, "navigate");
+    assert(!plan.replaceQueue && !plan.tasks.length);
+    await run.stop();
+  }
+  {
     const seek = { ...route, kind: "explore", target: "seek:open gallery", count: 24 };
     const backup = { ...fallback, target: "seek:other ledge", count: 32 };
     const trip = (netBlocks: number, targetBlocks: number) => ({

@@ -95,7 +95,7 @@ final class CaveJourney {
     boolean needsBearing(BlockPos feet) {
         // A tunnel to a new elevation may have to cross a long stretch
         // of rock. Count only the horizontal probe against the view limit.
-        return surveying() && blindCuts >= 40 && Math.abs(feet.getY() - level) <= 4;
+        return surveying() && blindCuts >= 24 && Math.abs(feet.getY() - level) <= 4;
     }
     int level() { return level; }
     double heading() { return distance.bearing(); }
@@ -148,8 +148,9 @@ final class CaveJourney {
             public boolean isSatisfied(int x, int y, int z) {
                 if (excavating) return exact.isSatisfied(x, y, z);
                 double gain = forward(x, z);
-                if (gain < reach && !(reach == 6 && gain >= 3 && exact.isSatisfied(x, y, z))
-                        || across(x, z) > gain + 1
+                double lateral = across(x, z);
+                boolean atBend = reach == 6 && gain >= 3 && lateral <= 2.5 * gain && exact.isSatisfied(x, y, z);
+                if (!atBend && (gain < reach || lateral > gain + 1)
                         || Math.abs(y - level) > Math.max(12, height)) return false;
                 var landing = new BlockPos(x, y, z);
                 return LavaSurvey.tread(sight, landing) && usable(landing, safe);
@@ -267,11 +268,17 @@ final class CaveJourney {
         // A sunlit bank or a gallery in unfamiliar rock may never be labelled
         // a cave. Check remembered footing along the course before tunnelling.
         if (tryTreads && terrain != null && target == null) {
-            for (int turn : new int[]{0, -1, 1, -2, 2}) {
+            int turns = survey ? 3 : 2;
+            for (int step = 0; step <= turns * 2; step++) {
+                int turn = (step % 2 == 0 ? 1 : -1) * ((step + 1) / 2);
                 double angle = heading + turn * Math.PI / 8;
                 for (int range = 12; range >= 4; range--) {
                     var column = feet.add((int) Math.round(range * Math.cos(angle)), 0,
                         (int) Math.round(range * Math.sin(angle)));
+                    // A shelf bending around a wall must still advance the
+                    // requested bearing. Never count pure sideways travel.
+                    if (Math.abs(turn) == 3 && (column.getX() - feet.getX()) * dx
+                            + (column.getZ() - feet.getZ()) * dz < 3) continue;
                     for (int y = -3; y <= 3; y++) {
                         var stand = column.up(y);
                         if (!LavaSurvey.tread(terrain, stand) || !usable(stand, safe)

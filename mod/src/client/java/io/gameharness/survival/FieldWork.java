@@ -51,8 +51,9 @@ final class FieldWork {
                 default -> false;
             };
             if (when == When.IF_PARTIAL) {
-                valid = kind == TaskKind.EXPLORE && after != null && !after.isBlank() && count > 0 && count <= 512
-                    && target.startsWith("seek:") && !target.replaceFirst("^seek:(surface:|underground:)?", "").isBlank();
+                valid = after != null && !after.isBlank() && (kind == TaskKind.EXPLORE && count > 0 && count <= 512
+                    && target.startsWith("seek:") && !target.replaceFirst("^seek:(surface:|underground:)?", "").isBlank()
+                    || kind == TaskKind.NAVIGATE && "last_opening".equals(target) && count == 2);
             } else if (after != null) valid = false;
             if (!valid) throw new IllegalArgumentException("invalid field instruction");
         }
@@ -285,6 +286,16 @@ final class FieldWork {
             Rule rule = option.rule();
             if (!idle && rule.when() != When.NEARBY || rule.when() == When.IF_PARTIAL && !ready) continue;
             Task request = new Task(option.id(), rule.kind(), rule.target(), rule.count(), null, safeMode, "field");
+            if (rule.kind() == TaskKind.NAVIGATE) {
+                request = resolve.apply(request);
+                if (request == null) {
+                    // A new view, a hazard or a distant opening invalidates
+                    // this return. Never defer it to some unrelated idle tick.
+                    it.remove();
+                    cancelBranch();
+                    continue;
+                }
+            }
             if (satisfied.test(request)) {
                 consumed(rule, tick);
                 it.remove();

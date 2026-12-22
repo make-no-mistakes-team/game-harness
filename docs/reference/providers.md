@@ -2,7 +2,7 @@
 
 The CLI accepts `PROVIDER/MODEL` syntax, but the strategist currently supports
 only `openai-codex` models discovered for the connected account. Jev is a separate,
-optional service. **Player only** uses neither service for gameplay.
+optional service.
 
 See [setup](../setup.md) for sign-in and [security](security.md#data-boundaries)
 for what leaves the machine. The [run policy](../development/model-runs.md)
@@ -42,10 +42,9 @@ requirements can still require a GameHarness update.
 The desktop requires a current catalog match before launch. The runner opens
 its own manager and checks the requested model and reasoning level again.
 An explicit level must be advertised for that model and supported by the
-client. If the check fails, the game won't start. **Auto** sends no effort
-override and allows play to start during discovery. If the provider is
-unavailable, the runner reports `provider_unavailable` rather than switching
-models. A [session](../../src/auth/session.ts) pins one account and checks the
+client. If the check fails, the game won't start. **Auto** leaves the effort to the
+provider. The runner still requires discovery and keeps the selected model.
+A [session](../../src/auth/session.ts) pins one account and checks the
 model, API and endpoint each time the SDK requests credentials. It does not import another
 CLI's login or fall back to an ambient OpenAI key.
 
@@ -74,7 +73,7 @@ settings separately: it accepts HTTP proxy URLs without credentials, uses
 
 ## Optional System 1 tactical layer
 
-In model mode, a configured key enables [Jev](../../src/strategist/system-one.ts)
+A configured key enables [Jev](../../src/strategist/system-one.ts)
 automatically. Calls can start once the main strategist has a session.
 Without a key, the main strategist still runs. Jev cannot replace it.
 
@@ -111,21 +110,46 @@ match `plan_published.planId` to `plan_applied`. Neither event proves the
 model followed the hint. See the
 [historical comparison](../evidence/jev.md#jev-and-the-7-december-nether-entry).
 
+## Context and compaction
+
+GameHarness enables Extended Context when the connected account and SDK
+support it. The launcher shows the usable input budget. When the limits
+differ, [catalog discovery](../../src/auth/catalog.ts) uses the smaller
+supported window and reserves space for the reply and overhead. A listed
+maximum doesn't establish that a request of that size will succeed.
+
+The [conversation](../../src/strategist/conversation.ts) initially aims for
+64,000 tokens or the smaller input budget. It keeps whole exchanges through
+a visit. An inspection gets its answer. A submitted plan gets the player's
+acceptance or refusal. Later observations show what the player accomplished.
+
+As that budget approaches, supported sessions can send the completed
+history to the same provider for [background compaction](../../src/auth/compaction.ts).
+The player continues to act. A result can replace only the exact prefix it
+summarized. Later orders and receipts stay in sequence. When the result
+is late, unsupported or unusable, the next request gets a local handoff
+with recent decisions, intent and any outstanding inspection. A death
+or dimension change also starts a new conversation with fresh observations.
+
 ## Request accounting
 
-The [strategist](../../src/strategist/strategist.ts) counts a request before
-dispatch. Each request allows **at most one** Codex inference fetch over
-server-sent events. The transport refuses SDK replays and HTTP redirects. An enabled
-`PI_CODEX_WEBSOCKET` conflicts with this transport. Discovery, token refresh
-and Jev calls are separate from that count.
+Each foreground request allows at most one inference dispatch. Discovery,
+token refresh, optional Jev calls, Wiki reads and compaction have separate
+accounting. Keep `PI_CODEX_WEBSOCKET` and `PI_REQ_DEBUG` off for gameplay.
+The host refuses SDK replays, redirects and request logging.
 
-The strategist sets a 40-second request timeout and backs off after repeated
-transport failures. Local play continues while it waits. The runner sets no
-per-run request cap. It reports Jev calls and errors separately under
-`systemOne`. Request counts do not measure tokens or cost.
+The strategist allows 40 seconds for a decision. A transport failure gets
+one retry after a short delay, with a 15-second timeout. Quota, account
+denials and permanent request errors stop play. For a persistent network
+outage, see [recovery](../survival/recovery.md#model-connection-loss).
 
-`providerErrors` can include invalid plans and publication failures. Compare
-`plansPublished` with `plansApplied`: the latter counts receipts observed
-from Java, including a final check at shutdown without double counting. A
-receipt shows that Java picked up the plan, not that it completed the tasks
-or verified the goal.
+In `outcome.json`, `strategy.requests` counts attempted foreground calls,
+including inspections and reconnect checks. `strategy.usage` counts
+dispatches and separately reports coverage for each token counter.
+`strategy.compaction` tracks additional requests, local handoffs and native
+results used. `strategy.wiki` counts lookups when enabled. `systemOne`
+records tactical calls. Missing usage is unknown. Counts don't tell you cost.
+
+Compare `plansPublished` with `plansApplied`. Only the latter requires observed
+acceptance. A check at shutdown catches a final acknowledgment. Verify task
+results separately in the [attempt evidence](../development/workflow.md#trace-a-decision).

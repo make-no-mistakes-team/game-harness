@@ -5,9 +5,9 @@ listen on loopback, but other local processes can reach them. Don't expose
 them through port forwarding, a reverse proxy or a shared development tunnel.
 
 The host, Fabric mod and [pinned SDK](../upstream/packages.md) handle private
-data. Treat model replies as untrusted. The strategist exposes a plan tool,
-not a shell or filesystem. It checks task arguments before publishing a plan;
-[`StrategistBridge`](../../mod/src/client/java/io/gameharness/survival/StrategistBridge.java)
+data. Treat model replies as untrusted. The model can inspect permitted observations
+and submit plans. It has no shell or file access. The host validates task
+arguments before publication. [`StrategistBridge`](../../mod/src/client/java/io/gameharness/survival/StrategistBridge.java)
 checks the run, life and dimension. Java retains control of execution and
 [local safety decisions](../survival/behavior.md).
 
@@ -28,7 +28,7 @@ consent before preparing the server. Both launch paths recognize the 1.21.4
 record in the application data directory **or** the checkout's `local/runtime/`.
 Do not fabricate consent or copy someone else's record.
 
-Even model-free play requires online profile verification. The
+Every Minecraft launch requires online profile verification. The
 [Launcher helper](../../mod/bootstrap/launcher-auth.py) reads the selected
 official account's cached token. On Linux it can also look for matching
 unlocked Secret Service entries. On macOS the selected profile must
@@ -49,7 +49,7 @@ and shutdown. Keep this data out of gameplay decisions.
 ### Model requests and memory
 
 Minecraft consent, provider login and permission to send gameplay data are
-separate decisions. **With model** sends the selected objective and the
+separate decisions. Ordinary play sends the selected objective and the
 mod's live state as text to OpenAI. This includes the run identifier, world
 coordinates, observations, inventory, tasks, receipts and death information.
 Prompts can also include prior decisions, model notes, expedition experience
@@ -59,7 +59,14 @@ A configured [Jev key](providers.md#optional-system-1-tactical-layer) enables
 a second recipient. Jev receives tactical questions and selected state,
 including the goal, rounded player position, nearby landmarks, inventory,
 threats and recent task results. Check both destinations before starting.
-Choose **Player only** to avoid gameplay inference.
+If you don't want to send gameplay data, use History to watch an existing
+recording. Starting or reconnecting a player can incur charges.
+
+A supported provider can receive earlier exchanges for [compaction](providers.md#context-and-compaction).
+Opaque response data stays in memory. Private local recovery files can
+include model notes, previous orders, public receipts, observations and a
+binding to the original account. See [saved observations](../survival/recovery.md#saved-observations)
+before enabling reuse between attempts or reconnecting.
 
 The [runner](../../src/agent/run.ts) keeps separate
 `experience-primary.json` and `experience-parallel.json` files under
@@ -74,6 +81,19 @@ world or player identifiers, action history or model prose cross runs through
 these files. The reader rejects linked, foreign-owned, oversized, nonprivate
 or malformed files; the strategist leaves a rejected file untouched. Raw
 run evidence can still contain locations, identifiers and model notes.
+
+### Minecraft Wiki
+
+With **Allow Wiki lookups**, an accepted plan can request an article
+from a [fixed list](../../src/strategist/reference.ts). GameHarness sends
+the English article title to `minecraft.wiki`. The server sees the request's
+source address and topic. No custom query text, coordinates, model prompt,
+cookies or game credentials go to the Wiki. The host selects passages locally
+and includes them with a source link in the next model input.
+
+Treat the excerpts as untrusted. They can describe another version or omit
+recipe and loot tables. A lookup can time out while the game continues.
+The model cannot follow arbitrary links or use the reader to inspect a seed.
 
 ## Local transport and desktop shell
 

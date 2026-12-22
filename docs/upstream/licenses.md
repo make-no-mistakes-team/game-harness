@@ -26,8 +26,8 @@ from `node_modules/electron/dist/`.
 ## OMP packages and native libraries
 
 The [pinned OMP packages](packages.md) carry MIT licenses for first-party
-code. Preserve each package's `LICENSE` and `THIRD-PARTY-NOTICES.txt` in the
-distribution, including those from the platform-specific native package.
+code. Preserve each package's `LICENSE`. Include `THIRD-PARTY-NOTICES.txt`
+from `pi-natives` and the platform-specific native package.
 The copyright lines differ: `pi-ai` and `pi-agent-core` name Mario Zechner,
 Can Bölük and Stencil Labs, Inc.; `pi-catalog` and `pi-utils` name Can Bölük
 and Stencil Labs, Inc.

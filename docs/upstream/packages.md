@@ -1,13 +1,15 @@
 # Pinned OMP packages and reuse boundaries
 
-GameHarness pins four `@oh-my-pi/*` packages to **18.12.3** in
+GameHarness pins four `@oh-my-pi/*` packages to **19.8.8** in
 [`package.json`](../../package.json). Keep the exact versions and integrity
 hashes in [`bun.lock`](../../bun.lock) when updating the SDK.
+The [local patch](../../patches/) disables request dumps on provider errors.
+Check that protection again before replacing it.
 
 | Direct package | Where GameHarness uses it |
 | --- | --- |
 | [`@oh-my-pi/pi-ai`][npm-ai] | OAuth in the [login worker](../../src/auth/worker.ts), credential storage and provider streams |
-| [`@oh-my-pi/pi-agent-core`][npm-agent] | `Agent` in [AuthManager.createAgent](../../src/auth/manager.ts) and stream types for inference sessions |
+| [`@oh-my-pi/pi-agent-core`][npm-agent] | `Agent` in [AuthManager.createAgent](../../src/auth/manager.ts) and the tokenizer and compaction helpers |
 | [`@oh-my-pi/pi-catalog`][npm-catalog] | Authenticated Codex model discovery, model descriptors and reasoning effort checks |
 | `@oh-my-pi/pi-utils` | Cancellation, environment flags and controls for SDK logging |
 
@@ -58,9 +60,9 @@ use synthetic credentials and local responses to exercise dispatch limits,
 including the case where a tool call completes before the stream fails.
 
 [source]: https://github.com/can1357/oh-my-pi/tree/2220e58146ebe31508e7a216242840d373e082d0
-[npm-ai]: https://registry.npmjs.org/@oh-my-pi%2Fpi-ai/18.12.3
-[npm-agent]: https://registry.npmjs.org/@oh-my-pi%2Fpi-agent-core/18.12.3
-[npm-catalog]: https://registry.npmjs.org/@oh-my-pi%2Fpi-catalog/18.12.3
+[npm-ai]: https://registry.npmjs.org/@oh-my-pi%2Fpi-ai/19.8.8
+[npm-agent]: https://registry.npmjs.org/@oh-my-pi%2Fpi-agent-core/19.8.8
+[npm-catalog]: https://registry.npmjs.org/@oh-my-pi%2Fpi-catalog/19.8.8
 [exports]: https://github.com/can1357/oh-my-pi/blob/2220e58146ebe31508e7a216242840d373e082d0/packages/ai/src/index.ts#L1-L72
 [agent]: https://github.com/can1357/oh-my-pi/blob/2220e58146ebe31508e7a216242840d373e082d0/packages/agent/src/agent.ts#L110-L191
 [tools]: https://github.com/can1357/oh-my-pi/blob/2220e58146ebe31508e7a216242840d373e082d0/packages/agent/src/types.ts#L1100-L1293

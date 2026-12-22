@@ -31,8 +31,8 @@ This is neither a launch option nor the definition of beating Minecraft.
 Choose the evidence that answers the question. For a gameplay change, exercise
 the ordinary player with the selected model and normal prompt early enough to
 inspect the result. If the user asks for offline work only, stop after the
-checks and say which transitions remain untested. A model-free run can
-isolate execution, but doesn't exercise the planning handoff.
+checks and say which transitions remain untested. A fixed diagnostic order
+can isolate execution without exercising the planning handoff.
 
 - Record the build, selected goal, strategy, fresh or continued world, any
   assistance, and any requested budget privately. Keep model identity and raw
@@ -46,7 +46,8 @@ isolate execution, but doesn't exercise the planning handoff.
 - Report the outcome, elapsed time, request counts, deaths, failures and
   unfinished work. Distinguish an early operator stop from an expired budget.
   Neither establishes what would have happened with more time. The runner
-  doesn't measure monetary cost or token totals.
+  reports [available usage counters](../reference/providers.md#request-accounting).
+  It can't determine monetary cost.
 
 For comparisons, keep the same objective, assistance, control path and
 measurement window. Include failed and interrupted attempts. Report changes

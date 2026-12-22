@@ -127,11 +127,21 @@ camp containers to check their contents.
 
 ## What the model receives
 
-In model mode, [`StrategistBridge`](../../mod/src/client/java/io/gameharness/survival/StrategistBridge.java)
-periodically writes `strategist/state.json`. The [strategist](../../src/strategist/strategist.ts)
-sends that snapshot as text with the objective and available planning history.
-It includes position, health, inventory, tasks, recent results and local
-assessments. The optional [tactical advisor](../../src/strategist/system-one.ts)
+[`StrategistBridge`](../../mod/src/client/java/io/gameharness/survival/StrategistBridge.java)
+writes `strategist/state.json` with position, health, inventory, jobs and local
+assessments. The [observation reader](../../src/strategist/observation.ts)
+also follows the actor journal through the sequence named in each snapshot.
+That gives the model evidence of changes between snapshots. A gap means
+unknown coverage. Missing critical records can stop the run.
+
+While there is enough useful work, the model can call `inspect_world` for
+one batch of [views](../../src/strategist/observation-schema.ts) and receive
+a fresh state before deciding. It can also request recurring observations
+or watches with a plan. An accepted watch can prompt a decision during
+travel. It never authorizes an attack, move or purchase.
+
+The model receives these observations as text along with the objective,
+prior exchanges and updates. The optional [tactical advisor](../../src/strategist/system-one.ts)
 gets a subset. Neither receives raw chunks, the block map, video or audio.
 
 `environment.visibleLava` counts remembered cells. For wood, compare

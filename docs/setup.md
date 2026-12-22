@@ -8,7 +8,7 @@ server. Opening GameHarness alone starts neither a game nor a model run.
 
 Build and run as your regular user in a private, writable checkout.
 
-Install [Bun](https://bun.sh/) **1.3.14+**, [Node.js](https://nodejs.org/)
+Install [Bun](https://bun.sh/) **1.4.4+**, [Node.js](https://nodejs.org/)
 **24+**, and a **Java 21 JDK**. Set `JAVA_HOME` to the JDK directory and put
 `$JAVA_HOME/bin` first on `PATH`. Java launches the client bootstrap from
 source, so keep the JDK installed for play.
@@ -88,6 +88,7 @@ node node_modules/electron/install.js
 bun run build
 ```
 
+Use the committed lockfile and keep the SDK privacy patch in `patches/`.
 The Node command installs the pinned Electron binary ahead of first launch.
 `bun run build` builds the Fabric client mod and the desktop UI.
 `bun run build:agent` alone leaves out `dist/web/`.
@@ -131,12 +132,12 @@ Readiness checks the installed version files. On macOS it also checks
 for `launcher_accounts.json`. Neither check verifies a session. At client
 launch, GameHarness checks the selected Launcher account against Minecraft
 Services online. It also needs access to Fabric downloads for uncached
-dependencies. **Player only** skips model login, not Minecraft verification.
+dependencies.
 To start and stop your first run, follow [Play Survival](survival/play.md).
 
 ## Connect a model provider
 
-For **With model**, open **Settings → OpenAI** while idle. Choose
+For ordinary play, open **Settings → OpenAI** while idle. Choose
 **Connect in browser** on the launcher machine or **Use device code**.
 Complete authorization and wait for model discovery. If the CLI can't find
 the account, check the [shared data directory](#share-setup-with-the-terminal)

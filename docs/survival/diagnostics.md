@@ -25,7 +25,7 @@ For the [pool trial](../../src/diagnostics/pool.ts), run:
 bun run diagnose:pool
 ```
 
-The player starts in flat Normal Survival beside a 7×6 pool one block deep
+The fixture issues a single casting order. The player starts in flat Normal Survival beside a 7×6 pool one block deep
 (42 lava sources, time set to tick 1000 before join). The player gets
 a stone pickaxe, water bucket, flint and steel, 64 cobblestone and 8 cooked
 beef. There is no starting obsidian, mold, frame or diamond supply.
@@ -40,10 +40,10 @@ recovery; a pass alone doesn't establish either.
 ### Ore assistance uses the ordinary slot
 
 ```sh
-bun run play:agent --diagnostic-reveal-ores diamond
+bun run play:agent --diagnostic-reveal-ores --strategy model --model PROVIDER/MODEL diamond
 ```
 
-This exposes loaded coal, iron and diamond ore coordinates. The run uses
+This requires a connected model. It exposes loaded coal, iron and diamond ore coordinates. The run uses
 the primary slot and `bun run watch:agent` by default, **not** the diagnostic
 viewer. If you select `--parallel-world`, use `bun run watch:agent --parallel-world`.
 The [ordinary stop command](play.md#stop-without-losing-the-save) applies.

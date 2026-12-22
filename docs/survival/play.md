@@ -6,11 +6,12 @@ for EULA consent and model credentials differ.
 
 ## Start from a terminal
 
-From the repository root, start a fresh Normal Survival world with a random
-seed and no model calls:
+Choose a model discovered for your [connected account](../reference/providers.md).
+Replace `PROVIDER/MODEL` with `openai-codex/` followed by its model ID. This
+command starts a fresh random Normal world. Model calls can incur charges.
 
 ```sh
-bun run play:agent diamond
+bun run play:agent --strategy model --model PROVIDER/MODEL diamond
 ```
 
 Keep this terminal open. The runner prints a directory under
@@ -29,11 +30,11 @@ Choose one [goal](../../src/shared/goals.ts) per attempt:
   A lit frame alone can qualify for a [checkpoint](recovery.md), not a win.
   To verify a continued portal run, the save must also show a new ignition
   or the world's first recorded Nether entry during that attempt.
-- `beat_game` (**With model**): defeat the Ender Dragon and enter the
+- `beat_game`: defeat the Ender Dragon and enter the
   exit portal in a single fresh, unassisted run. The host checks a live
   End visit followed by credits against the player's saved advancements
   and Dragon kill. Continuing a world counts as practice.
-- `custom` (**With model**): give the player an objective in your own words.
+- `custom`: give the player an objective in your own words.
   A model report ends the attempt as **unverified**, never a benchmark win.
 
 The runner checks live progress against the saved vanilla world after
@@ -41,15 +42,11 @@ shutdown. Only a verified win with a completed recording exits `0`. See
 [behavior](behavior.md) for the broader goals and
 [Survival evidence](../evidence/survival.md) for what runs have demonstrated.
 
-## Add asynchronous model advice
+## Choose the model and permissions
 
-Connect an account as described in [providers](../reference/providers.md).
-Replace `PROVIDER/MODEL` with `openai-codex/` followed by the discovered
-model ID. There's no default model.
-
-```sh
-bun run play:agent --strategy model --model PROVIDER/MODEL diamond
-```
+Ordinary runs require an explicit model. Old commands without `--strategy model`
+stop before inference. You can still watch Player only recordings and use
+eligible saves for a new run.
 
 Put `--model` and any `--reasoning` or `--task` option before the goal.
 For example, add `--reasoning high` if the chosen model offers High.
@@ -67,18 +64,23 @@ Keep secrets out of the objective. The model receives it and local history
 retains it. For a built-in goal, omit `--task` or use a
 [recognized restatement](../../src/agent/strategy-options.ts) of that goal.
 
-Requests send game state, including inventory, vitals and observations, and
-count toward account usage. The model suggests tasks. The local player can
-defend itself, seek food or explore while waiting. If advice fails, it
-doesn't switch to the model-free planner. Check `strategy.outcome` in
-`outcome.json` for `strategy_applied` separately from the gameplay result.
+Requests send the objective and observations to the model. The player
+can keep working, defend itself and eat while a decision is pending.
+See [request accounting](../reference/providers.md#request-accounting)
+for plan acceptance and [recovery](recovery.md#model-connection-loss)
+if play stops after network retries.
+
+Two optional settings precede `--strategy`. Both start off.
+
+- `--wiki` allows background [Minecraft Wiki lookups](../reference/security.md#minecraft-wiki).
+  The run records this choice even if the model never asks a question.
+- `--remember-world` saves observed locations for [later use in the same world](recovery.md#saved-observations).
 
 ## Desktop workspace
 
-Run `bun run start` after building. **New run** defaults to **Diamond pickaxe**
-and **With model**, then remembers your choices. Select a goal and either
-**Player only** or **With model**. For model play, connect OpenAI in
-**Settings** and choose a model. **Reasoning** offers **Auto** and the
+Run `bun run start` after building. Connect OpenAI in **Settings**. In
+**New run**, select a goal and a model. After upgrading from Player only,
+select a model explicitly. **Reasoning** offers**Reasoning** offers **Auto** and the
 levels available for that model. The launcher remembers each model's
 choice separately. If a level becomes unavailable, choose another or Auto.
 
@@ -86,8 +88,7 @@ Select **Start run**. If it's disabled, check the message below it and
 **Settings → Minecraft**. The desktop manages one run and can't take over
 a terminal run.
 
-Watch gameplay, health, food and deaths in the operator view. In model
-mode, **Plan** shows the current branches and action results. Select
+Watch gameplay, health, food and deaths in the operator view. **Plan** shows the current branches and action results. Select
 **Expand** for a larger view or **Milestones** for separate benchmark
 observations. Local reflexes can briefly take over from a planned action.
 If the video goes stale, use **Reconnect video** when offered. Select
@@ -95,8 +96,8 @@ If the video goes stale, use **Reconnect video** when offered. Select
 offhand and the 2×2 crafting grid when available. Press **E** again to
 close this read-only view.
 
-In model mode, **Model Thoughts** shows provider summaries or, if absent,
-the model's rationale. These are model statements, not verified game facts.
+**Model Thoughts** shows provider summaries or, if absent,
+the model's rationale. Check those statements against actual progress.
 Scroll up for older entries and select **Latest** to resume following them.
 **Present** enlarges the live view and shows the latest thought when available.
 Use **Exit (Esc)** or press **Esc** to return to the operator controls.
@@ -158,7 +159,7 @@ for clean continuations, portal checkpoints and interrupted saves.
 
 ## Two independent worlds
 
-In another terminal, run `bun run play:agent --parallel-world nether_portal`.
+In another terminal, run `bun run play:agent --parallel-world --strategy model --model PROVIDER/MODEL nether_portal`.
 
 Use `bun run watch:agent --parallel-world` in a separate terminal and open
 `http://127.0.0.1:4383/`. Each run has its own display, world, recording and

@@ -23,7 +23,7 @@ beaten the game. See [recorded outcomes](../evidence/survival.md).
 
 ## Who decides what
 
-In **With model**, the selected model decides priorities, budgets, routes
+The selected model decides priorities, budgets, routes
 and when to change plans. It might choose a cave over a surface expedition,
 reserve wood for a replacement pick, or abandon an unsafe lava bank. It
 names the stages and branches of the plan and issues a short queue of
@@ -38,10 +38,9 @@ inference is pending. A safe handoff should release obsolete work promptly.
 A detour must serve the requested destination. A failed approach to a river
 is a reason to try another crossing, not proof the entire region is exhausted.
 
-**Player only** uses a local progression planner with the same execution
-skills. A model run with a slow or unavailable provider does not turn into
-Player only. See [architecture](../reference/architecture.md) for where the
-two paths meet and [perception](perception.md) for what each can know.
+New ordinary runs require a strategist. An explicit [diagnostic order](diagnostics.md)
+can exercise a physical skill in isolation. [Architecture](../reference/architecture.md)
+describes which decisions may run while the model thinks.
 
 ## What must be visible in play
 
@@ -61,7 +60,9 @@ the action. User-observed defects stand even when a test passes.
 - Respond to danger without waiting for a model reply. Stop ordinary chores
   when the player needs cover, food, healing or breathable air.
 - Let genuine waits be quiet. A playful glance, crouch or change of view
-  is fine when safe. It doesn't count as progress.
+  is fine when safe. It doesn't count as progress. Aim for at most three
+  seconds on average without useful work. Inspect longer interruptions
+  individually, including delays at spawn, after a death or after a crossing.
 
 ## Local execution contract
 

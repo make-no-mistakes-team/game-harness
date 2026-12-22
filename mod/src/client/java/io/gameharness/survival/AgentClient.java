@@ -365,7 +365,8 @@ public final class AgentClient implements ClientModInitializer {
         }
 
         // 7. Periodically publish state to LLM strategist & progress.json to run.ts!
-        if (decided || transferred || respawned || tick % 15 == 0 || tick <= 2 || strategist.observations.due())
+        boolean firstFooting = !arriving && !reflexActive && tasks.firstOpeningView((int) tick);
+        if (firstFooting || decided || transferred || respawned || tick % 15 == 0 || tick <= 2 || strategist.observations.due())
             publishStrategy(client);
         long nowMs = System.currentTimeMillis();
         if (transferred || respawned || tick % 5 == 0 || nowMs - lastProgressWriteMs >= 250) {

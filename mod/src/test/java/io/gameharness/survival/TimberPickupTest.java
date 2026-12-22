@@ -3,6 +3,7 @@ package io.gameharness.survival;
 import static io.gameharness.survival.HarvestPickup.Result.*;
 import static org.junit.jupiter.api.Assertions.*;
 
+import java.util.ArrayList;
 import java.util.List;
 import net.minecraft.block.Blocks;
 import net.minecraft.item.Items;
@@ -116,6 +117,92 @@ final class TimberPickupTest {
         access.failed(next, feet, false, 2);
         assertEquals(far, access.nearby(logs, feet, null, BASE.up(), 3, false,
             p -> true, far::equals, p -> true));
+    }
+
+    @Test void keepTheUpperCutInViewThroughThePickupDelayWithoutCreditingAProjectedLanding() {
+        var feet = Vec3d.ofBottomCenter(BASE).add(.35, 0, -.2);
+        var cut = BASE.up(4);
+        var pickup = new HarvestPickup(WOOD, cut, Items.OAK_LOG, 3, 100, true);
+        assertTrue(pickup.confirmed(cut, 101, Blocks.OAK_LOG.getDefaultState()));
+        var looks = new ArrayList<Vec3d>();
+        for (int age = 1; age <= 16; age++) {
+            // The first drop packet is late. The stack then passes below the
+            // upward sight line before the inventory packet arrives.
+            if (age >= 3 && age <= 13) {
+                double y = 4.25 - .022 * (age - 3) * (age - 3);
+                var at = Vec3d.ofBottomCenter(BASE).add(.025 * age, y, .08);
+                assertTrue(pickup.observe(Items.OAK_LOG, 8, at, stack(at), 100 + age, false));
+            }
+            var result = pickup.update(WOOD, 3, feet, body(feet), 100 + age, true);
+            assertTrue(result == WAIT || result == APPROACH);
+            assertTrue(pickup.waitForTimber(100 + age, body(feet), true, false, looks::add));
+            assertTrue(looks.isEmpty(), "unneeded camera target at tick " + (100 + age));
+            assertEquals(0, pickup.gained());
+        }
+        assertEquals(GAINED, pickup.update(WOOD, 4, feet, body(feet), 117, true));
+        assertEquals(1, pickup.gained());
+    }
+
+    @Test void aDriftingDropOrAChangedStanceNeedsARealViewAndLanding() {
+        var feet = Vec3d.ofBottomCenter(BASE.east());
+        var cut = BASE.up(5);
+        var pickup = new HarvestPickup(WOOD, cut, Items.BIRCH_LOG, 0, 100, true);
+        assertTrue(pickup.confirmed(cut, 101, Blocks.BIRCH_LOG.getDefaultState()));
+        var high = Vec3d.ofBottomCenter(cut).add(.1, -.4, 0);
+        assertTrue(pickup.observe(Items.BIRCH_LOG, 7, high, stack(high), 104, false));
+        var looks = new ArrayList<Vec3d>();
+        assertTrue(pickup.waitForTimber(104, body(feet), true, false, looks::add));
+        assertTrue(looks.isEmpty());
+        assertTrue(pickup.waitForTimber(104, body(feet.add(1, 0, 0)), true, false, looks::add));
+        assertTrue(pickup.waitForTimber(104, body(feet), false, false, looks::add));
+        assertTrue(pickup.waitForTimber(104, body(feet), true, true, looks::add));
+        assertEquals(List.of(high, high, high), looks);
+        var offset = high.add(-.7, -2, 0);
+        assertTrue(pickup.observe(Items.BIRCH_LOG, 7, offset, stack(offset), 110, false));
+        assertTrue(pickup.waitForTimber(110, body(feet), true, false, looks::add));
+        assertEquals(offset, looks.getLast());
+        var landed = Vec3d.ofBottomCenter(BASE.west());
+        assertTrue(pickup.observe(Items.BIRCH_LOG, 7, landed, stack(landed), 118, true));
+        assertFalse(pickup.waitForTimber(118, body(feet), true, false, looks::add));
+        assertEquals(APPROACH, pickup.update(WOOD, 0, feet, body(feet), 118, true));
+    }
+
+    @Test void anUnsettledFallGetsASecondLookAndCannotTurnIntoAPermanentWait() {
+        var feet = Vec3d.ofBottomCenter(BASE);
+        var cut = BASE.up(4);
+        var pickup = new HarvestPickup(WOOD, cut, Items.OAK_LOG, 0, 10, true);
+        assertTrue(pickup.confirmed(cut, 11, Blocks.OAK_LOG.getDefaultState()));
+        var high = Vec3d.ofBottomCenter(cut);
+        assertTrue(pickup.observe(Items.OAK_LOG, 5, high, stack(high), 14, false));
+        var looks = new ArrayList<Vec3d>();
+        assertTrue(pickup.waitForTimber(17, body(feet), true, false, looks::add));
+        assertTrue(looks.isEmpty());
+        assertTrue(pickup.waitForTimber(33, body(feet), true, false, looks::add));
+        assertEquals(1, looks.size());
+        assertTrue(looks.getFirst().y < high.y);
+        assertEquals(EXPIRED, pickup.update(WOOD, 0, feet, body(feet), 47, true));
+        assertEquals(0, pickup.gained());
+    }
+
+    @Test void aMissingStackGetsRecheckedAndFloatingTimberStillNeedsCurrentWaterContact() {
+        var feet = Vec3d.ofBottomCenter(BASE);
+        var cut = BASE.up(4);
+        var looks = new ArrayList<Vec3d>();
+        var missing = new HarvestPickup(WOOD, cut, Items.OAK_LOG, 0, 100, true);
+        assertTrue(missing.confirmed(cut, 101, Blocks.OAK_LOG.getDefaultState()));
+        assertTrue(missing.waitForTimber(108, body(feet), true, false, looks::add));
+        assertTrue(looks.isEmpty());
+        assertTrue(missing.waitForTimber(114, body(feet), true, false, looks::add));
+        assertEquals(1, looks.size());
+        assertEquals(EXPIRED, missing.update(WOOD, 0, feet, body(feet), 123, true));
+
+        var floating = new HarvestPickup(WOOD, cut, Items.OAK_LOG, 0, 150, true);
+        assertTrue(floating.confirmed(cut, 151, Blocks.OAK_LOG.getDefaultState()));
+        var surface = feet.add(.75, -.15, 0);
+        assertTrue(floating.observe(Items.OAK_LOG, 6, surface, stack(surface), 165, false, true));
+        assertFalse(floating.waitForTimber(165, body(feet), true, false, looks::add));
+        assertTrue(floating.waitForTimber(166, body(feet), true, false, looks::add));
+        assertEquals(surface, looks.getLast());
     }
 
     @Test void aFallingUpperLogMayVanishBrieflyButOnlyNearbyInventoryGainSettlesIt() {

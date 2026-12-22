@@ -123,6 +123,7 @@ final class TaskRunner {
     private int effortTick = -1;
     private boolean dispatchStopped;
     private boolean openingAvailable;
+    private int openingView = -1;
     final FieldWork fieldWork = new FieldWork();
     final Encounter encounters = new Encounter();
     private Pathfinder.Plan encounterRoute;
@@ -528,6 +529,19 @@ final class TaskRunner {
         return awaitingOpening(tick) && client != null && client.world != null
             && client.world.getRegistryKey() == World.OVERWORLD
             && ActorObservations.canStart(client.player, this, perception);
+    }
+
+    // Give the host the first usable stance. A discretionary scout can jump
+    // off that stance before the reply crosses the two asynchronous mailboxes.
+    // The short grace applies only to scouting. Never delay rescue or real work.
+    boolean firstOpeningView(int tick) {
+        if (openingView >= 0 || !canStart(tick)) return false;
+        openingView = tick;
+        return true;
+    }
+
+    boolean reserveOpeningStance(int tick) {
+        return awaitingOpening(tick) && (openingView < 0 ? tick <= 24 : tick - openingView < 12);
     }
 
     boolean permitsOpening(StrategistBridge.IncomingPlan plan, int tick) {
@@ -4589,12 +4603,12 @@ final class TaskRunner {
             if (leafPickup != null || canLower) {
                 if (tickLeafPickup(player, client.world, raised && !canLower ? null : seen, tick)) return true;
             }
-            Vec3d view = raised ? aim : pickup.watchFall(tick, player.getY());
-            if (view != null) {
-                route.clear();
+            if (pickup.waitForTimber(tick, player.getBoundingBox(), player.isOnGround(), raised, view -> {
                 motor.lookAtPoint(view, Motor.LookMode.NORMAL);
                 perception.inspectChannelPoint(view);
-                statusText = "watching for the log to land";
+            })) {
+                route.clear();
+                statusText = "waiting for the log to land";
                 return true;
             }
         }
@@ -9164,7 +9178,8 @@ final class TaskRunner {
     void publishBranches(com.google.gson.JsonObject root, ClientPlayerEntity player, int tick) {
         var here = handoff(player, tick);
         boolean idle = queue.isEmpty() && (active == null || FieldWork.observation(active));
-        root.add("fieldWork", fieldWork.summary(idle, FieldWork.travel(active), fieldConditions(player, tick, here, true)));
+        root.add("fieldWork", fieldWork.summary(idle, FieldWork.travel(active) && !here.settling(),
+            fieldConditions(player, tick, here.forecast(idle), true)));
         publishBranches(root, here);
     }
 
@@ -9348,7 +9363,7 @@ final class TaskRunner {
             return observation.inspectPassage(view) ? localTask(TaskKind.EXPLORE, "inspect", 1, null) : null;
         }
         var price = portalOptions.casting();
-        return observation.scout(feet, LocalObservation.keepBank(price))
+        return !reserveOpeningStance(lastTick) && observation.scout(feet, LocalObservation.keepBank(price))
             ? localTask(TaskKind.EXPLORE, "surface", 12, null) : null;
     }
 

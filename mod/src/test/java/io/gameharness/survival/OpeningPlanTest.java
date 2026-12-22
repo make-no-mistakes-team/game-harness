@@ -58,6 +58,17 @@ final class OpeningPlanTest {
         assertEquals("", plan(LOGS.replace("\"opening\":true,", "").replace("12", "16")).invalid());
     }
 
+    @Test void aSpawnScoutCannotJumpBeforeTheFirstFootingIsOffered() {
+        var runner = runner();
+        assertFalse(runner.reserveOpeningStance(17), "a continuation has no opening");
+        runner.enableOpening();
+        assertTrue(runner.reserveOpeningStance(17));
+        assertFalse(runner.firstOpeningView(17), "no live grounded player");
+        assertFalse(runner.reserveOpeningStance(25), "an unavailable view must not keep the player waiting");
+        assertTrue(runner.applyModelPlan(List.of(), false, null, null, 2, 18).accepted());
+        assertFalse(runner.reserveOpeningStance(19));
+    }
+
     @Test void aFreshLaunchIsNecessaryAndAnAcceptedOrdinaryRevisionClosesTheWindow() {
         var runner = runner();
         assertFalse(runner.awaitingOpening(1));

@@ -14,6 +14,13 @@ record TravelHandoff(BlockPos feet, String blocked, boolean incoming, List<Threa
         this(feet, blocked, incoming, threats, false);
     }
 
+    /** While the player still has work, estimate eligibility at the next
+     * boundary. A jump or an open screen delays a launch. It doesn't remove
+     * a funded fallback. All live hazards and target checks still apply. */
+    TravelHandoff forecast(boolean idle) {
+        return !idle && settling ? new TravelHandoff(feet, blocked, incoming, threats) : this;
+    }
+
     String refusal(Task next, Perception sight, RouteExecutor route) {
         if (settling) return "finishing another action";
         if (!blocked.isEmpty()) return blocked;

@@ -18,6 +18,24 @@ class FieldWorkTest {
     private final Rule ore = new Rule(NEARBY, MINE_ORE, "iron", 5);
     private final Rule scout = new Rule(IDLE, EXPLORE_CAVE, "lava", -54);
 
+    @Test void aJumpDuringWorkDelaysDispatchWithoutLosingASeparateFoodReserve() {
+        fields.accept("trees", true, List.of(new Rule(IDLE, GATHER_FOOD, "food", 8)));
+        var busy = new TravelHandoff(BlockPos.ORIGIN, "", false, List.of(), true);
+        java.util.function.Function<TravelHandoff,FieldWork.Conditions> conditions = here ->
+            new FieldWork.Conditions(true, task -> false, task -> task, task -> here.refusal(task, null, null));
+        var entry = fields.summary(false, false, conditions.apply(busy.forecast(false))).get(0).getAsJsonObject();
+        assertFalse(entry.get("ready").getAsBoolean());
+        assertTrue(entry.get("eligible").getAsBoolean());
+        assertNull(fields.choose(true, BlockPos.ORIGIN, 10, conditions.apply(busy)));
+        assertSame(busy, busy.forecast(true));
+        var arrow = new TravelHandoff(BlockPos.ORIGIN, "", true, List.of(), true);
+        assertFalse(fields.summary(false, false, conditions.apply(arrow.forecast(false)))
+            .get(0).getAsJsonObject().get("eligible").getAsBoolean());
+        var clear = new TravelHandoff(BlockPos.ORIGIN, "", false, List.of());
+        assertEquals(GATHER_FOOD, fields.choose(true, BlockPos.ORIGIN, 12, conditions.apply(clear)).kind());
+        assertNull(fields.choose(true, BlockPos.ORIGIN, 13, conditions.apply(clear)));
+    }
+
     @Test void noIdleLoadFromAProspectiveDropOrMissingFuel() {
         var batch = new Rule(IDLE, SMELT, "raw_iron", 8);
         assertThrows(IllegalArgumentException.class, () -> new Rule(NEARBY, SMELT, "raw_iron", 8));

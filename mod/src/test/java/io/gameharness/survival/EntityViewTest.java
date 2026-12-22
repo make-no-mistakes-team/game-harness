@@ -8,6 +8,36 @@ import net.minecraft.util.math.Vec3d;
 import org.junit.jupiter.api.Test;
 
 final class EntityViewTest {
+    @Test void menuOwnershipCancelsEveryStrokeAndReleaseCannotReviveIt() {
+        var view = new Motor.EntityView(7);
+        var motion = new CameraMotion();
+        for (var mode : Motor.LookMode.values()) {
+            motion.aim(0, 0, 110, 30, mode, false, 1, 393);
+            motion.step(110, 30, .04);
+            assertTrue(motion.active);
+            motion.interrupt(view);
+            motion.releaseUnclaimedTravel(2);
+            assertFalse(motion.active);
+            assertEquals(0, motion.yawStep);
+            assertEquals(0, motion.pitchStep);
+            // A new threat can own even the first frame back.
+            motion.aim(0, 0, -70, 0, Motor.LookMode.COMBAT, false, 2, 391);
+            motion.step(-70, 0, .033);
+            assertTrue(motion.yawStep < -1);
+            motion.interrupt(view);
+        }
+    }
+
+    @Test void aMenuBetweenObservationsDiscardsVelocityEvenWhenNoGameTickElapsed() {
+        var view = new Motor.EntityView(19);
+        var motion = new CameraMotion();
+        var body = new Vec3d(1.7, -.2, 1.45);
+        assertNotNull(view.look(1, 22, BODY, body, 0, 0, true, false, motion));
+        motion.interrupt(view);
+        assertNull(view.look(2, 22, BODY, new Vec3d(.45, -.2, 1.45), 0, 0, true, false, motion));
+        assertFalse(motion.active);
+    }
+
     @Test void aFlankInterruptsTravelOnTheNextFrameWithoutFullSpeedReversal() {
         for (int seed = 0; seed < 100; seed++) {
             var motion = new CameraMotion();

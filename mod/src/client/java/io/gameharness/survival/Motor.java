@@ -581,7 +581,7 @@ final class Motor {
     private void setAim(float yaw, float pitch, LookMode mode, boolean travel) {
         pitch = MathHelper.clamp(pitch, -89.5f, 89.5f);
         var player = client.player;
-        if (player == null) return;
+        if (!worldViewAvailable()) return;
         // The combat geometry cache also stays warm after leaving an
         // unreachable mob. Only a current danger should hurry a route look.
         boolean safety = (mode == LookMode.NORMAL || mode == LookMode.SCAN) && !working
@@ -630,12 +630,27 @@ final class Motor {
         cameraTrace = trace;
     }
 
-    /**
-     * Per-render-frame smooth human-like camera controller.
-     * Uses velocity-carrying bounded acceleration/braking, natural effort variation,
-     * and subtle perpendicular arc curvature so camera movement feels organic, never robotic.
-     */
+    private boolean worldViewAvailable() {
+        var player = client.player;
+        return player != null && player.isAlive() && player.getWorld() == client.world
+            && client.currentScreen == null && !client.isPaused() && client.getOverlay() == null;
+    }
+
+    // A menu can close during its own render callback. Revoke the world
+    // input before that callback, even when it closes before the next tick.
+    void suspendCamera() {
+        lastFrameNs = System.nanoTime();
+        motion.interrupt(entityView);
+        glanceHoldUntilTick = -1;
+        coarseGlanceCooldown = 0;
+        if (cameraTrace != null) cameraTrace.gap();
+    }
+
     void steerFrame() {
+        if (!worldViewAvailable()) {
+            suspendCamera();
+            return;
+        }
         long now = System.nanoTime();
         if (lastFrameNs == 0) {
             if (cameraTrace != null) cameraTrace.gap();
@@ -646,13 +661,8 @@ final class Motor {
         lastFrameNs = now;
 
         var player = client.player;
-        boolean record = cameraTrace != null && player != null && client.currentScreen == null
-            && !client.isPaused() && client.getOverlay() == null && player.isAlive()
-            && player.getWorld() == client.world;
-        if (cameraTrace != null && !record) cameraTrace.gap();
-        if (player == null || client.currentScreen != null || !motion.active) {
-            motion.damp(1 - Math.clamp(dt, .001, .05) * 14);
-            if (record) cameraTrace.sample(now, tick, null, false, player.getYaw(), player.getPitch(),
+        if (!motion.active) {
+            if (cameraTrace != null) cameraTrace.sample(now, tick, null, false, player.getYaw(), player.getPitch(),
                 player.getYaw(), player.getPitch(), 0, 0);
             return;
         }
@@ -668,7 +678,7 @@ final class Motor {
             totalYawTravel += Math.abs(motion.yawStep);
             totalPitchTravel += Math.abs(motion.pitchStep);
         }
-        if (record) cameraTrace.sample(now, tick, motion.mode(), motion.travel(), curYaw, curPitch,
+        if (cameraTrace != null) cameraTrace.sample(now, tick, motion.mode(), motion.travel(), curYaw, curPitch,
             player.getYaw(), player.getPitch(), dy, dp);
     }
 
@@ -1551,6 +1561,11 @@ final class Motor {
         private int entity, lastSeen, nextLook;
 
         EntityView(long seed) { random = new java.util.SplittableRandom(seed); }
+
+        void clear() {
+            previous = null;
+            issued = null;
+        }
 
         Turn look(int tick, int id, Box box, Vec3d relative, float yaw, float pitch,
                   boolean urgent, boolean onTarget, CameraMotion motion) {

@@ -203,10 +203,10 @@ final class CameraMotion {
         return delta;
     }
 
-    void damp(double factor) {
-        stroke.forgetPace();
-        yawRate *= factor;
-        pitchRate *= factor;
+    void interrupt(Motor.EntityView view) {
+        stop();
+        turnTick = -10;
+        view.clear();
     }
 
     // Reissuing the same intent at tick rate must not restart a stroke or

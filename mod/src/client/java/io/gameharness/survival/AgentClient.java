@@ -110,7 +110,7 @@ public final class AgentClient implements ClientModInitializer {
         if (a == null || a.ended) return;
         if (MinecraftClient.getInstance().currentScreen == null) a.arrival.rendered(a.tick);
         if (a.gui != null && a.gui.isBusy()) {
-            if (a.cameraTrace != null) a.cameraTrace.gap();
+            if (a.motor != null) a.motor.suspendCamera();
             a.gui.renderFrame();
         } else if (a.motor != null) {
             a.motor.steerFrame();

@@ -6048,14 +6048,14 @@ final class TaskRunner {
         }
         // Keep the flight in view on a walking approach. A visible falling
         // stack changes the target to contact, with no mining or building.
-        Vec3d target = drop != null ? drop : eyes.approach();
+        Vec3d target = drop != null ? drop : eyes.approach(tick);
         if (target == null || !safeForFood(player, tick)) return;
         BlockPos at = BlockPos.ofFloored(target);
         if (behindRetreat(player.getBlockPos(), at) || perception.isNearKnownLava(at.getX(), at.getY(), at.getZ())) return;
         if (drop != null && dryApproach(player.getBlockPos(), at) && !player.horizontalCollision) {
             route.clear();
             if (drop.subtract(player.getPos()).horizontalLengthSquared() > .25)
-                motor.moveToward(drop, false, false, false, true);
+                motor.moveToward(drop, false, false, false, false);
             return;
         }
         var goal = EyeFlight.contact(player.getBlockPos(), at, drop != null);

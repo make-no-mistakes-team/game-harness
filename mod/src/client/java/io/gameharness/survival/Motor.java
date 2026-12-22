@@ -522,6 +522,9 @@ final class Motor {
         return forward.dotProduct(to.normalize()) < .80;
     }
 
+    // Continue the existing gesture without letting footwork move the view.
+    void holdView() { focused = true; }
+
     /** Set a smooth camera goal in degrees. */
     void lookAtAngles(float yaw, float pitch, LookMode mode) {
         if (mode == LookMode.SCAN) {

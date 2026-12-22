@@ -260,7 +260,7 @@ final class EyeSearchTest {
         var search = EyeSearch.Search.authorize(search("search:12", 4));
         var first = flight(Vec3d.ZERO, new Vec3d(0, 3, -5), 15);
         assertEquals("partial", first.advance(91, 14));
-        assertEquals(-12, first.follow(91).z);
+        assertEquals(-12, first.approach().z);
         assertNull(search.settle(first, 14, List.of(first.bearing()), 91, false));
         assertTrue(search.leg.z() < -100);
         assertFalse(search.leg.estimate());

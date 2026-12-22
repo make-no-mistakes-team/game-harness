@@ -11,6 +11,7 @@ final class EyeFlight {
     static final double DIRECTION_SPAN = 4;
     private final Vec3d launch;
     private final int released;
+    final FlightView view;
     private final int before;
     private int id;
     private Vec3d first;
@@ -27,6 +28,7 @@ final class EyeFlight {
     EyeFlight(Vec3d launch, int tick, int carried) {
         this.launch = launch;
         released = tick;
+        view = new FlightView(tick);
         before = carried;
     }
 
@@ -81,11 +83,10 @@ final class EyeFlight {
         return tick - dropSeen <= (landed ? 65 : 24) && tick < nextThrowTick() + 100 ? drop : null;
     }
 
-    Vec3d follow(int tick) {
-        // Do not turn back toward an occluded point the player has passed.
-        Vec3d projected = approach();
-        return projected != null && tick - lastSeen >= 5
-            ? projected.add(0, stillFlying(tick) ? 6 : 1, 0) : last;
+    FlightView.Look glance(int tick, float yaw, float pitch, boolean falling) {
+        var direction = bearing();
+        int sector = direction == null || tick - lastSeen > 5 ? -1 : FlightView.sector(direction);
+        return view.glance(tick, yaw, pitch, sector, descending(), falling);
     }
 
     // Follow the measured direction before the drop appears. Keep some distance

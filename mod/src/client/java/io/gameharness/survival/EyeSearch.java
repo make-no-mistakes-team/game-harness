@@ -147,7 +147,9 @@ final class EyeSearch {
     EyeFlight.Leg leg() { return search == null ? null : search.leg; }
     BlockPos stance() { return search == null ? null : search.launch.stance(); }
     void rejectStance() { search.launch.reject(); }
-    Vec3d approach() { return search == null || flight == null ? null : flight.approach(); }
+    Vec3d approach(int tick) {
+        return search == null || flight == null || !flight.view.moving(tick) ? null : flight.approach();
+    }
     Vec3d pickup(int tick) { return search == null || flight == null ? null : flight.pickup(tick); }
 
     private void rememberFlight() {
@@ -425,6 +427,12 @@ final class EyeSearch {
             RaycastContext.FluidHandling.ANY, player)).getType() == HitResult.Type.MISS;
     }
 
+    private void glance(ClientPlayerEntity player, int tick, boolean falling) {
+        var view = flight.glance(tick, player.getYaw(), player.getPitch(), falling);
+        if (view == null) motor.holdView();
+        else motor.lookAtAngles(view.yaw(), view.pitch(), Motor.LookMode.NORMAL);
+    }
+
     private String watch(ClientPlayerEntity player, int tick, int carried, boolean retiring) {
         for (var eye : perception.visibleEyes()) flight.observe(eye.getId(), eye.age, eye.getPos(), tick);
         String result = flight.advance(tick, carried);
@@ -441,8 +449,7 @@ final class EyeSearch {
                 Vec3d drop = flight.pickup(tick);
                 if (!flight.recovered(carried) && drop != null) {
                     status = "recovering the dropped Eye";
-                    if (drop.squaredDistanceTo(player.getEyePos()) > 4)
-                        motor.lookAtPoint(drop, Motor.LookMode.NORMAL);
+                    glance(player, tick, true);
                     return null;
                 }
                 // Follow through an occlusion until the drop could arrive.
@@ -450,15 +457,9 @@ final class EyeSearch {
             }
         }
         if (result == null) {
-            Vec3d sight = search == null ? flight.last() : flight.follow(tick);
-            if (sight != null) {
-                // Acquire the bearing near the hand without pitching straight down at the launch point.
-                double dx = sight.x - player.getX(), dz = sight.z - player.getZ();
-                double distance = Math.hypot(dx, dz);
-                if (distance > 1.5 || flight.descending()) motor.lookAtPoint(sight, Motor.LookMode.NORMAL);
-                else if (distance > .15) motor.lookAtAngles((float) Math.toDegrees(Math.atan2(-dx, dz)), -8,
-                    Motor.LookMode.NORMAL);
-                status = "tracking the Eye's flight";
+            if (!retiring && flight.paid()) {
+                glance(player, tick, false);
+                status = flight.last() == null ? "watching for the released Eye" : "reading the Eye bearing";
             }
         } else if (!flight.paid()) {
             status = "Eye release not confirmed by inventory";

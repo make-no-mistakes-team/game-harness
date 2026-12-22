@@ -166,3 +166,19 @@ test("a fresh distant fortress clue gets an arrival review without polling along
   expect(report(118, 321, 45, 50)).toBe(1);
   expect(report(125, 320, 39, 20)).toBe(0);
 });
+
+test("a recent cave on a supply trip can prompt a decision while a cached mouth cannot", () => {
+  const review = new JourneyReview();
+  const base = {...route(15,0), caves:{nearestEntrance:{x:30,y:68,z:2,ageTicks:20}}};
+  review.observe(base);
+  const found = review.discoveries(base);
+  expect(found[0]).toMatchObject({kind:"cave_entrance",x:30,near:false});
+  expect(review.discoveries({...base, caves:{nearestEntrance:{...base.caves.nearestEntrance,ageTicks:170}}})).toEqual([]);
+  expect(review.discoveries({...base, activeTask:{kind:"craft",target:"boat"}})).toEqual([]);
+  const lava = {...base, activeTask:{kind:"explore",target:"lava"}};
+  expect(review.discoveries(lava)).toEqual([]);
+  expect(review.discoveries({...lava,fieldWork:[{kind:"mine_ore",target:"iron"}]})).toEqual(found);
+  review.reportedDiscoveries(found);
+  expect(review.discoveries(base)).toEqual([]);
+  expect(review.discoveries({...base,x:18})[0]?.near).toBeTrue();
+});

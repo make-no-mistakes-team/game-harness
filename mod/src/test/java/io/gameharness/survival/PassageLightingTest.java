@@ -41,6 +41,9 @@ final class PassageLightingTest {
         }
         assertEquals(4, torches);
         assertFalse(PassageLighting.dark(8, 0));
+        assertTrue(PassageLighting.dark(PassageLighting.visibleSky(12, 11), 0));
+        assertFalse(PassageLighting.dark(PassageLighting.visibleSky(12, 3), 0));
+        assertFalse(PassageLighting.dark(PassageLighting.visibleSky(15, 11), 0));
         assertFalse(PassageLighting.dark(0, 12));
         assertTrue(PassageLighting.dark(2, 1));
     }

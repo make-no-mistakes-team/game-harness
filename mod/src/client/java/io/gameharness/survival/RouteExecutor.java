@@ -227,7 +227,8 @@ final class RouteExecutor {
         if (player == null || world == null) return false;
         BlockPos feet = player.getBlockPos();
         if (!lighting.canPlace(tick, feet) || !safeToLight(player)
-                || !PassageLighting.dark(world.getLightLevel(LightType.SKY, feet), world.getLightLevel(LightType.BLOCK, feet))
+                || !PassageLighting.dark(PassageLighting.visibleSky(world.getLightLevel(LightType.SKY, feet),
+                    world.getAmbientDarkness()), world.getLightLevel(LightType.BLOCK, feet))
                 || !world.getBlockState(feet).isAir()) return false;
         int slot = motor.findHotbarItem(Items.TORCH);
         if (slot < 0) return false;

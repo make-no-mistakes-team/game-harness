@@ -86,7 +86,7 @@ interface LiveState extends TravelSightings {
   inventorySpace?: { freeSlots: number; cluttered: boolean };
   nearbyFluids?: Record<string, unknown>;
   spatial?: Record<string, unknown>;
-  caves?: Record<string, unknown>;
+  caves?: Record<string, unknown> & {nearestEntrance?: { x: number; y: number; z: number; ageTicks: number }};
   portal?: Record<string, unknown> & {
     casting?: { ready: boolean; validSite: boolean; inProgress: boolean; canPrepare?: boolean };
     frame?: { ready: boolean; validSite: boolean; inProgress: boolean };
@@ -739,7 +739,7 @@ export function composeMacroStrategist(options: StrategistOptions,
   }
 
   async function callModel(st: LiveState, buffer: WorkBuffer, travel: ReturnType<JourneyReview["assess"]>,
-                           preparingTail: boolean, urgent: boolean) {
+                           preparingTail: boolean, urgent: boolean, discoveries: ReturnType<JourneyReview["discoveries"]>) {
     const view = memory.view();
     const article = guide?.view();
     const reference = article?.status === "pending" || guide?.pending() ? article ?? null : null;
@@ -770,6 +770,8 @@ export function composeMacroStrategist(options: StrategistOptions,
       parts.push("Urgent hunger with no funded first meal. Authorize a realistic way to get food or fuel before further travel.");
     if (st.combat?.shelterWarranted === false && (st.combat.visibleThreatCount || st.combat.occludedThreatCount))
       parts.push("Emergency shelter is unavailable here. The player can still defend itself. Choose useful work for when the way is safe.");
+    if (discoveries.some(seen => seen.kind === "cave_entrance"))
+      parts.push("A recently sighted opening is near this route. Compare its approach with the cost of continuing past it. See caves.nearestEntrance. A shadow is only a lead.");
     if (st.macroLoopAlert?.active)
       parts.push("Consider a materially different approach. Check what changed since each failed attempt here.");
     if (st.stallAlert?.active && st.effort)
@@ -1056,7 +1058,7 @@ export function composeMacroStrategist(options: StrategistOptions,
           lastRequestAt = now;
           if (visibleHostiles > 0) lastHostileRequestAt = now;
           const before = plansPublished;
-          await callModel(st, buffer, travel, prefetch, urgent);
+          await callModel(st, buffer, travel, prefetch, urgent, discoveries);
           lastReplyAt = Date.now();
           // Only the actor can confirm that a response addressed this
           // decision. An in-flight query, rejection or stale reply cannot.

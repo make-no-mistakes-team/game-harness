@@ -34,6 +34,12 @@ final class PassageLighting {
 
     enum Pickup { NONE, BREAK, WAIT, COLLECTED }
 
+    static int visibleSky(int sky, int ambientDarkness) {
+        // Raw skylight is also 15 at midnight in the open. Account for
+        // actual daylight at a shaded entrance without lighting an open plain.
+        return sky == 15 ? sky : Math.max(0, sky - ambientDarkness);
+    }
+
     static boolean dark(int sky, int block) {
         // A stair advances horizontally and vertically. A light level of
         // two at our feet leaves the wall ahead dark for the next three cuts.

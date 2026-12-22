@@ -51,7 +51,7 @@ final class CaveExplorer {
         int minSeenY;
         boolean ravineLike;
         boolean exhausted;
-        int discoveredTick;
+        int lastSeenTick;
         int exhaustedTick = -1;
         int seenCount = 1;
 
@@ -59,7 +59,7 @@ final class CaveExplorer {
             this.pos = pos.toImmutable();
             this.minSeenY = minSeenY;
             this.ravineLike = ravineLike;
-            this.discoveredTick = tick;
+            this.lastSeenTick = tick;
         }
     }
 
@@ -363,7 +363,7 @@ final class CaveExplorer {
                 || (playerOnSurface && s.skyLight() <= 10 && pos.getY() <= playerFeet.getY() + 6 && pos.getY() >= playerFeet.getY() - 28);
             if (!isSurfaceEntrance) continue;
             if (visitedSectors.contains(sectorKey(pos))) continue;
-            registerEntrance(pos, s.minFloorY(), s.ravineLike(), currentTick);
+            registerEntrance(pos, s.minFloorY(), s.ravineLike(), s.tick());
         }
     }
 
@@ -384,7 +384,12 @@ final class CaveExplorer {
             }
         }
         if (nearest != null) {
-            nearest.seenCount++;
+            // A cache poll isn't a second sighting. Preserve the witness's
+            // original time through an occlusion and across merged samples.
+            if (currentTick > nearest.lastSeenTick) {
+                nearest.seenCount++;
+                nearest.lastSeenTick = currentTick;
+            }
             if (minFloorY < nearest.minSeenY) nearest.minSeenY = minFloorY;
             if (ravineLike) nearest.ravineLike = true;
             return;

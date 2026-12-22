@@ -26,6 +26,8 @@ interface TrailSample extends TravelSightings {
   activeTask: { id?: string; kind: string; target: string } | null;
   queuedTasks: { kind: string }[];
   environment?: Record<string, unknown>;
+  caves?: {nearestEntrance?: Position & {ageTicks: number}};
+  fieldWork?: { kind: string; target: string }[];
   combat?: { foodCount?: number; rawMeat?: number };
   portal?: {
     active?: unknown;
@@ -171,6 +173,18 @@ export class JourneyReview {
       } else if (near && ["stronghold_clue", "spawner", "end_portal_frame"].includes(point.kind)) {
         found.push({ kind: point.kind, x: point.x, y: point.y, z: point.z, visible: true, near, tick });
       }
+    }
+    // A real opening can disappear from sight during a single order
+    // response. Let the model compare its location with the current trip.
+    const mouth = state.caves?.nearestEntrance;
+    if (state.dimension === "minecraft:overworld" && state.activeTask?.kind === "explore"
+        && state.environment?.onSurface && state.tools?.stable && state.tools.pickUses > 0
+        && (state.fieldWork?.some(rule => rule.kind === "mine_ore" && ["iron", "coal"].includes(rule.target))
+          || ["explore", "surface"].includes(state.activeTask.target) || state.activeTask.target.startsWith("seek:"))
+        && mouth && mouth.ageTicks >= 0 && mouth.ageTicks <= 100) {
+      const point = {x: mouth.x, y: mouth.y, z: mouth.z};
+      const d = distance(state, point);
+      if (d <= 48) found.push({ ...point, kind: "cave_entrance", visible: true, near: d <= 16, tick });
     }
     const cues = state.environment?.audioCues;
     if (trader(state) && state.activeTask?.kind !== "barter")

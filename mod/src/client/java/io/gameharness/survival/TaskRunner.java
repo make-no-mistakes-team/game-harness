@@ -1949,7 +1949,8 @@ final class TaskRunner {
                 || player.hurtTime > 0 || FoodRecovery.critical(player.getHealth(), player.getHungerManager().getFoodLevel())
                 || perception.isCombatFlowActive() || reflexes.flood.near(player.getBlockPos())
                 || !perception.visibleHostiles().isEmpty() || perception.hasIncomingArrow()
-                || !PassageLighting.lightRoute(active, world.getLightLevel(net.minecraft.world.LightType.SKY, player.getBlockPos()),
+                || !PassageLighting.lightRoute(active, PassageLighting.visibleSky(
+                    world.getLightLevel(net.minecraft.world.LightType.SKY, player.getBlockPos()), world.getAmbientDarkness()),
                     world.getLightLevel(net.minecraft.world.LightType.BLOCK, player.getBlockPos()))) return false;
         int torches = PassageLighting.carried(player.getInventory());
         boolean woodNext = queue.peekFirst() != null && queue.peekFirst().kind() == TaskKind.GATHER_WOOD;

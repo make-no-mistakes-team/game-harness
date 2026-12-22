@@ -497,6 +497,7 @@ final class StrategistBridge {
                 ne.addProperty("dist", Math.round(Math.sqrt(nearestEnt.pos.getSquaredDistance(feet))));
                 ne.addProperty("ravineLike", nearestEnt.ravineLike);
                 ne.addProperty("minSeenY", nearestEnt.minSeenY);
+                ne.addProperty("ageTicks", Math.max(0, tick - nearestEnt.lastSeenTick));
                 cObj.add("nearestEntrance", ne);
             }
             List<CaveExplorer.DugStaircase> shafts = caves.dugStaircases();

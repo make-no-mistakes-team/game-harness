@@ -700,7 +700,9 @@ final class Motor {
         double dx = target.x - player.getX(), dz = target.z - player.getZ();
         double horiz = Math.hypot(dx, dz);
         float desiredYaw = (float) (Math.toDegrees(Math.atan2(dz, dx)) - 90.0);
-        if (steerLook && horiz >= .85) {
+        // Let the camera recognize a continuing stride across a close
+        // waypoint. Only followCourse may renew a look below .85 blocks.
+        if (steerLook && horiz > 0) {
             double dy = target.y - player.getY();
             float desiredPitch = gradePitch(dy * Math.min(1, 4 / horiz));
             lookAlongTravel(desiredYaw, desiredPitch, horiz);

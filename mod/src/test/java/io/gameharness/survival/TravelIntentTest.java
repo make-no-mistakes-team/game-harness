@@ -7,6 +7,25 @@ import net.minecraft.util.math.Vec3d;
 import org.junit.jupiter.api.Test;
 
 final class TravelIntentTest {
+    @Test void nearWaypointCannotRenewAcrossAWeaponTurnOrAControlGap() {
+        for (var mode : Motor.LookMode.values()) {
+            var m = new CameraMotion();
+            var p = Vec3d.ZERO;
+            m.observe(p, 0);
+            assertTrue(m.followCourse(p, 0, 0, 90, 8, 1.1, false, 1, 41));
+            m.aim(0, 0, m.travelYaw, m.travelPitch, Motor.LookMode.NORMAL, true, 1, 41);
+            assertTrue(m.followCourse(p.add(-.2, 0, 0), 0, 0, 90, 8, .7, false, 2, 42));
+            assertEquals(0, m.travelYaw, "a short step cannot start a side turn");
+            m.aim(0, 0, -60, -8, mode, false, 2, 43);
+            assertFalse(m.followCourse(p.add(-.4, 0, 0), 0, 0, 90, 8, .4, false, 3, 44));
+            m.releaseUnclaimedTravel(3);
+            assertEquals(-60, m.targetYaw);
+            assertTrue(m.active);
+            m.stop();
+            assertFalse(m.followCourse(p.add(-.6, 0, 0), 0, 0, 90, 8, .3, false, 4, 45));
+        }
+    }
+
     @Test void shortWaypointsCanConfirmAReturnWithoutResettingEveryStride() {
         for (double[] cadence : new double[][]{{.05}, {.05, .003, .027, .004}, {1. / 60}, {1. / 144}}) {
             for (float direction : new float[]{-1, 1}) {

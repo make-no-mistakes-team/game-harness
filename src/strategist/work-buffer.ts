@@ -96,6 +96,8 @@ function outstanding(work: Target, state: Snapshot) {
 // Estimate the time a queued order can cover, never remove it. Material
 // already in the pack might still be spent before its check runs.
 function addsWork(order: Order, earlier: Order[], state: Snapshot) {
+  // An approaching Fletcher may have no arrow offer at all.
+  if (order.kind === "trade") return false;
   if (container(order)) {
     if (order.knownEmpty) return false;
     return !earlier.some(other => container(other)

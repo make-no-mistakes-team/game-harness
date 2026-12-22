@@ -44,6 +44,9 @@ const operation = z.union([
     blocks: z.int().min(0).max(512).describe("Net travel, 0–512 blocks.") }),
   z.strictObject({ outcome: z.literal("supply"), by: z.enum(["gather","craft","smelt"]), item: id, stock, at }),
   z.strictObject({ outcome: z.literal("supply"), pickup: id, gain: stock, at }),
+  z.strictObject({ outcome: z.literal("supply"), buy: z.literal("arrow"), stock: z.int().min(1).max(128).describe("Carry 1–128 arrows in total."), at,
+    maxEmeralds: smallCount(1, 8).describe("Total emeralds to spend, including any earned in the same visit."),
+    maxSticks: z.int().min(0).max(256).describe("Spare sticks to sell only if needed, 0–256. Zero buys with carried emeralds only.") }),
   z.strictObject({ outcome: z.literal("supply"), freeSlots: smallCount(1, 36) }),
   z.strictObject({ outcome: z.literal("supply"), recover: z.literal("last_death"), at }),
   z.strictObject({ outcome: z.literal("engage"), hunt: id, gain: stock, at }),
@@ -89,6 +92,7 @@ function physical(result: Result) {
       return skill("explore", "seek:" + (result.terrain === "here" ? "" : result.terrain + ":") + result.purpose.trim(),
         result.blocks, result.bearing);
     case "supply": {
+      if ("buy" in result) return skill("trade", `arrow:${result.maxEmeralds}:${result.maxSticks}`, result.stock, result.at);
       if ("freeSlots" in result) return skill("clear_inventory", "clutter", result.freeSlots);
       if ("recover" in result) return skill("recover_items", result.recover, 1, result.at);
       if ("pickup" in result) return skill("collect_drops", result.pickup, result.gain, result.at);

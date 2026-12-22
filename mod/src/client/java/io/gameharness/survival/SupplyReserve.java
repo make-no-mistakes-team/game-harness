@@ -36,6 +36,11 @@ final class SupplyReserve {
         boolean coal = item == Items.COAL || item == Items.CHARCOAL;
         int n = Math.max(1, task.count());
         switch (task.kind()) {
+            case TRADE -> {
+                if (item != Items.STICK && item != Items.EMERALD) return;
+                var limit = FletcherMenu.Budget.parse(task.target(), task.count());
+                if (limit != null) owed += item == Items.STICK ? limit.maxSticks() : limit.maxEmeralds();
+            }
             case USE_ITEM, PLACE_BLOCK -> {
                 if (target.equals(id)) owed++;
             }

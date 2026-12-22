@@ -81,13 +81,26 @@ test("all six outcome families retain all original physical skills and distingui
     ["sleep",1,{outcome:"use",sleep:"portable"}],
     ["camp",2,{outcome:"use",camp:"smelt",batch:2}],
     ["barter",7,{outcome:"use",barter:"piglin",maxIngots:7,at}],
+    ["trade",48,{outcome:"supply",buy:"arrow",stock:48,maxEmeralds:3,maxSticks:96,at}],
   ];
-  expect(new Set(cases.map(([kind])=>kind)).size).toBe(29);
+  expect(new Set(cases.map(([kind])=>kind)).size).toBe(30);
   for (const [kind,count,result] of cases) {
     const sample = {...submission({}), tasks:[order(result)]};
     expect(validators.safeParse(sample).success).toBe(true);
     expect(ok(parse(sample)).tasks[0]).toMatchObject({kind,count});
   }
+});
+
+test("one Fletcher order preserves both limits and never becomes a standing purchase", () => {
+  const result = {outcome:"supply",buy:"arrow",stock:32,maxEmeralds:2,maxSticks:0,at};
+  const task = (patch:object) => parse({tasks:[order({...result,...patch})]});
+  expect(ok(task({})).tasks[0]).toMatchObject({kind:"trade",target:"arrow:2:0",count:32,...at});
+  expect(ok(task({maxSticks:64,at:null})).tasks[0]).toMatchObject({target:"arrow:2:64",x:null,y:null,z:null});
+  for (const patch of [{buy:"bow"},{stock:0},{stock:129},{maxSticks:undefined},{maxSticks:-1},{maxSticks:257},
+      {maxEmeralds:undefined},{maxEmeralds:0},{maxEmeralds:9},{maxEmeralds:1.5}]) {
+    expect(typeof task(patch)).toBe("string");
+  }
+  expect(typeof parse({tasks:[],fieldWork:[{when:"nearby",result:{...result,at:null}}]},true)).toBe("string");
 });
 
 test("Eye search budgets are explicit and cannot become standing field work or change a single throw", () => {

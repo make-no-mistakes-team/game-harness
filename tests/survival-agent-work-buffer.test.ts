@@ -408,3 +408,11 @@ test("prepare a successor while the current lava survey still has a reply's wort
     expect(w.inspect({...survey(54),activeTask:{...survey(54).activeTask,count:0}}).handoff).toBeUndefined();
   }
 });
+
+test("a future merchant visit does not guarantee independent work before the offers are visible", () => {
+  const window = new PlanningWindow();
+  const trade = { source: "model", id: "buy", kind: "trade", target: "arrow:2:0", count: 32 };
+  const buffer = window.inspect({ ...start, queuedTasks: [trade], inventory: { emerald: 2 } });
+  expect(buffer.orders).toBe(2);
+  expect(buffer.state).toBe("uncovered");
+});

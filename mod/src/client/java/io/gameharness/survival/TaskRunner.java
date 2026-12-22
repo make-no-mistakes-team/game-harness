@@ -67,6 +67,7 @@ final class TaskRunner {
         SLEEP,
         CAMP,
         BARTER,
+        TRADE,
         ENGAGE,
         SEARCH_ROOMS,
         EYE
@@ -110,6 +111,7 @@ final class TaskRunner {
     private final StrongholdDescent stronghold = new StrongholdDescent();
     final RangedSkill ranged;
     private PiglinBarter barter;
+    private FletcherTrade trade;
     private FurnaceBatch.FirstLoad firstLoad = new FurnaceBatch.FirstLoad();
     private int nextEquipTick;
     private boolean equippingArmor;
@@ -409,6 +411,7 @@ final class TaskRunner {
         stronghold.reset();
         ranged.reset();
         barter = null;
+        trade = null;
         route.memory().reset();
         stairApproach.clear();
         travelWatch.reset();
@@ -897,6 +900,7 @@ final class TaskRunner {
     /** The scheduler invokes this only after accepting the supersession. */
     void revokeEffects(int tick) {
         camp.retire(tick);
+        if (trade != null) trade.interrupt();
         foodRecovery.releasePreparation();
         pendingDropSlots = null;
         pendingPocket = null;
@@ -1053,7 +1057,7 @@ final class TaskRunner {
     }
 
     boolean inventorySettled() {
-        return !autoTorchSessionActive && gui.workspaceSettled();
+        return !autoTorchSessionActive && (trade == null || !trade.committed()) && gui.workspaceSettled();
     }
 
     /** Keep an input in flight, not the unrelated task that happened to issue it.
@@ -1062,7 +1066,7 @@ final class TaskRunner {
     private boolean mustFinishAction(int tick) {
         return finishingLanding() || gui.isBusy() || pendingDropSlots != null || pendingUse != null || furnacePickup != null || chestVisit != null
             || ledgeCut != null && tick < ledgeCutUntil
-            || barter != null && barter.committed()
+            || barter != null && barter.committed() || trade != null && trade.committed()
             || eyes.committed() || camp.settling() || smeltCommitted() || passageCommitted() || route.isMidPillar() || route.isMidBridge()
             || crossing.active() || course.swimming() || descent.isActivelyDescending() || !portal.canPause()
             || miningFace.working(tick) || committedOreWork() || foodRecoveryCommitted()
@@ -1426,6 +1430,7 @@ final class TaskRunner {
         }
         observePrey(player, tick);
         if (safetyActive && barter != null) barter.interrupt(player);
+        if (safetyActive && trade != null) trade.interrupt();
         if (safetyActive && !changingPlan && loot != null && loot.owner == combatOrder()) {
             // The reflex can do the whole fight before the first task tick.
             loot.defense(tick);
@@ -1547,11 +1552,15 @@ final class TaskRunner {
         // Consume a visit before generic menu cleanup, new jobs or plan release.
         // The successful transfer usually closed its screen on the previous tick.
         if (chestVisit != null && tickChestVisit(player, currentTick)) return;
+        if (trade != null && trade.committed() && !gui.isBusy()) {
+            tickTrade(player, currentTick);
+            return;
+        }
 
         // 0. If GUI hands are currently active (crafting/furnace/hotbar swap/inventory triage), let GUI finish smoothly!
         if (gui.isBusy()) {
             gui.tick();
-            statusText = "using inventory/workstation";
+            statusText = trade == null ? "using inventory/workstation" : trade.status();
             return;
         }
         if (gui.finishedDiscard() && !clearedThisTask) gui.acknowledgeDone();
@@ -1631,7 +1640,7 @@ final class TaskRunner {
         }
         releaseEncounterRoute();
         boolean handlingItem = packing != null || active != null && switch (active.kind()) {
-            case USE_ITEM, FILL_WATER, INTERACT_BLOCK, CLEAR_BLOCK, CLEAR_INVENTORY, COLLECT_DROPS, BARTER, ENGAGE, EYE -> true;
+            case USE_ITEM, FILL_WATER, INTERACT_BLOCK, CLEAR_BLOCK, CLEAR_INVENTORY, COLLECT_DROPS, BARTER, TRADE, ENGAGE, EYE -> true;
             default -> false;
         };
         if (fast.current() == null && !handlingItem && currentTick >= nextEquipTick && client.currentScreen == null && !motor.isMining()
@@ -1950,6 +1959,11 @@ final class TaskRunner {
                 exploreHeadingRad = pickBestDryHeading(player, world, exploreHeadingRad + Math.PI * 0.72, true);
                 exploreFallbackUntilTick = currentTick + 90;
             }
+        }
+
+        if (active.kind() == TaskKind.TRADE) {
+            tickTrade(player, currentTick);
+            return;
         }
 
         if (active.kind() == TaskKind.BARTER) {
@@ -9601,6 +9615,18 @@ final class TaskRunner {
         statusText = "entering " + active.target();
     }
 
+    private void tickTrade(ClientPlayerEntity player, int tick) {
+        if (trade == null) {
+            var owner = active;
+            trade = new FletcherTrade(client, motor, perception, gui, owner, this::dryApproach,
+                () -> active == owner && !dispatchStopped && !changingPlan && safeForFood(player, lastTick),
+                (item, held) -> SupplyReserve.free(item, held, null, queue, player.getInventory()));
+        }
+        String outcome = trade.tick(player, tick);
+        statusText = trade.status();
+        if (outcome != null) finishActive(outcome, statusText, tick);
+    }
+
     private boolean tickChestVisit(ClientPlayerEntity player, int tick) {
         ChestVisit visit = chestVisit;
         if (changingPlan || active != visit.owner) visit.cancel("container order retired");
@@ -13856,6 +13882,10 @@ final class TaskRunner {
         if (barter != null) {
             detail = barter.report(detail);
             barter = null;
+        }
+        if (trade != null) {
+            detail = trade.report(detail);
+            trade = null;
         }
         if (loot != null && active == loot.owner && !queue.contains(active)) loot = null;
         pendingDropSlots = null;

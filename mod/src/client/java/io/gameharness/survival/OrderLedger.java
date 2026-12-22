@@ -97,7 +97,7 @@ final class OrderLedger {
 
     private static boolean individual(Task task) {
         return switch (task.kind()) {
-            case EYE, USE_ITEM, INTERACT_BLOCK, PLACE_BLOCK, CLEAR_BLOCK, CAMP, ENGAGE, BARTER,
+            case EYE, USE_ITEM, INTERACT_BLOCK, PLACE_BLOCK, CLEAR_BLOCK, CAMP, ENGAGE, BARTER, TRADE,
                  HUNT_ENTITY, COLLECT_DROPS, BUILD_SHELTER -> true;
             default -> false;
         };
@@ -115,6 +115,7 @@ final class OrderLedger {
     private static boolean sameAction(Task a, Task b) {
         // Changing the reserve cannot turn a delayed duplicate into another search.
         if (EyeSearch.searching(a) && EyeSearch.searching(b) || EndActivation.overlap(a, b)) return true;
+        if (a.kind() == TaskKind.TRADE && b.kind() == TaskKind.TRADE) return true;
         return a.kind() == b.kind()
             && VanillaRecipeCatalog.stripNamespace(a.target()).equalsIgnoreCase(VanillaRecipeCatalog.stripNamespace(b.target()))
             && (Objects.equals(a.pos(), b.pos()) || a.kind() == TaskKind.BARTER
@@ -244,12 +245,14 @@ final class OrderLedger {
                         || live.stream().anyMatch(t -> EndActivation.overlap(t, task))
                             && !(replace && prefix && resumeIndex(live, task) >= 0)) {
                     reason = "review existing frame use before another activation";
-                } else if (task.kind() == TaskKind.BARTER && (pending.stream().anyMatch(t -> t.kind() == TaskKind.BARTER)
-                        || live.stream().anyMatch(t -> t.kind() == TaskKind.BARTER)
+                } else if ((task.kind() == TaskKind.BARTER || task.kind() == TaskKind.TRADE)
+                        && (pending.stream().anyMatch(t -> t.kind() == task.kind())
+                        || live.stream().anyMatch(t -> t.kind() == task.kind())
                             && !(replace && prefix && resumeIndex(live, task) >= 0))) {
                     // A revised sighting, interrupted order or queued retry must
                     // never open another budget before seeing the first result.
-                    reason = "review existing barter before offering more gold";
+                    reason = task.kind() == TaskKind.TRADE ? "review the Fletcher receipt before another purchase"
+                        : "review existing barter before offering more gold";
                 } else if (owner != null && sameAction(owner, task) && !continuingAction) {
                     // A replacement may retain the active order and explicitly
                     // authorize another ordinal. Appending a possible retry is ambiguous.

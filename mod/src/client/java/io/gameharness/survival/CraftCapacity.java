@@ -9,6 +9,7 @@ import net.minecraft.item.ItemStack;
 import net.minecraft.item.Items;
 import net.minecraft.registry.Registries;
 import net.minecraft.screen.AbstractCraftingScreenHandler;
+import net.minecraft.screen.MerchantScreenHandler;
 import net.minecraft.screen.ScreenHandler;
 import net.minecraft.screen.slot.Slot;
 
@@ -65,6 +66,12 @@ final class CraftCapacity {
     private boolean returnContents(ScreenHandler handler) {
         var cursor = handler.getCursorStack();
         if (!cursor.isEmpty() && !store(cursor, cursor.getCount())) return false;
+        if (handler instanceof MerchantScreenHandler) {
+            for (int i = 0; i < 2; i++) {
+                var payment = handler.getSlot(i).getStack();
+                if (!store(payment, payment.getCount())) return false;
+            }
+        }
         if (handler instanceof AbstractCraftingScreenHandler grid) {
             for (Slot slot : grid.getInputSlots()) {
                 if (slot.hasStack() && !store(slot.getStack(), slot.getStack().getCount())) return false;

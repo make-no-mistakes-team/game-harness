@@ -320,6 +320,8 @@ final class StrategistBridge {
         var enderman = EndermanHunt.calmSighting(player, perception);
         if (enderman != null) env.add("calmEnderman", enderman);
         env.add("nearbyPiglins", PiglinBarter.nearby(player, perception));
+        var fletchers = FletcherTrade.nearby(player, perception);
+        if (!fletchers.isEmpty()) env.add("nearbyFletchers", fletchers);
         env.addProperty("visibleDrops", perception.visibleDrops().size());
         JsonArray nearbyDrops = new JsonArray();
         for (var drop : perception.visibleDrops()) {
@@ -927,6 +929,7 @@ final class StrategistBridge {
                 || kind == TaskRunner.TaskKind.SEARCH_ROOMS && (conditional || !noPos || count != 1
                     || !StrongholdRooms.validTarget(target))
                 || kind == TaskRunner.TaskKind.CLEAR_BLOCK && (noPos || count != 1)
+                || kind == TaskRunner.TaskKind.TRADE && (conditional || FletcherMenu.Budget.parse(target, count) == null)
                 || kind == TaskRunner.TaskKind.BARTER && (!"piglin".equals(target) || count < 1 || count > 64))
             throw new IllegalArgumentException();
         return new TaskRunner.Task(id, kind, target, count, pos, safeMode == null || safeMode,

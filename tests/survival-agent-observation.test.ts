@@ -361,3 +361,18 @@ test("requesting a longer list keeps the plan and paginates without enlarging th
   if (!view || "error" in view) throw Error("missing reading");
   expect(view.results[0]?.rows).toHaveLength(8);
 });
+
+test("visible Fletchers are watchable leads without inferred offers", () => {
+  const m = new ObservationMemory();
+  m.observe(state(1));
+  m.accept(m.view(), ask({ watches: [{ ...contact, subject: "fletcher" }] }));
+  m.observe({ ...state(8), environment: { nearbyFletchers: [
+    { x: 8, y: 64, z: 2, distance: 3, reachable: true, offers: ["untrusted"] },
+  ] } });
+  expect(m.view().notices[0]).toMatchObject({ firstTick: 8, current: "visible" });
+  const result = read(m, { view: "encounters", subject: "fletcher" }).results[0];
+  expect(result?.rows?.[0]).toMatchObject({ subject: "fletcher", outcome: "visible", pos: [8,64,2] });
+  expect(result?.rows?.[0]?.details).toEqual({ type: "trader", dist: 3, reachable: true });
+  m.observe(state(9));
+  expect(m.view().notices[0]?.current).not.toBe("visible");
+});

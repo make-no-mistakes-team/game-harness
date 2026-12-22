@@ -3,6 +3,7 @@ package io.gameharness.survival;
 import com.google.gson.JsonObject;
 import io.gameharness.survival.mixin.AgentHandledScreenAccess;
 import io.gameharness.survival.mixin.AgentKeyboardAccess;
+import io.gameharness.survival.mixin.AgentMerchantAccess;
 import io.gameharness.survival.mixin.AgentMouseAccess;
 import java.util.ArrayDeque;
 import java.util.ArrayList;
@@ -21,6 +22,7 @@ import net.minecraft.client.gui.screen.ingame.FurnaceScreen;
 import net.minecraft.client.gui.screen.ingame.GenericContainerScreen;
 import net.minecraft.client.gui.screen.ingame.HandledScreen;
 import net.minecraft.client.gui.screen.ingame.InventoryScreen;
+import net.minecraft.client.gui.screen.ingame.MerchantScreen;
 import net.minecraft.client.gui.widget.ButtonWidget;
 import net.minecraft.client.network.ClientPlayerEntity;
 import net.minecraft.client.util.Window;
@@ -384,6 +386,9 @@ final class GuiHands {
     private FurnaceBatch.Load furnaceLoad;
     private FurnaceBatch furnaceTake;
     private ChestVisit loot;
+    private FletcherMenu merchant;
+    private FletcherMenu.Quote offer;
+    private boolean selectingOffer;
     private List<InventoryTriage.Discard> pendingDropSlots;
     private boolean discarding;
     final InventoryTriage.DiscardMemory discarded = new InventoryTriage.DiscardMemory();
@@ -419,7 +424,7 @@ final class GuiHands {
     boolean stockSettled() {
         if (isBusy() || client == null || client.player == null) return false;
         var handler = client.player.currentScreenHandler;
-        if (!handler.getCursorStack().isEmpty()) return false;
+        if (!handler.getCursorStack().isEmpty() || handler instanceof net.minecraft.screen.MerchantScreenHandler) return false;
         if (handler instanceof AbstractCraftingScreenHandler grid)
             for (Slot slot : grid.getInputSlots()) if (slot.hasStack()) return false;
         return true;
@@ -435,7 +440,9 @@ final class GuiHands {
             out.addProperty("cursor", Registries.ITEM.getId(cursor.getItem()).getPath());
             out.addProperty("count", cursor.getCount());
         }
-        if (camp != null) {
+        if (merchant != null) {
+            merchant.describe(out);
+        } else if (camp != null) {
             out.addProperty("operation", camp.mode.name().toLowerCase(java.util.Locale.ROOT));
             out.addProperty("moved", camp.moved());
         } else if (furnaceItem != null) {
@@ -611,6 +618,9 @@ final class GuiHands {
         furnaceTake = null;
         if (loot != null) loot.cancel("container transfer interrupted");
         loot = null;
+        merchant = null;
+        offer = null;
+        selectingOffer = false;
         pendingDropSlots = null;
         discarding = false;
         recoveryScreen = null;
@@ -847,6 +857,18 @@ final class GuiHands {
         }
         return true;
     }
+
+    boolean startTrade(FletcherMenu trade) {
+        if (isBusy() || !(client.currentScreen instanceof MerchantScreen screen)
+                || screen.getScreenHandler() != trade.handler || client.player.currentScreenHandler != trade.handler) return false;
+        clearState();
+        merchant = trade;
+        closeWhenDone = true;
+        beginJob();
+        return true;
+    }
+
+    boolean trading(FletcherMenu trade) { return merchant != null && merchant == trade; }
 
     boolean startLootOpenContainer(ChestVisit visit, int tick) {
         if (isBusy() || !(client.currentScreen instanceof GenericContainerScreen screen)
@@ -1141,6 +1163,8 @@ final class GuiHands {
                     waitUntilNs = System.nanoTime() + randMs(90, 140);
                     screenOpenedBeatPending = false;
                 }
+            } else if (merchant != null) {
+                tickMerchant((MerchantScreen) screen);
             } else if (camp != null) {
                 tickCampTransfer();
             } else if (pendingSwap) {
@@ -1208,6 +1232,92 @@ final class GuiHands {
                 return;
             }
         }
+    }
+
+    // Vanilla 1.21.4 renders up to seven 88x20 rows at (5,18).
+    // Only hit-testable rows on the current page can authorize a trade.
+    private static ButtonWidget offerButton(MerchantScreen screen, int row) {
+        var layout = (AgentHandledScreenAccess) screen;
+        for (var child : Screens.getButtons(screen)) {
+            if (child instanceof ButtonWidget b && b.visible && b.active
+                    && b.getX() == layout.agent$x() + 5 && b.getY() == layout.agent$y() + 18 + 20 * row
+                    && b.getWidth() == 88 && b.getHeight() == 20) return b;
+        }
+        return null;
+    }
+
+    static FletcherMenu.Page page(MerchantScreen screen) {
+        var list = (AgentMerchantAccess) screen;
+        int rows = 0;
+        while (rows < 7 && offerButton(screen, rows) != null) rows++;
+        return new FletcherMenu.Page(list.agent$firstOffer(), rows, list.agent$selectedOffer());
+    }
+
+    private void tickMerchant(MerchantScreen screen) {
+        long now = System.nanoTime();
+        if (selectingOffer || now < waitUntilNs || now < closeAfterNs) return;
+        var page = page(screen);
+        if (!merchant.synced() || page.rows() == 0) {
+            if (jobTicks > 40) fail("merchant_offers_unavailable");
+            return;
+        }
+        if (!merchant.handler.getCursorStack().isEmpty()) {
+            if (!merchant.hasResult()) { fail("unexpected_trade_cursor"); return; }
+            stowing = GuiAction.stow(merchant.handler, owner.getInventory());
+            if (stowing == null) fail(CraftCapacity.FULL);
+            else actions.add(stowing);
+            return;
+        }
+        if (!merchant.confirm(false)) { fail("trade_unconfirmed"); return; }
+        if (closeAfterNs != 0) { finish(); return; }
+        offer = merchant.next(page);
+        if (offer == null) {
+            closeAfterNs = now + randMs(160, 230);
+        } else if (merchant.loaded(page, offer)) {
+            var slot = merchant.handler.getSlot(2);
+            actions.add(new GuiAction(slot, ClickKind.LEFT, slot.getStack().copy(), ItemStack.EMPTY));
+        } else {
+            selectingOffer = true;
+            pointer.reset();
+            if (screenOpenedBeatPending) waitUntilNs = now + randMs(110, 180);
+        }
+        screenOpenedBeatPending = false;
+    }
+
+    private void renderOffer(MerchantScreen screen, long now) {
+        var page = page(screen);
+        var button = offerButton(screen, offer.row() - page.first());
+        if (button == null) { fail("trade_row_changed"); return; }
+        Window win = client.getWindow();
+        double sx = (double) win.getWidth() / Math.max(1, win.getScaledWidth());
+        double sy = (double) win.getHeight() / Math.max(1, win.getScaledHeight());
+        if (sx <= 0 || sy <= 0) return;
+        var layout = (AgentHandledScreenAccess) screen;
+        double left = button.getX() + (button.getWidth() - 16) / 2d;
+        double top = button.getY() + (button.getHeight() - 16) / 2d;
+        if (!pointer.matches(left, top, 16, 16, sx, sy)) {
+            var result = merchant.handler.getSlot(2);
+            pointer.planTransfer(now, client.mouse.getX() / sx, client.mouse.getY() / sy,
+                left, top, sx, sy, layout.agent$x() + result.x + 8, layout.agent$y() + result.y + 8,
+                openingReach ? AgentGuiPointer.Reach.OPEN : AgentGuiPointer.Reach.NORMAL);
+            openingReach = false;
+        }
+        pointer.advance(now);
+        pointer.observe(now, pointer.x, pointer.y);
+        movePointerTo(pointer.x, pointer.y);
+        if (!pointer.ready() || !authorized || !selectingOffer || !checkJob()) return;
+        if (layout.agent$cursorDragging() || !button.isMouseOver(pointer.x, pointer.y)
+                || !page.equals(page(screen)) || !offer.equals(merchant.next(page))) {
+            fail("trade_offer_changed");
+            return;
+        }
+        // The visible button lets vanilla select the recipe and stage payment.
+        boolean pressed = screen.mouseClicked(pointer.x, pointer.y, GLFW_MOUSE_BUTTON_LEFT);
+        if (!authorized || !selectingOffer || !checkJob()) return;
+        screen.mouseReleased(pointer.x, pointer.y, GLFW_MOUSE_BUTTON_LEFT);
+        if (!pressed || !merchant.loaded(page(screen), offer)) { fail("trade_not_loaded"); return; }
+        selectingOffer = false;
+        waitUntilNs = now + randMs(88, 140);
     }
 
     private void tickCampTransfer() {
@@ -1294,6 +1404,10 @@ final class GuiHands {
         if (!checkJob() || !(menu instanceof HandledScreen<?> screen)) return;
         long now = System.nanoTime();
         if (now < waitUntilNs) return;
+        if (selectingOffer) {
+            renderOffer((MerchantScreen) screen, now);
+            return;
+        }
 
         if (activeAction == null) {
             activeAction = actions.poll();
@@ -1428,6 +1542,8 @@ final class GuiHands {
     }
 
     private boolean permitsClick(GuiAction action) {
+        if (merchant != null) return action == stowing || action.kind() == ClickKind.LEFT
+            && action.slot() == merchant.handler.getSlot(2) && merchant.take(page((MerchantScreen) menu), offer);
         if (camp != null) return camp.permits(action);
         if (furnaceHandler == null || furnaceCount == 0 || action.cursorCount() == 0 || action.slot().id >= 3)
             return true;

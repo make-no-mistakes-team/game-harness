@@ -337,6 +337,7 @@ export class ObservationIndex {
     for (const d of list(data(s.combat).threats)) add(d, d.kind, "hostile");
     add(data(env.calmEnderman), "enderman", "calm");
     for (const d of list(env.nearbyPiglins)) add(d, "piglin", "trader");
+    for (const d of list(env.nearbyFletchers)) add(d, "fletcher", "trader");
     for (const d of list(env.nearbyDrops)) add(d, d.item, "drop");
     for (const d of list(env.audioCues)) if (token(d.kind)) this.fact({ view: "encounters", kind: "sound",
       subject: String(d.kind), outcome: "heard", details: fields(d, "dir proximity ageSec") }, true);

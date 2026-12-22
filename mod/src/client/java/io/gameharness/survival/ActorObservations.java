@@ -137,8 +137,8 @@ final class ActorObservations {
     }
 
     private void living(ClientPlayerEntity player, LivingEntity entity, String type) {
-        contacts.visible(scope.tick(), entity.getId(), Registries.ENTITY_TYPE.getId(entity.getType()).getPath(),
-            type, entity.getPos(), player.getPos().distanceTo(entity.getPos()));
+        String subject = FletcherTrade.fletcher(entity) ? "fletcher" : Registries.ENTITY_TYPE.getId(entity.getType()).getPath();
+        contacts.visible(scope.tick(), entity.getId(), subject, type, entity.getPos(), player.getPos().distanceTo(entity.getPos()));
     }
 
     void landmark(BlockPos at, String subject, boolean present) {

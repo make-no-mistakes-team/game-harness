@@ -143,6 +143,9 @@ final class GroundPassageTest {
         assertEquals(0, TaskRunner.passageDeficit(paths, sight, null, START, bank, false, 1, pack, false, 0));
         for (int x = 1; x <= 5; x++)
             for (int y = -1; y <= 2; y++) see(START.east(x).up(y), Blocks.AIR);
+        assertEquals(0, TaskRunner.passageDeficit(paths, sight, null, START, bank, false, 1, pack, false, 0),
+            "a sighted block without a way onward does not justify a swap");
+        step(bank.east(), Blocks.STONE, Blocks.SNOW);
         assertEquals(4, TaskRunner.passageDeficit(paths, sight, null, START, bank, false, 1, pack, false, 0));
         assertEquals(0, TaskRunner.passageDeficit(paths, sight, null, START, bank, false, 5, pack, false, 0));
         assertTrue(paths.search(sight, null, START, Pathfinder.Goal.near(bank, 0),

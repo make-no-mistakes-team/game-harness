@@ -47,6 +47,7 @@ final class RouteExecutor {
     private int blocksBrokenCount;
     private Motor.PlacementHit bridgeHit;
     private Pathfinder.Step checkedBuild;
+    private boolean optionalCrossing;
 
     RouteExecutor(MinecraftClient client, Motor motor, Perception perception) {
         this.client = client;
@@ -106,6 +107,7 @@ final class RouteExecutor {
     }
 
     void setPlan(Pathfinder.Plan newPlan) {
+        optionalCrossing = false;
         updateCutProgress();
         lighting.release();
         pendingCut = null;
@@ -116,6 +118,11 @@ final class RouteExecutor {
         checkedBuild = null;
         this.stepIndex = 0;
         ticksOnStep = turnAllowance = 0;
+    }
+
+    void setSurfacePlan(Pathfinder.Plan path, boolean emergency) {
+        setPlan(path);
+        optionalCrossing = !emergency;
     }
 
     // Give the planner one chance to skirt newly witnessed danger. The
@@ -160,7 +167,13 @@ final class RouteExecutor {
         if (!hasPlan()) return null;
         var steps = plan.steps();
         int i = stepIndex;
-        if (steps.get(i).to().equals(feet)) i++;
+        // The ordinary arrival check may consume several flat strides.
+        // Recognize that same stance before it hands off to a placement.
+        int last = lastArrivableStep(steps);
+        for (int j = last; j >= i; j--) if (steps.get(j).to().equals(feet)) {
+            i = j + 1;
+            break;
+        }
         if (i == 0 || i >= steps.size() || i == stepIndex && ticksOnStep > 0) return null;
         var step = steps.get(i);
         if (step == checkedBuild || step.toPlace().isEmpty() || !step.from().equals(feet)) return null;
@@ -403,7 +416,13 @@ final class RouteExecutor {
                     }
                     continue;
                 }
-                int scaffoldSlot = motor.findHotbarScaffold();
+                var stock = optionalCrossing ? SurfaceCrossing.supply(player.getInventory(), false) : null;
+                if (stock != null && (stock.equipped() < remainingPlacements()
+                        || !SurfaceCrossing.fundedRoute(plan, perception))) {
+                    clear();
+                    return Status.STUCK;
+                }
+                int scaffoldSlot = stock == null ? motor.findHotbarScaffold() : stock.slot();
                 if (scaffoldSlot < 0) {
                     clear();
                     return Status.STUCK;
@@ -855,13 +874,17 @@ final class RouteExecutor {
         return step.kind() == Pathfinder.MoveKind.STEP_UP || step.kind() == Pathfinder.MoveKind.PLACE_STEP;
     }
 
-    private void advanceArrivedSteps(ClientPlayerEntity player, ClientWorld world, int currentTick) {
-        List<Pathfinder.Step> steps = plan.steps();
+    private int lastArrivableStep(List<Pathfinder.Step> steps) {
         // Check if we're already at a slightly later step along a pure walking segment
         int lookMax = afterRise(steps, stepIndex);
         while (flat(steps.get(stepIndex)) && lookMax < stepIndex + 2 && lookMax + 1 < steps.size()
                 && flat(steps.get(lookMax)) && flat(steps.get(lookMax + 1))) lookMax++;
-        for (int i = lookMax; i >= stepIndex; i--) {
+        return lookMax;
+    }
+
+    private void advanceArrivedSteps(ClientPlayerEntity player, ClientWorld world, int currentTick) {
+        List<Pathfinder.Step> steps = plan.steps();
+        for (int i = lastArrivableStep(steps); i >= stepIndex; i--) {
             Pathfinder.Step s = steps.get(i);
             // Never mark a PILLAR/BRIDGE step complete in mid-air before its scaffold block is actually placed!
             if (i == stepIndex && !allPlacementsSolid(world, s)) continue;

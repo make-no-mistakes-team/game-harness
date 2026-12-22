@@ -19,7 +19,7 @@ final class TerrainPassage {
     private double best;
     private BlockPos origin, destination;
     private boolean replanned, leavingCover;
-    private BlockPos exterior;
+    private BlockPos exterior, bypassedEntrance;
     private BlockPos checkedLanding;
     private int checkedAt;
     private int exteriorTick;
@@ -36,6 +36,7 @@ final class TerrainPassage {
     BlockPos target() { return destination; }
     void clear() {
         origin = destination = null;
+        bypassedEntrance = null;
         leavingCover = false;
     }
 
@@ -53,6 +54,42 @@ final class TerrainPassage {
         return exterior != null && tick - exteriorTick <= 160 && !feet.equals(exterior)
             && feet.getSquaredDistance(exterior) <= 16 * 16
             && feet.getY() >= exterior.getY() - 2 && feet.getY() <= exterior.getY() + 8;
+    }
+
+    // Two distant slopes can also be the sides of a low river bank. Check
+    // the actual tread on each side of the lip even while the rim is cached.
+    boolean openBank(BlockPos feet, int tick, boolean skyVisible, ShoreExit.Probe probe) {
+        if (!skyVisible || feet.getY() < 60 || !usableBank(feet, probe)) return false;
+        if (exterior != null && tick - exteriorTick <= 160 && feet.getSquaredDistance(exterior) <= 8
+                && ShoreExit.dry(exterior, probe) && ShoreExit.dry(feet, probe)) return true;
+        if (probe.at(feet.down()) == ShoreExit.Cell.WATER)
+            return probe.at(feet) == ShoreExit.Cell.OPEN && probe.at(feet.up()) == ShoreExit.Cell.OPEN;
+        if (!ShoreExit.dry(feet, probe)) return false;
+        for (var side : Direction.Type.HORIZONTAL) {
+            var adjacent = feet.offset(side);
+            if (probe.at(adjacent) == ShoreExit.Cell.WATER || probe.at(adjacent.down()) == ShoreExit.Cell.WATER)
+                return true;
+        }
+        return false;
+    }
+
+    // Reaching a dark landing can expose the next flight. Try a short,
+    // reversible rise along the requested bearing before retracing the pass.
+    Pathfinder.Plan leaveCover(Pathfinder paths, Perception sight, ClientPlayerEntity player,
+                              BlockPos feet, int tick, double bearing, SurfaceCourse course) {
+        if (!nearExterior(feet, tick)) return null;
+        if (gain(exterior, feet, bearing) >= 2 && course.allowsPassage(Vec3d.ofBottomCenter(feet), bearing, tick)) {
+            var rise = new UphillRoute().plan(paths, sight, player, feet, feet.getY() + 3,
+                Math.cos(bearing), Math.sin(bearing), false,
+                p -> gain(feet, p, bearing) >= -.5 && !course.revisits(p, tick));
+            if (useful(rise, feet, bearing) && !avoids(rise.bestNode(), tick)
+                    && ShoreExit.continuation(rise.bestNode(), bearing, p -> TaskRunner.terrainCell(sight.getObserved(p)))) {
+                begin(feet, rise.bestNode(), tick);
+                bypassedEntrance = exterior;
+                return rise;
+            }
+        }
+        return walkOut(paths, sight, player, feet, tick);
     }
 
     Pathfinder.Plan walkOut(Pathfinder paths, Perception sight, ClientPlayerEntity player,
@@ -77,6 +114,9 @@ final class TerrainPassage {
 
     /** A local touchdown isn't a new exit. Don't walk back across it on the next order. */
     void arrived(int tick) {
+        // A failed rise can still use the old way back. After touchdown,
+        // don't undo the climb just because the next tread is still dim.
+        if (exterior != null && exterior.equals(bypassedEntrance)) exterior = null;
         retire(origin, 9, true, tick);
         retire(destination, 9, true, tick);
         clear();
@@ -242,24 +282,30 @@ final class TerrainPassage {
         };
     }
 
-    // Thin snow or grass can hide the tread directly under it. Recheck
+    // Cover or a sighted lower bank can indicate a one-step descent. Recheck
     // only this adjacent one-step landing, never the columns beyond it.
     // The local check neither records hidden material nor prices a longer path.
     Pathfinder.Step coveredLanding(Perception sight, BlockPos feet, BlockPos site, Pathfinder.Step proposal,
                                     SurfaceCourse course, int tick, Function<BlockPos, BlockState> live) {
         if (proposal.kind() != Pathfinder.MoveKind.BRIDGE || !proposal.from().equals(feet)
-                || site.getY() > feet.getY() || feet.getManhattanDistance(proposal.to()) != 1) return null;
+                || feet.getManhattanDistance(proposal.to()) != 1) return null;
         var landing = proposal.to().down();
         if (landing.equals(checkedLanding) && tick - checkedAt < 40 || avoids(landing, tick)
                 || course.revisits(landing, tick) || landing.getSquaredDistance(site) >= feet.getSquaredDistance(site))
             return null;
         var cover = sight.getObserved(landing);
         double bearing = Math.atan2(landing.getZ() - feet.getZ(), landing.getX() - feet.getX());
-        if (!Pathfinder.dry(cover) || cover.isAir() || !cover.isReplaceable()
+        var beyond = landing.add(proposal.to().subtract(feet));
+        boolean runout = ShoreExit.dry(beyond, p -> TaskRunner.terrainCell(sight.getObserved(p)));
+        if (!Pathfinder.dry(cover) || !cover.isReplaceable()
+                || site.getY() > feet.getY() && !runout
+                || cover.isAir() && !runout && site.getY() != landing.getY()
                 || !Pathfinder.dry(sight.getObserved(landing.up())) || !Pathfinder.dry(sight.getObserved(landing.up(2)))
                 || !Perception.isSolidSupport(sight.getObserved(feet.down()))
-                || sight.getObserved(landing.down()) != null || !course.allowsPassage(Vec3d.ofBottomCenter(feet), bearing, tick)
+                || !course.allowsPassage(Vec3d.ofBottomCenter(feet), bearing, tick)
                 || Pathfinder.isAdjacentToOpenLavaDrop(sight, landing.getX(), landing.getY(), landing.getZ())) return null;
+        var support = sight.getObserved(landing.down());
+        if (support != null && !Perception.isSolidSupport(support)) return null;
         checkedLanding = landing;
         checkedAt = tick;
         if (live.apply(landing) != cover || !Pathfinder.dry(live.apply(landing.up()))

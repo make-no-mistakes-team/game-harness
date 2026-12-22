@@ -151,6 +151,11 @@ final class RoomTrail {
     // Follow only a complete witnessed connection. Never probe a dead end
     // simply because it points at a clue on the other side of a wall.
     Choice approach(BlockPos feet, Perception sight, java.util.function.Predicate<BlockPos> goal) {
+        return approach(feet, sight::remembered, p -> true, goal);
+    }
+
+    Choice approach(BlockPos feet, Function<BlockPos, BlockState> read,
+                    java.util.function.Predicate<BlockPos> allowed, java.util.function.Predicate<BlockPos> goal) {
         var seen = new HashSet<BlockPos>();
         var paths = new ArrayDeque<Node>();
         seen.add(feet);
@@ -159,9 +164,9 @@ final class RoomTrail {
             var n = paths.removeFirst();
             if (n.distance >= 24) break;
             for (var d : Direction.Type.HORIZONTAL) {
-                var step = edge(n.at, d, sight::remembered);
-                if (step == null || step.action != Action.WALK || door(sight.remembered(step.at))
-                        || refused.contains(new Edge(n.at, step.at)) || !seen.add(step.at)) continue;
+                var step = edge(n.at, d, read);
+                if (step == null || step.action != Action.WALK || door(read.apply(step.at))
+                        || refused.contains(new Edge(n.at, step.at)) || !allowed.test(step.at) || !seen.add(step.at)) continue;
                 var first = n.first == null ? step : n.first;
                 if (goal.test(step.at)) return new Choice(first, step.at, true);
                 paths.addLast(new Node(step.at, first, d, n.distance + 1, 0));

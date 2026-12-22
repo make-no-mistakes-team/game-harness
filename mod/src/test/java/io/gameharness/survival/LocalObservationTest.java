@@ -109,6 +109,55 @@ class LocalObservationTest {
         assertEquals("granted", receipts.getLast().id());
     }
 
+    @Test void aDelayedMasonryCheckMayReturnAlongACompleteSameVisitApproach() {
+        var idle = new LocalObservation();
+        idle.beginTick(0);
+        var sight = new Perception(null, false);
+        var start = new BlockPos(-12, 21, -32);
+        var corner = start.east(3);
+        var brick = corner.north(3);
+        for (var p : List.of(start, start.east(), start.east(2), corner, corner.north(), corner.north(2), brick)) {
+            sight.recordObserved(p, Blocks.AIR.getDefaultState(), false);
+            sight.recordObserved(p.up(), Blocks.AIR.getDefaultState(), false);
+            sight.recordObserved(p.down(), (p.equals(brick) ? Blocks.MOSSY_STONE_BRICKS : Blocks.GRANITE)
+                .getDefaultState(), false);
+        }
+        idle.beginTick(536);
+        assertFalse(LocalObservation.witnessedMasonry(sight, start, 496));
+        assertTrue(idle.canApproachMasonry(sight, start, p -> true));
+        assertFalse(idle.canApproachMasonry(sight, start, p -> !p.equals(corner)), "guarded route");
+        sight.recordObserved(corner.up(), Blocks.AIR.getDefaultState(), true);
+        assertFalse(idle.canApproachMasonry(sight, start, p -> true), "combat-only clearance");
+        sight.recordObserved(corner.up(), Blocks.AIR.getDefaultState(), false);
+        sight.recordObserved(corner.down(), Blocks.WATER.getDefaultState(), false);
+        assertFalse(idle.canApproachMasonry(sight, start, p -> true), "changed landing");
+        sight.recordObserved(corner.down(), Blocks.GRANITE.getDefaultState(), false);
+        assertTrue(idle.canApproachMasonry(sight, start, p -> true));
+        idle.clear();
+        idle.beginTick(600);
+        assertFalse(idle.canApproachMasonry(sight, start, p -> true), "previous visit");
+    }
+
+    @Test void theMasonryApproachCannotCrossUnseenGroundOrTravelPastTheSearchRadius() {
+        var idle = new LocalObservation();
+        idle.beginTick(0);
+        var sight = new Perception(null, false);
+        var start = new BlockPos(0, 40, 0);
+        for (int i = 0; i <= 25; i++) {
+            var p = start.east(i);
+            sight.recordObserved(p, Blocks.AIR.getDefaultState(), false);
+            sight.recordObserved(p.up(), Blocks.AIR.getDefaultState(), false);
+            if (i != 2) sight.recordObserved(p.down(), Blocks.STONE.getDefaultState(), false);
+        }
+        sight.recordObserved(start.east(23).down(), Blocks.STONE_BRICKS.getDefaultState(), false);
+        assertFalse(idle.canApproachMasonry(sight, start, p -> true));
+        sight.recordObserved(start.east(2).down(), Blocks.STONE.getDefaultState(), false);
+        assertTrue(idle.canApproachMasonry(sight, start, p -> true));
+        sight.recordObserved(start.east(23).down(), Blocks.STONE.getDefaultState(), false);
+        sight.recordObserved(start.east(25).down(), Blocks.STONE_BRICKS.getDefaultState(), false);
+        assertFalse(idle.canApproachMasonry(sight, start, p -> true));
+    }
+
     @Test void aSecondGrantMayCrossTheJunctionOnlyForANewExit() {
         var sight = new Perception(null, false);
         var paths = new Pathfinder();

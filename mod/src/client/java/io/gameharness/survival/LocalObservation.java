@@ -4,7 +4,9 @@ import java.util.HashSet;
 import java.util.LinkedHashSet;
 import java.util.Set;
 import java.util.function.Predicate;
+import java.util.function.Function;
 import net.minecraft.block.Block;
+import net.minecraft.block.BlockState;
 import net.minecraft.util.math.BlockPos;
 import net.minecraft.util.math.Direction;
 import net.minecraft.util.math.Vec3d;
@@ -23,10 +25,12 @@ final class LocalObservation {
     private BlockPos lastScout;
     private int nextPassageCheck;
     private int siteLooks;
+    private int visitStart = -1;
     static final String EXITS = "seek:Nearby exits";
     final ExitWalk exits = new ExitWalk();
 
     void clear() {
+        visitStart = -1;
         exits.reset();
         sites.clear();
         passages.clear();
@@ -75,6 +79,30 @@ final class LocalObservation {
     }
 
     void endScout(BlockPos feet) { lastScout = feet.toImmutable(); }
+
+    void beginTick(int tick) {
+        if (visitStart < 0) visitStart = tick;
+    }
+
+    // Permission to approach only. Old treads cannot authorize a cut.
+    // Every cell needed for this connection must belong to this visit.
+    boolean canApproachMasonry(Perception sight, BlockPos feet, Predicate<BlockPos> allowed) {
+        if (visitStart < 0) return false;
+        Function<BlockPos, BlockState> read = p -> sight.witnessedSince(p, visitStart) ? sight.remembered(p) : null;
+        Predicate<BlockPos> safe = p -> allowed.test(p) && LavaSearch.safeColumn(sight, p);
+        if (!safe.test(feet) || !RoomTrail.floor(read.apply(feet.down()))
+                || !Pathfinder.dry(read.apply(feet)) || !Pathfinder.dry(read.apply(feet.up()))) return false;
+        Predicate<BlockPos> clue = p -> p.getSquaredDistance(feet) <= 24 * 24 && RoomTrail.clue(read.apply(p));
+        Predicate<BlockPos> atMasonry = p -> {
+            if (clue.test(p.down())) return true;
+            for (var side : Direction.Type.HORIZONTAL) {
+                var q = p.offset(side);
+                if (clue.test(q) || clue.test(q.up())) return true;
+            }
+            return false;
+        };
+        return atMasonry.test(feet) || new RoomTrail().approach(feet, read, safe, atMasonry) != null;
+    }
 
     // A resumed survey cannot rely on stale or combat-only terrain, even
     // when the same coordinates had been visited in a previous dimension.

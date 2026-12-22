@@ -867,6 +867,7 @@ final class TaskRunner {
 
     /** Observe prior inputs even while a reflex, fall or menu owns this tick. */
     void observeEffects(int tick) {
+        observation.beginTick(tick);
         var player = client.player;
         if (player == null) return;
         var used = player.getActiveItem();
@@ -10815,8 +10816,10 @@ final class TaskRunner {
                     || player.getHungerManager().getFoodLevel() < 10 || !safeForFood(player, lastTick)
                     || !perception.canSurvey(player) || !LocalObservation.ExitWalk.tread(perception, here.feet()))
                 return "unsafe to check masonry";
-            if (!LocalObservation.witnessedMasonry(perception, here.feet(), lastTick - 40))
-                return "no recently witnessed masonry beside the landing";
+            if (!observation.canApproachMasonry(perception, here.feet(),
+                    p -> !behindRetreat(here.feet(), p) && !reflexes.flood.near(p)
+                        && !portal.protects(p) && !camp.owns(p)))
+                return "no witnessed dry approach to masonry in this visit";
             if (!hasPocketTool(player, Blocks.STONE_BRICKS.getDefaultState())) return "no usable pick for masonry";
         }
         if (denied.isEmpty() && rule.next().kind() == TaskKind.EXPLORE && LocalObservation.EXITS.equals(rule.next().target())) {

@@ -409,6 +409,22 @@ export function composeMacroStrategist(options: StrategistOptions,
     return st;
   }
 
+  // Snapshot replacement and the journal's commit marker have independent
+  // schedules. Reacquire a coherent *current* pair before spending another
+  // model call. Never publish against the old pose or bypass a newer fact.
+  async function currentForReply(request: Meta) {
+    for (let attempt = 0; attempt < 12 && !signal.aborted; attempt++) {
+      if (attempt) await delay(65, undefined, { signal }).catch(() => {});
+      if (signal.aborted) break;
+      const snapshot = await readState();
+      if (snapshot) {
+        if (attempt) request.stateRetries = attempt;
+        return snapshot;
+      }
+    }
+    return null;
+  }
+
   async function recordApplication(applied: LiveState["appliedPlan"]) {
     if (!applied?.planId || applied.planId === seenDecision || applied.planId !== lastPlanId) return;
     const pendingPlan = pending;
@@ -622,7 +638,7 @@ export function composeMacroStrategist(options: StrategistOptions,
 
   async function publish(st: LiveState, view: ObservationView, parsed: Plan, response: Response,
       request: Meta, buffer: WorkBuffer, preparingTail: boolean, opening = false, referenceView: ReferenceView | null = null) {
-    const current = await readState();
+    const current = await currentForReply(request);
     const discard = async (category: string, reason?: string) => {
       conversation.recover("stale");
       planning.reset();
@@ -741,7 +757,7 @@ export function composeMacroStrategist(options: StrategistOptions,
     if (call.name === inspectWorldTool.name && mayInspect) {
       // Read one complete version. The next decision establishes its own
       // current control basis, even if an observation arrived during this read.
-      const current = await readState();
+      const current = await currentForReply(request);
       if (!current || signal.aborted || current.life !== st.life || current.visit !== st.visit ||
           current.dimension !== st.dimension || current.tick < st.tick) {
         conversation.recover("stale");
@@ -789,9 +805,9 @@ export function composeMacroStrategist(options: StrategistOptions,
         observe: (meter, dispatched) => maintenanceUsage.add(meter, dispatched, false),
         unavailable: problem => fail("Selected model unavailable: " + problem, problem),
       });
-      conversation = new Conversation(authHandle.session, guide ? instructions + "\n" + referencePrompt : instructions, 64_000, maintenance);
+      conversation = new Conversation(authHandle.session, guide ? instructions + "\n" + referencePrompt : instructions, undefined, maintenance);
       await logEvent("strategist_admitted", {
-        model: modelName, reasoning: authHandle.session.thinkingLevel, limits, compaction: maintenance.status(),
+        model: modelName, reasoning: authHandle.session.thinkingLevel, limits, workingBudget: conversation.budget, compaction: maintenance.status(),
       });
       if (authHandle.session.contextLimits) console.log(contextLabel(limits));
     } catch (err) {

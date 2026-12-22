@@ -93,6 +93,20 @@ async function scenario(name: string, initial: Data, reply: (save: (patch: Data)
 try {
   await mkdir(join(root, "auth"));
   await writeFile(join(root, "auth/gameharness.sqlite"), "");
+  // A transiently unreadable mailbox should not waste an entire model turn.
+  // Read the replacement and repeat the visit check before any publication.
+  for (const changed of [false,true]) {
+    const run = await scenario("state-race-" + changed, {}, async save => {
+      await save({v:0});
+      setTimeout(() => void save({v:2, tick:25, visit:changed ? 2 : 1}), 32);
+      return append;
+    });
+    assert.equal(run.result().requests,1);
+    assert.equal(run.result().plansPublished,changed?0:1);
+    if (changed) assert.equal((await run.discard()).category,"context_changed");
+    else assert.equal((await run.readPlan()).tasks[0].target,"furnace");
+    await run.stop();
+  }
   const fallback = { when: "if_partial", kind: "explore", target: "seek:underground:another passage", count: 48 };
   {
     const seek = { ...route, kind: "explore", target: "seek:open gallery", count: 24 };

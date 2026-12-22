@@ -49,9 +49,9 @@ export class ContextMaintenance {
   consider(span: number, snapshot: Context, estimate: number, limit: number, recentGrowth: number) {
     if (!this.available || this.suspended || this.hooks.signal.aborted || this.running ||
         this.current || snapshot.messages.at(-1)?.role !== "toolResult") return;
-    // Leave time for two more complete decisions. An unexpectedly large
+    // Leave time for three complete decisions. An unexpectedly large
     // exchange can still jump the band, in which case local rollover wins.
-    const lead = Math.min(limit / 2, 32_000, Math.max(8192, Math.floor(limit / 8), recentGrowth * 2));
+    const lead = Math.min(limit / 2, 32_000, Math.max(8192, Math.floor(limit / 8), recentGrowth * 3 + 4096));
     if (estimate < limit - lead || estimate >= limit || limit < 16_000) return;
     const job: Background = { span, sequence: ++this.sequence, cancel: new AbortController() };
     this.current = job;

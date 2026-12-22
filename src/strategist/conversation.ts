@@ -61,11 +61,12 @@ export class Conversation {
   private handoff = "start";
   private unapplied?: "invalid" | "stale" | "refused";
   private inspection?: { at: Basis; answer: string };
-  private workingBudget: number;
+  private readonly workingBudget: number;
+  get budget() { return this.workingBudget; }
   private readonly ceiling: number;
   private previousTokens = 0;
   private growth = 8_000;
-  constructor(private session: SelectedAccountInferenceSession, private instructions: string, initialBudget = 64_000,
+  constructor(private session: SelectedAccountInferenceSession, private instructions: string, initialBudget = 96_000,
               private maintenance?: ContextMaintenance) {
     this.ceiling = conversationLimits(session).inputCeiling;
     this.workingBudget = Math.min(this.ceiling, initialBudget);

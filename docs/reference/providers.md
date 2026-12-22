@@ -119,7 +119,7 @@ supported window and reserves space for the reply and overhead. A listed
 maximum doesn't establish that a request of that size will succeed.
 
 The [conversation](../../src/strategist/conversation.ts) initially aims for
-64,000 tokens or the smaller input budget. It keeps whole exchanges through
+96,000 tokens or the smaller input budget. It keeps whole exchanges through
 a visit. An inspection gets its answer. A submitted plan gets the player's
 acceptance or refusal. Later observations show what the player accomplished.
 

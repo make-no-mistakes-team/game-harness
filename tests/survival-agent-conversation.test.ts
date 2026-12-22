@@ -163,3 +163,24 @@ test("an unsupported adapter is local, a real access refusal reaches the run own
   expect(d.blocked).toEqual(["quota"]);
   expect(d.scheduler.status().suspended).toBe(true);
 });
+
+test("the ordinary span leaves room for several foreground revisions during a slow compaction", async () => {
+  const b = background();
+  const c = new Conversation(player,"instructions",undefined,b.scheduler);
+  expect(c.budget).toBe(96_000);
+  let tick=1;
+  while (!b.scheduler.status().attempts && tick<14) feed(c,tick++," oak".repeat(7300));
+  expect(b.scheduler.status().attempts).toBe(1);
+  const signal = await b.started.promise;
+  const first = feed(c,tick++," oak".repeat(7300));
+  const second = feed(c,tick++," oak".repeat(7300));
+  expect(second.turn.span).toBe(first.turn.span);
+  expect(signal.aborted).toBeFalse();
+  b.done.resolve(complete);
+  await b.finished.promise;
+  const next = c.prepare(basis(tick)," oak".repeat(16000),tools);
+  expect(next.handoff).toBe("native");
+  expect(next.context.messages).toContain(first.message);
+  expect(next.context.messages).toContain(second.message);
+  await b.scheduler.drain();
+});

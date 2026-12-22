@@ -7,6 +7,51 @@ import net.minecraft.util.math.Vec3d;
 import org.junit.jupiter.api.Test;
 
 final class TravelIntentTest {
+    @Test void shortWaypointsCanConfirmAReturnWithoutResettingEveryStride() {
+        for (double[] cadence : new double[][]{{.05}, {.05, .003, .027, .004}, {1. / 60}, {1. / 144}}) {
+            for (float direction : new float[]{-1, 1}) {
+                var m = new CameraMotion();
+                var rng = new java.util.SplittableRandom(3234);
+                float yaw = 71 * direction, pitch = 10;
+                double time = 0;
+                int frame = 0;
+                for (int tick = 0; tick < 25; tick++) {
+                    var pos = new Vec3d(direction * .2 * tick, 33, 0);
+                    m.observe(pos, yaw);
+                    long sample = rng.nextLong();
+                    double distance = 1.15 - .2 * (tick % 5);
+                    if (m.followCourse(pos, yaw, pitch, -90 * direction, 10, distance, false, tick, sample))
+                        m.aim(yaw, pitch, m.travelYaw, m.travelPitch, Motor.LookMode.NORMAL, true, tick, sample);
+                    m.releaseUnclaimedTravel(tick);
+                    while (time < (tick + 1) * .05 - 1e-8) {
+                        double dt = cadence[frame++ % cadence.length];
+                        time += dt;
+                        if (!m.active) continue;
+                        m.step(m.yawError(yaw, m.targetYaw), m.targetPitch - pitch, dt);
+                        yaw += (float) m.yawStep;
+                        pitch += (float) m.pitchStep;
+                    }
+                    if (tick < 4) assertEquals(71 * direction, yaw, 5, "a single backstep should not turn around");
+                }
+                assertEquals(0, MathHelper.wrapDegrees(yaw + 90 * direction), 8);
+                m.releaseUnclaimedTravel(25);
+                assertFalse(m.active);
+            }
+        }
+    }
+
+    @Test void aStationaryPlayerOrAChangedLaneCannotRenewAStaleLook() {
+        for (var pos : new Vec3d[]{Vec3d.ZERO, new Vec3d(.2, 0, 0), new Vec3d(0, 0, -.2)}) {
+            var m = new CameraMotion();
+            assertFalse(m.followCourse(pos, 120, 0, 0, 10, .45, false, 1, 27));
+            assertTrue(m.followCourse(Vec3d.ZERO, 120, 0, 0, 10, 1.2, false, 2, 27));
+            m.aim(120, 0, m.travelYaw, m.travelPitch, Motor.LookMode.NORMAL, true, 2, 27);
+            assertFalse(m.followCourse(pos, 120, 0, 0, 10, .5, false, 3, 27));
+            m.releaseUnclaimedTravel(3);
+            assertFalse(m.active);
+        }
+    }
+
     @Test void aPitchCheckNeverTurnsBackToAnOldStance() {
         for (float from : new float[]{-214, -178, 165, 214}) {
             var motion = new CameraMotion();

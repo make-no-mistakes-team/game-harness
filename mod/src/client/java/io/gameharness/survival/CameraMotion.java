@@ -17,6 +17,7 @@ final class CameraMotion {
     private int turnSince;
     private float turnBearing;
     private Vec3d fixation;
+    private Vec3d coursePosition;
     private float courseYaw, coursePitch;
     private int courseTick = -10, proposalTick = -10, inspectionTick = -10;
     private float proposalYaw, inspectionYaw, inspectionPitch, inspectionBearing;
@@ -49,10 +50,35 @@ final class CameraMotion {
         stroke.forgetPace();
         lateFrame = false;
         active = false;
-        fixation = null;
+        fixation = coursePosition = null;
         courseTick = proposalTick = inspectionTick = -10;
         atRest = true;
         yawRate = pitchRate = yawStep = pitchStep = 0;
+    }
+
+    // A series of one-block waypoints can make one sustained turn. The
+    // short tail of a step may preserve an existing look, never start one.
+    boolean followCourse(Vec3d pos, float yaw, float pitch, float bearing, float grade, double distance,
+                         boolean work, int tick, long sample) {
+        if (distance < .85) {
+            if (work || working || !active || !travel || fixation == null || coursePosition == null
+                    || tick - courseTick != 1 || Math.abs(MathHelper.wrapDegrees(bearing - courseYaw)) > 28
+                    || Math.abs(grade - coursePitch) > 10) return false;
+            double angle = Math.toRadians(bearing);
+            double dx = pos.x - coursePosition.x, dz = pos.z - coursePosition.z;
+            double along = dz * Math.cos(angle) - dx * Math.sin(angle);
+            if (along < .035 || along * along < .5 * (dx * dx + dz * dz)) return false;
+            if (turnTick == tick - 1 && Math.abs(MathHelper.wrapDegrees(bearing - turnBearing)) < 35)
+                turnTick = tick;
+            courseTick = tick;
+            travelYaw = targetYaw;
+            travelPitch = targetPitch;
+        } else {
+            focusTravel(pos, yaw, bearing, grade, distance, tick, sample);
+            if (!work) resumeCourse(yaw, pitch, tick);
+        }
+        coursePosition = pos;
+        return true;
     }
 
     // Sample a point in the lane on a change of course or vantage, not every

@@ -437,9 +437,9 @@ final class Motor {
 
     void lookAlongTravel(float yaw, float pitch, double distance) {
         var player = client.player;
-        if (focused || player == null || distance < .85) return;
-        motion.focusTravel(player.getPos(), player.getYaw(), yaw, pitch, distance, tick, mix(seed ^ tick));
-        if (!working) motion.resumeCourse(player.getYaw(), player.getPitch(), tick);
+        if (focused || player == null) return;
+        if (!motion.followCourse(player.getPos(), player.getYaw(), player.getPitch(),
+                yaw, pitch, distance, working, tick, mix(seed ^ tick))) return;
         setAim(motion.travelYaw, motion.travelPitch, LookMode.NORMAL, true);
     }
 

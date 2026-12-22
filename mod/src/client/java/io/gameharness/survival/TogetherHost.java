@@ -6,6 +6,8 @@ import java.nio.file.Path;
 import java.nio.file.StandardCopyOption;
 import net.fabricmc.fabric.api.client.event.lifecycle.v1.ClientTickEvents;
 import net.fabricmc.fabric.api.client.networking.v1.ClientPlayConnectionEvents;
+import net.fabricmc.fabric.api.event.lifecycle.v1.ServerTickEvents;
+import net.fabricmc.fabric.api.networking.v1.ServerPlayConnectionEvents;
 import net.minecraft.client.MinecraftClient;
 import net.minecraft.server.integrated.IntegratedServer;
 import net.minecraft.util.NetworkUtils;
@@ -16,6 +18,7 @@ public final class TogetherHost {
     private static IntegratedServer opening;
     private final Path directory;
     private boolean selected;
+    private volatile TogetherArrival arrival;
 
     TogetherHost(Path directory) { this.directory = directory; }
 
@@ -23,7 +26,16 @@ public final class TogetherHost {
 
     void register() {
         ClientTickEvents.END_CLIENT_TICK.register(this::tick);
+        ServerPlayConnectionEvents.JOIN.register((handler, sender, server) -> {
+            var pending = arrival;
+            if (pending != null) pending.join(handler.player);
+        });
+        ServerTickEvents.END_SERVER_TICK.register(server -> {
+            var pending = arrival;
+            if (pending != null && server instanceof IntegratedServer local) pending.tick(local);
+        });
         ClientPlayConnectionEvents.DISCONNECT.register((handler, client) -> {
+            arrival = null;
             if (selected) publish("left");
         });
     }
@@ -42,6 +54,7 @@ public final class TogetherHost {
             opening = server;
             int port = NetworkUtils.findLocalPort();
             boolean opened = server.openToLan(GameMode.SURVIVAL, false, port);
+            if (opened) arrival = new TogetherArrival(server, client.player.getUuid());
             publish(opened ? Integer.toString(port) : "failed");
         } catch (RuntimeException failure) {
             publish("failed");

@@ -3152,6 +3152,7 @@ final class SurvivalReflexes {
     private SafeDescent.WaterPickup emergencyWater;
     private int waterPlacedAt;
     private int quenchAimTicks;
+    private final FireContact.Escape fireEscape = new FireContact.Escape();
 
     private boolean hasCloseHostileThreat(ClientPlayerEntity player, double maxDist) {
         if (perception == null || player == null) return false;
@@ -3204,7 +3205,7 @@ final class SurvivalReflexes {
         }
         if (player.isUsingItem() && client.interactionManager != null)
             RangedSkill.interruptUse(player, client.interactionManager);
-        var step = FireContact.exit(player.getPos(), sight);
+        var step = fireEscape.step(currentTick, player.getPos(), flame, sight);
         if (step != null) {
             motor.moveToward(Vec3d.ofBottomCenter(step), false, false, true, false);
             activeStatus = "moving clear of fire";
@@ -3214,7 +3215,7 @@ final class SurvivalReflexes {
         // supported. A crouched punch is safer than a blind sidestep.
         motor.requestSneak();
         motor.putOutFire(flame);
-        activeStatus = "putting out fire at the edge";
+        activeStatus = "putting out fire underfoot";
         return true;
     }
 

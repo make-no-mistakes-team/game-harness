@@ -77,6 +77,36 @@ final class FireContactTest {
         assertNotEquals(FootingGuard.Action.BRAKE, guard.check(center, Vec3d.ZERO, 1, 0, false, false, null, true, 17));
     }
 
+    @Test void aVetoedEscapeFallsBackToPunchingInsteadOfWalkingInPlaceUntilDeath() {
+        tread(pad);
+        world.put(pad, fire);
+        tread(pad.east());
+        world.put(pad.east().north(), fire);
+        var at = center.add(-.10, 0, -.10);
+        var escape = new FireContact.Escape();
+        assertEquals(pad.east(), FireContact.exit(at, world::get));
+        assertEquals(FootingGuard.Action.BRAKE, guard.check(at, Vec3d.ZERO, .87, -.49, false,
+            false, null, true, 14), "the shoulder would enter another burning cell");
+        assertEquals(pad.east(), escape.step(50, at, pad, world::get));
+        for (int tick = 51; tick < 56; tick++) escape.step(tick, at, pad, world::get);
+        for (int tick = 56; tick <= 65; tick++)
+            assertNull(escape.step(tick, at, pad, world::get), "hold the crouched punch through the turn");
+        assertEquals(pad.east(), escape.step(90, at, pad, world::get), "a new contact can leave normally");
+    }
+
+    @Test void aSlowButSuccessfulCrouchedEscapeKeepsWalkingAndCanHandleAnotherFlame() {
+        tread(pad);
+        world.put(pad, fire);
+        tread(pad.south());
+        var escape = new FireContact.Escape();
+        for (int tick = 1; tick <= 14; tick++)
+            assertEquals(pad.south(), escape.step(tick, center.add(0, 0, tick * .045), pad, world::get));
+        world.put(pad.south(), fire);
+        assertNull(escape.step(15, center, pad, world::get));
+        world.put(pad, Blocks.AIR.getDefaultState());
+        assertEquals(pad, escape.step(16, center.add(0, 0, .35), pad.south(), world::get));
+    }
+
     @Test void aFlameClickCannotFollowTheOutlineIntoItsSupportOrABlockCorrection() {
         var flame = pad.south();
         var floor = new HeldMining.Support(flame.down(), rock);

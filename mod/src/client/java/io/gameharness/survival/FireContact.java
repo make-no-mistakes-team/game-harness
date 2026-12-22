@@ -43,6 +43,41 @@ final class FireContact {
         return best;
     }
 
+    /** A dry neighbor can still be unreachable. Give the stride a short
+     * chance to move, then hold still long enough to acquire the flame. */
+    static final class Escape {
+        private BlockPos contact;
+        private BlockPos destination;
+        private int lastTick, movedAt, punchUntil;
+        private double gap;
+
+        BlockPos step(int tick, Vec3d at, BlockPos flame, Function<BlockPos, BlockState> sight) {
+            if (tick != lastTick + 1 || !flame.equals(contact)) {
+                contact = flame;
+                destination = null;
+                punchUntil = 0;
+            }
+            lastTick = tick;
+            if (tick < punchUntil) return null;
+            BlockPos step = exit(at, sight);
+            if (step == null) {
+                destination = null;
+                return null;
+            }
+            double distance = Vec3d.ofBottomCenter(step).subtract(at).horizontalLength();
+            if (!step.equals(destination) || distance < gap - .08) {
+                destination = step;
+                gap = distance;
+                movedAt = tick;
+            } else if (tick - movedAt >= 5) {
+                punchUntil = tick + 16;
+                destination = null;
+                return null;
+            }
+            return step;
+        }
+    }
+
     private static boolean safe(BlockPos p, Function<BlockPos, BlockState> sight) {
         return Perception.isSolidSupport(sight.apply(p.down())) && Pathfinder.dry(sight.apply(p))
             && Pathfinder.dry(sight.apply(p.up()));

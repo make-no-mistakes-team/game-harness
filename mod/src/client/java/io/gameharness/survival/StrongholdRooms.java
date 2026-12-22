@@ -196,6 +196,10 @@ final class StrongholdRooms {
             roofLanding = null;
             roof = probe != null || "portal_room:roof".equals(task.target()) ? new StrongholdRoof() : null;
         }
+        // A step can finish before this tick's dispatch. Settle the
+        // physical arrival before testing any other method, including
+        // continuation through a second permitted column.
+        settleStep(feet, tick);
         // The authorized doorway may be at the end of the approach.
         // Never start a second opening or cut after entering the corridor.
         if (mayOpen) {
@@ -241,12 +245,6 @@ final class StrongholdRooms {
                 started = tick;
             }
             entrance = null;
-        }
-        if (choice != null && (!from.equals(feet) || tick - started > 36)) {
-            var step = choice.step();
-            if (feet.equals(step.at())) heading = step.direction();
-            else if (feet.equals(from)) reject("could not " + step.action().name().toLowerCase(java.util.Locale.ROOT));
-            choice = null;
         }
         if (choice == null) {
             int before = trail.positions();
@@ -327,6 +325,15 @@ final class StrongholdRooms {
         if (next.getY() < feet.getY()) motor.moveToLanding(next);
         else motor.moveToward(RoomTrail.crossing(next, sight.remembered(next)), false, jump, false, !onward);
         return null;
+    }
+
+    private void settleStep(BlockPos feet, int tick) {
+        if (choice != null && (!from.equals(feet) || tick - started > 36)) {
+            var step = choice.step();
+            if (feet.equals(step.at())) heading = step.direction();
+            else if (feet.equals(from)) reject("could not " + step.action().name().toLowerCase(java.util.Locale.ROOT));
+            choice = null;
+        }
     }
 
     private void reject(String reason) {

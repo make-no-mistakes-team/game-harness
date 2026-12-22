@@ -56,6 +56,20 @@ class WorksitesTest {
         assertNull(Worksites.price(facts::get,AT,eye,target.plus(0,0,-1),0));
     }
 
+    @Test void aDistantSingleSampleIsALeadAndNeverAMiningTarget() {
+        for(var id:List.of("oak_leaves","mangrove_roots","mangrove_leaves")) {
+            var facts=strip(10);
+            var far=AT.plus(10,4,137);
+            facts.put(far,new Scene.Voxel(id,Scene.Surface.PARTIAL,1));
+            try(var world=new WorldMemory();var actor=new Executive(world,"wooden_pickaxe",Set.of())) {
+                var d=actor.tick(view(facts,1));
+                assertEquals(far,d.choices().getFirst().at());
+                assertEquals("inspect",d.choices().getFirst().verb());
+                assertEquals(Frame.Action.NONE,d.frame().action());
+            }
+        }
+    }
+
     @Test void lookUnderAFoliageClusterWithoutAssumingThatItHasATrunk() {
         var facts=strip(9);
         for(int i=1;i<=3;i++)facts.put(AT.plus(i,2,7),LEAVES);

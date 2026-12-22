@@ -300,6 +300,8 @@ public final class Executive implements AutoCloseable {
     private Decision attempt(Scene s,Deliberation.Option item) {
         Cell p=item.at();
         blocked="opportunity changed";
+        boolean exploring=item.verb().equals("explore");
+        if(exploring && planner.seekingTimber())p=planner.direction();
         if(p!=null && policy.permits("travel") && (item.verb().equals("approach")
                 || item.verb().equals("recover") || item.verb().equals("mine") || item.verb().equals("travel"))) {
             var lower=descend(s,item);
@@ -307,7 +309,7 @@ public final class Executive implements AutoCloseable {
         }
         if(p!=null && policy.permits("travel") && (item.verb().equals("approach")
                 || item.verb().equals("inspect") && planner.cues.active(p,item.subject())
-                || item.verb().equals("travel")) && crossing.begin(s,memory::geometry,p)) {
+                || item.verb().equals("travel") || exploring) && crossing.begin(s,memory::geometry,p)) {
             var step=crossing.tick(s,memory::geometry,true);
             if(step!=null){clearRoute();return swimming(s,step);}
         }
@@ -322,7 +324,7 @@ public final class Executive implements AutoCloseable {
             return decision(move,"prospect",work.reason(),work.target(),"",null);
         }
         if(item.verb().equals("inspect") && planner.cues.active(p,item.subject())) {
-            if(!Worksites.foliage(memory.read(p))) {planner.cues.retire(p);return null;}
+            if(memory.read(p)==null) {planner.cues.retire(p);return null;}
             if(p.horizontal(s.feet())>3) {
                 var advance=approach(s,p,2.1);
                 if(advance!=null)return advance;

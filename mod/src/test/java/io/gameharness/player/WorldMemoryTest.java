@@ -53,6 +53,27 @@ final class WorldMemoryTest {
         assertEquals(AIR,map.geometry(AT));
     }
 
+    @Test void aColdWoodlandLeadCanGuideTheReturnButCannotProvideAStep(@TempDir Path path) throws Exception {
+        var crown=AT.plus(175,4,0);
+        try(var map=new WorldMemory(path)) {
+            map.update(view(1,new Seen(crown,new Voxel("mangrove_leaves",Surface.PARTIAL,1))));
+        }
+        try(var map=new WorldMemory(path)) {
+            var cues=new SearchCues(map);
+            Cell answer=null;
+            for(int t=1;t<=300 && answer==null;t++) {
+                var scene=view(t);
+                map.update(scene);
+                answer=cues.woodland(scene,"logs");
+                Thread.sleep(2);
+            }
+            assertEquals(crown,answer);
+            assertNull(map.geometry(crown));
+            map.update(view(400,new Seen(crown,AIR)));
+            assertNull(cues.woodland(view(400),"logs"));
+        }
+    }
+
     @Test void visibleChangesReplaceLeadsButTheAbsenceOfASampleDoesNot() {
         var map = new WorldMemory();
         assertNull(map.read(AT));

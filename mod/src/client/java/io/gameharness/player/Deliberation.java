@@ -33,7 +33,7 @@ final class Deliberation {
     Cell direction() { return direction; }
     static boolean wood(String id) { return Provision.matches("logs",id); }
     static boolean notable(String id) {
-        return wood(id) || id.endsWith("_leaves") || id.endsWith("_ore") || id.endsWith("_portal") || id.endsWith("_frame")
+        return wood(id) || id.endsWith("_leaves") || id.endsWith("mangrove_roots") || id.endsWith("_ore") || id.endsWith("_portal") || id.endsWith("_frame")
             || id.equals("crafting_table") || id.equals("furnace") || id.equals("obsidian")
             || id.equals("spawner") || id.endsWith("_bricks") || id.equals("lava") || id.equals("chest");
     }
@@ -231,7 +231,7 @@ final class Deliberation {
             if(clue!=null) {
                 if(direction==null || direction.horizontal(s.feet())>clue.horizontal(s.feet()))direction=clue;
                 add("inspect",subject,clue,-1,"check beneath observed foliage",
-                    value-4-clue.distance(s.feet())*.32);
+                    value-3-Math.min(11,clue.distance(s.feet())*.10));
             }
         }
         // A group of sightings without any usable stance is one search

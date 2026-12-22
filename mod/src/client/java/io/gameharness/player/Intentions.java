@@ -45,6 +45,10 @@ final class Intentions {
     }
 
     private static String id(Scene.Contact c) { return "recover-"+c.drop()+"-mob"+c.id(); }
+    int age(int id,int now) {
+        var lead=goods.get(id);
+        return lead==null ? Integer.MAX_VALUE : now-lead.tick();
+    }
     Scene.Contact drop(int id) {var l=goods.get(id);return l==null?null:l.object();}
     List<Scene.Contact> drops() {
         var result=new ArrayList<Scene.Contact>();

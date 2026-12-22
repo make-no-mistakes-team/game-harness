@@ -369,9 +369,23 @@ public final class Executive implements AutoCloseable {
             if(item.verb().equals("recover")&&!planner.intentions.advance(item.id(),s.tick(),s.position().distance(contact.position()))) {
                 blocked="drop not recovered";return null;
             }
-            if(item.verb().equals("recover")&&p.equals(s.feet())&&policy.permits("travel"))
-                return decision(new Frame(contact.position(),false,false,false,null,TRAVEL,NONE,null,null,-1),
-                    "recover",item.reason(),p,"",null);
+            if(item.verb().equals("recover")) {
+                var drop=DropAccess.below(contact.position(),memory::geometry);
+                if(drop!=null) {
+                    p=drop.feet();
+                    if(drop.shelf()!=null && p.y()-s.feet().y()>=2 &&
+                            planner.intentions.age(contact.id(),s.tick())<22 && policy.permits("mine")) {
+                        var freed=freeDrop(s,drop.shelf());
+                        if(freed!=null)return freed;
+                    }
+                }
+                if(p.equals(s.feet()) && policy.permits("travel"))
+                    return decision(new Frame(contact.position(),false,false,false,null,TRAVEL,NONE,null,null,-1),
+                        "recover",item.reason(),p,"",null);
+                if(drop==null && contact.position().y()>s.eye().y() && s.eye().distance(contact.position())<5 &&
+                        planner.intentions.age(contact.id(),s.tick())<12)
+                    return decision(Frame.look(contact.position()),"inspect","check where the drop settles",p,"",null);
+            }
         }
         if(p==null)return null;
         double gap=p.center().distance(s.eye());
@@ -471,6 +485,16 @@ public final class Executive implements AutoCloseable {
             stepStart=s.tick();
         }
         return decision(step,"descend","step onto lower supported ground",landing,"",null);
+    }
+
+    private Decision freeDrop(Scene s,Cell shelf) {
+        if(!s.grounded() || s.hurt() || s.burning() || !safeToCut(shelf,s))return null;
+        Cell below=DropAccess.underneath(shelf,memory::geometry);
+        if(below==null || below.y()>s.feet().y()+1 || below.y()<s.feet().y()-1)return null;
+        var reach=Worksites.price(memory::geometry,s.feet(),s.eye(),shelf,0);
+        if(reach==null || reach.screen()!=null)return null;
+        var frame=new Frame(null,false,false,false,reach.aim(),INTERACT,MINE,null,shelf,-1);
+        return decision(frame,"recover","release an observed drop onto supported ground",shelf,"",null);
     }
 
     private boolean safeToCut(Cell at,Scene s) {

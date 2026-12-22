@@ -872,6 +872,8 @@ final class StrategistBridge {
                 else if (!roots.contains(job)) throw new IllegalArgumentException();
                 var rule = new EndBranches.Rule(str(item, "job"), str(item, "when"),
                     decodeTask(next, id, safeMode, null, true));
+                if (rule.next().kind() == TaskRunner.TaskKind.SEARCH_ROOMS
+                        && !"minecraft:overworld".equals(str(obj, "basisDimension"))) throw new IllegalArgumentException();
                 if (rules.stream().anyMatch(rule::overlaps)) throw new IllegalArgumentException();
                 rules.add(rule);
             }
@@ -942,7 +944,7 @@ final class StrategistBridge {
                     && (conditional || noPos || count < 1 || count > 12)
                 || kind == TaskRunner.TaskKind.DIG_DOWN && "stronghold".equals(target)
                     && (conditional || !noPos || count < -64 || count > 320)
-                || kind == TaskRunner.TaskKind.SEARCH_ROOMS && (conditional || !noPos || count != 1
+                || kind == TaskRunner.TaskKind.SEARCH_ROOMS && (conditional && !"portal_room:probe".equals(target) || !noPos || count != 1
                     || !StrongholdRooms.validTarget(target))
                 || kind == TaskRunner.TaskKind.CLEAR_BLOCK && (noPos || count != 1)
                 || kind == TaskRunner.TaskKind.TRADE && (conditional || FletcherMenu.Budget.parse(target, count) == null)

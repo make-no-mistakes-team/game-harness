@@ -154,11 +154,11 @@ test("only direct stronghold descents carry the chosen search floor", () => {
 test("a room survey needs a direct order and a specific entrance choice", () => {
   const validators = z.fromJSONSchema(JSON.parse(JSON.stringify(planTool.parameters)));
   const result = {outcome:"survey", stronghold:"portal_room"};
-  for (const clearEntrance of [false, true, "roof"]) {
+  for (const clearEntrance of [false, true, "roof", "probe"]) {
     const sample = {...submission({}), tasks:[order({...result,clearEntrance})]};
     expect(validators.safeParse(sample).success).toBeTrue();
     expect(ok(parse(sample)).tasks[0]).toMatchObject({kind:"search_rooms", count:1, x:null,y:null,z:null,
-      target:clearEntrance === "roof" ? "portal_room:roof" : clearEntrance ? "portal_room:entrance" : "portal_room"});
+      target:typeof clearEntrance === "string" ? "portal_room:" + clearEntrance : clearEntrance ? "portal_room:entrance" : "portal_room"});
   }
   for (const extras of [{},{clearEntrance:1},{clearEntrance:true,at},{clearEntrance:false,keepEyes:0}])
     expect(typeof parse({tasks:[order({...result,...extras})]})).toBe("string");

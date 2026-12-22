@@ -36,6 +36,8 @@ final class EndBranchesTest {
          "x":14,"y":75,"z":1,"dependsOnPrevious":false}
         """;
     private static final String EAST = SURVEY.replace("upper level", "east passage");
+    private static final String PROBE = SURVEY.replace("explore", "search_rooms")
+        .replace("seek:upper level", "portal_room:probe").replace("48", "1");
     private static final BlockPos MARK = new BlockPos(14, 75, 1);
     private static final BlockPos FEET = new BlockPos(0, 76, 1);
     private static final TravelHandoff SAFE = new TravelHandoff(FEET, "", false, List.of());
@@ -260,6 +262,50 @@ final class EndBranchesTest {
             assertFalse(send(bad, 40).accepted(), bad);
             assertNull(dispatch(41));
         }
+    }
+
+    @Test void onlyTheDispatchedInstanceOwnsAConditionalMasonryCheck() {
+        var wire = wire("p", 2, "", SURVEY, "[" + option("p", 1, "p-1", "stopped", REACH)
+            + "," + option("p", 2, "p-end-1", "success", PROBE) + "]").replace("the_nether", "overworld");
+        var parsed = StrategistBridge.parsePlan(wire, "run");
+        assertEquals("", parsed.invalid());
+        var task = parsed.tasks().getFirst();
+        var next = parsed.onEnd().getFirst().after().getFirst().next();
+        assertFalse(StrongholdRooms.authorized(next));
+        var copy = new Task(next.id(), next.kind(), next.target(), next.count(), next.pos(), next.safeMode(), next.source());
+        assertEquals(next, copy);
+        for (String end : List.of("receipt", "replacement", "reset", "lost", "changed")) {
+            var branches = new EndBranches();
+            var queue = new ArrayDeque<Task>();
+            branches.revise(parsed.onEnd(), false, task, queue, 10);
+            assertFalse(branches.authorizesRoom(next));
+            branches.finish(task, new TaskRunner.TaskReceipt(task.id(), "explore", task.target(), "partial", "", 25), queue);
+            var travel = branches.take(26, rule -> "");
+            assertEquals(NAVIGATE, travel.kind());
+            assertFalse(branches.authorizesRoom(next));
+            branches.finish(travel, new TaskRunner.TaskReceipt(travel.id(), "navigate", travel.target(),
+                end.equals("lost") ? "partial" : "completed", "", 67), queue);
+            var probe = branches.take(68, rule -> end.equals("changed") ? "landing changed" : "");
+            if (end.equals("lost") || end.equals("changed")) {
+                assertNull(probe);
+            } else {
+                assertSame(next, probe);
+                assertTrue(branches.authorizesRoom(probe));
+                assertFalse(branches.authorizesRoom(copy));
+                assertNull(branches.take(69, rule -> ""));
+                if (end.equals("reset")) branches.clear();
+                else if (end.equals("replacement")) branches.revise(null, true, null, queue, 90);
+                else branches.finish(next, new TaskRunner.TaskReceipt(next.id(), "search_rooms", next.target(),
+                    "partial", "", 90), queue);
+            }
+            assertFalse(branches.authorizesRoom(next));
+        }
+        for (var invalid : List.of(wire.replace("overworld", "the_nether"), wire.replace(":probe", ":entrance"),
+                wire.replace(":probe", ":roof"), wire.replace(":probe", ""),
+                wire.replace("\"count\":1,", "\"count\":2,"),
+                wire.replace(PROBE.substring(1), PROBE.substring(1).replace("\"x\":null,\"y\":null,\"z\":null",
+                    "\"x\":1,\"y\":1,\"z\":1"))))
+            assertFalse(StrategistBridge.parsePlan(invalid, "run").invalid().isEmpty(), invalid);
     }
 
     @Test void delayedDecisionCannotStrandAStairAndRoomChain() throws Exception {

@@ -552,6 +552,7 @@ final class TaskRunner {
     void stopDispatch() {
         if (dispatchStopped) return;
         dispatchStopped = true;
+        branches.clear();
         dismissFast(lastTick, "dispatch stopped");
         cancelEncounter();
         revokeEffects(lastTick);
@@ -2000,7 +2001,7 @@ final class TaskRunner {
 
         // 3b. Never stay stranded underground without a pickaxe while carrying stone + wood for a replacement!
         if (!handlingItem && !changingPlan && !committedOreWork() && !TaskPolicy.recoveryRoute(active)
-                && !conditionalTravel(active) && !active.id().equals(openingFollowup)
+                && !conditionalTravel(active) && !active.id().equals(openingFollowup) && !branches.authorizesRoom(active)
                 && active.kind() != TaskKind.CRAFT && active.kind() != TaskKind.SMELT
                 && active.kind() != TaskKind.CLEAR_INVENTORY && active.kind() != TaskKind.BUILD_SHELTER
                 && isUndergroundOrRoofed(player, world)
@@ -2074,8 +2075,9 @@ final class TaskRunner {
         }
         if (active.kind() == TaskKind.SEARCH_ROOMS) {
             Task owner = active;
-            String outcome = rooms.tick(owner, player, world, perception, motor, currentTick,
-                () -> active == owner && !changingPlan && !dispatchStopped && client.world == world && client.player == player,
+            String outcome = rooms.tick(owner, player, world, perception, motor, currentTick, branches,
+                () -> active == owner && !changingPlan && !dispatchStopped && client.world == world && client.player == player
+                    && (StrongholdRooms.authorized(owner) || branches.authorizesRoom(owner)),
                 cut -> canMineNow(player) && safeMineSite(player, cut) && !portal.protects(cut)
                     && hasPocketTool(player, world.getBlockState(cut)) && !reflexes.flood.near(player.getBlockPos()));
             statusText = rooms.status();
@@ -10765,6 +10767,18 @@ final class TaskRunner {
             }
         }
         String denied = refusal(rule.next(), here);
+        if (denied.isEmpty() && rule.next().kind() == TaskKind.SEARCH_ROOMS) {
+            if (client == null || client.world == null || client.world.getRegistryKey() != World.OVERWORLD)
+                return "masonry probe requires an Overworld landing";
+            var player = client.player;
+            if (!ActorObservations.canStart(player, this, perception) || player.getHealth() < 14
+                    || player.getHungerManager().getFoodLevel() < 10 || !safeForFood(player, lastTick)
+                    || !perception.canSurvey(player) || !LocalObservation.ExitWalk.tread(perception, here.feet()))
+                return "unsafe to check masonry";
+            if (!LocalObservation.witnessedMasonry(perception, here.feet(), lastTick - 40))
+                return "no recently witnessed masonry beside the landing";
+            if (!hasPocketTool(player, Blocks.STONE_BRICKS.getDefaultState())) return "no usable pick for masonry";
+        }
         if (denied.isEmpty() && rule.next().kind() == TaskKind.EXPLORE && LocalObservation.EXITS.equals(rule.next().target())) {
             var player = client == null ? null : client.player;
             if (player != null && (!player.isOnGround() || player.getHealth() < 14 || !perception.canSurvey(player)

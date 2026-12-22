@@ -39,6 +39,34 @@ final class StrongholdRoofTest {
         }
     }
 
+    @Test void sideProbeChecksRoomFromLowerLandingAndExhaustsOnlyTwoColumns() {
+        var sight = new Perception(null, false);
+        sight.enterDimension(World.OVERWORLD);
+        var feet = new BlockPos(4, 25, -5);
+        var probe = new MasonryProbe();
+        for (int i = 0; i <= 3; i++) {
+            var p = feet.east(i);
+            sight.recordObserved(p.down(), Blocks.STONE_BRICKS.getDefaultState(), false);
+            for (var cell : new BlockPos[]{p, p.up()})
+                sight.recordObserved(cell, (i == 0 ? Blocks.AIR : Blocks.MOSSY_STONE_BRICKS).getDefaultState(), false);
+        }
+        for (int n = 0; n < 2; n++) {
+            assertNull(probe.find(feet, Direction.EAST, sight, p -> false));
+            var face = probe.find(feet, Direction.EAST, sight, p -> true);
+            assertEquals(feet.east(), face);
+            assertTrue(probe.reserve(face));
+            assertFalse(probe.reserve(face));
+            sight.recordObserved(face.up(), Blocks.AIR.getDefaultState(), false);
+            sight.recordObserved(face, Blocks.AIR.getDefaultState(), false);
+            probe.opened(face);
+            assertEquals(face, probe.advance(feet, sight).step().at());
+            feet = face;
+            probe.observe(feet, sight);
+        }
+        assertNull(probe.find(feet, Direction.EAST, sight, p -> true));
+        assertEquals(2, probe.attempts());
+    }
+
     @Test void noDropWithoutTheEntireColumnAndAReachableFloor() {
         var top = BlockPos.ORIGIN;
         var cells = new HashMap<BlockPos, BlockState>();

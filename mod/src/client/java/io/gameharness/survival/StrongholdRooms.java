@@ -21,6 +21,8 @@ final class StrongholdRooms {
     private BlockPos entrance, from;
     private boolean mayOpen;
     private StrongholdRoof roof;
+    private MasonryProbe probe;
+    private BlockPos roofLanding;
     private int settling;
     private RoomTrail.Choice choice;
     private Direction heading;
@@ -28,7 +30,8 @@ final class StrongholdRooms {
     private String status = "", lastMiss = "";
 
     static boolean validTarget(String name) {
-        return "portal_room".equals(name) || "portal_room:entrance".equals(name) || "portal_room:roof".equals(name);
+        return "portal_room".equals(name) || "portal_room:entrance".equals(name) || "portal_room:roof".equals(name)
+            || "portal_room:probe".equals(name);
     }
 
     static boolean authorized(TaskRunner.Task task) {
@@ -49,7 +52,9 @@ final class StrongholdRooms {
     String finish(TaskRunner.Task work, String detail) {
         if (owner != work) return detail;
         choice = null;
-        return detail + ", new treads " + (trail.positions() - baseline) + ", blocked approaches " + trail.failures()
+        return detail + (roofLanding == null ? "" : ", touched down at " + roofLanding.toShortString())
+            + (probe == null ? "" : ", side columns attempted " + probe.attempts())
+            + ", new treads " + (trail.positions() - baseline) + ", blocked approaches " + trail.failures()
             + (lastMiss.isEmpty() ? "" : ", last obstacle " + lastMiss);
     }
 
@@ -117,8 +122,8 @@ final class StrongholdRooms {
     }
 
     String tick(TaskRunner.Task task, ClientPlayerEntity player, ClientWorld world, Perception sight, Motor motor,
-                int tick, BooleanSupplier current, Predicate<BlockPos> permitted) {
-        if (!authorized(task) || !current.getAsBoolean() || world.getRegistryKey() != World.OVERWORLD)
+                int tick, EndBranches branches, BooleanSupplier current, Predicate<BlockPos> permitted) {
+        if (!(authorized(task) || branches.authorizesRoom(task)) || !current.getAsBoolean() || world.getRegistryKey() != World.OVERWORLD)
             return stop("blocked", "need a current Overworld room survey");
         if (player.hasVehicle() || player.isTouchingWater() || player.isInLava() || player.isOnFire())
             return stop("blocked", "need a dry approach to the masonry");
@@ -133,6 +138,7 @@ final class StrongholdRooms {
             var result = roof.tick(player, world, sight, motor, tick, current, permitted);
             status = roof.status();
             if (roof.active() || result != null) return result;
+            roofLanding = sight.walkingFeet(player);
             roof = null;
             choice = null;
         }
@@ -179,7 +185,9 @@ final class StrongholdRooms {
             choice = null;
             entrance = null;
             mayOpen = "portal_room:entrance".equals(task.target());
-            roof = "portal_room:roof".equals(task.target()) ? new StrongholdRoof() : null;
+            probe = "portal_room:probe".equals(task.target()) ? new MasonryProbe() : null;
+            roofLanding = null;
+            roof = probe != null || "portal_room:roof".equals(task.target()) ? new StrongholdRoof() : null;
         }
         // The authorized doorway may be at the end of the approach.
         // Never start a second opening or cut after entering the corridor.
@@ -190,6 +198,19 @@ final class StrongholdRooms {
                 choice = null;
                 started = tick;
                 mayOpen = false;
+            }
+        }
+        if (probe != null && entrance == null && choice == null) {
+            probe.observe(feet, sight);
+            choice = probe.advance(feet, sight);
+            if (choice == null && probe.available()) {
+                var side = probe.find(feet, heading, sight, permitted);
+                if (probe.reserve(side)) {
+                    roof = null;
+                    entrance = side;
+                    from = feet;
+                    started = tick;
+                }
             }
         }
         if (entrance != null) {
@@ -207,6 +228,11 @@ final class StrongholdRooms {
                     && player.getMainHandStack().getMaxDamage() - player.getMainHandStack().getDamage() > 2);
                 return null;
             }
+            if (probe != null) {
+                probe.opened(entrance);
+                choice = probe.advance(feet, sight);
+                started = tick;
+            }
             entrance = null;
         }
         if (choice != null && (!from.equals(feet) || tick - started > 36)) {
@@ -223,14 +249,16 @@ final class StrongholdRooms {
                 return stop("partial", "room search limit reached without a nearby frame");
             from = feet;
             var lead = sight.nearestObserved(sight.observedEndFrames(), feet, 32, null);
-            if (roof != null && lead == null) {
+            if (probe != null && probe.available() && lead == null)
+                choice = trail.approach(feet, sight, p -> probe.find(p, heading, sight, ignored -> true) != null);
+            if (choice == null && roof != null && lead == null && (probe == null || probe.available())) {
                 var opening = StrongholdRoof.candidate(feet, sight, permitted);
                 if (opening != null) {
                     roof.open(feet, opening, tick);
                     status = roof.status();
                     return null;
                 }
-                choice = trail.approach(feet, sight, p -> StrongholdRoof.candidate(p, sight, permitted) != null);
+                choice = trail.approach(feet, sight, p -> StrongholdRoof.candidate(p, sight, ignored -> true) != null);
             }
             if (choice == null) choice = trail.choose(feet, heading, sight, lead);
             if (choice == null) return stop(trail.positions() > baseline + 1 ? "partial" : "blocked",
@@ -284,13 +312,17 @@ final class StrongholdRooms {
             && (!(floor instanceof StairsBlock) && !(floor instanceof SlabBlock) || player.horizontalCollision);
         status = (choice.returning() ? "returning to an unexplored branch at " : "following the passage toward ")
             + choice.destination().toShortString();
+        boolean onward = choice.returning() && !next.equals(choice.destination()) && !jump && next.getY() == feet.getY();
+        if (onward) motor.lookAlongTravel(live.direction().getPositiveHorizontalDegrees(), 10,
+            Math.max(1, feet.getManhattanDistance(choice.destination())));
         if (next.getY() < feet.getY()) motor.moveToLanding(next);
-        else motor.moveToward(RoomTrail.crossing(next, sight.remembered(next)), false, jump, false, true);
+        else motor.moveToward(RoomTrail.crossing(next, sight.remembered(next)), false, jump, false, !onward);
         return null;
     }
 
     private void reject(String reason) {
         var step = choice.step();
+        if (probe != null) probe.blocked();
         trail.reject(from, step);
         lastMiss = reason + " at " + step.at().toShortString();
         status = lastMiss + ", checking another branch";

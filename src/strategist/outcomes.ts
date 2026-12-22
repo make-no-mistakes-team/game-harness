@@ -38,7 +38,7 @@ const operation = z.union([
   z.strictObject({ outcome: z.literal("reach"), descent: z.union([descend, z.enum(["stairs","stronghold"])]), floorY: height }),
   seek,
   z.strictObject({ outcome: z.literal("survey"), stronghold: z.literal("portal_room"),
-    clearEntrance: z.union([z.boolean(), z.literal("roof")]).describe("False for walking, true for one two-high brick wall, roof to open one adjacent column of at most two bricks from solid ground. No tunneling or Eye use.") }),
+    clearEntrance: z.union([z.boolean(), z.literal(["roof","probe"])]).describe("False for walking, true for one two-high brick wall, roof to open one adjacent column of at most two bricks from solid ground, probe for roof and side access up to six masonry cuts in total. No general tunneling or Eye use.") }),
   z.strictObject({ outcome: z.literal("survey"), cave: z.enum(["iron","diamond","coal","lava"]), nearY: height }),
   z.strictObject({ outcome: z.literal("survey"), branch: z.enum(["iron","coal"]),
     nearY: height.describe("Deliberate short dig from an existing dry underground landing within two levels. Direct tasks only.") }),
@@ -88,7 +88,7 @@ function physical(result: Result | z.infer<typeof exitWalk>) {
         : skill("descend_drop", result.descent, result.floorY);
     case "survey":
       if ("walkExits" in result) return skill("explore", "seek:Nearby exits", result.walkExits);
-      if ("stronghold" in result) return skill("search_rooms", result.clearEntrance === "roof" ? "portal_room:roof" : result.clearEntrance ? "portal_room:entrance" : "portal_room");
+      if ("stronghold" in result) return skill("search_rooms", typeof result.clearEntrance === "string" ? "portal_room:" + result.clearEntrance : result.clearEntrance ? "portal_room:entrance" : "portal_room");
       if ("cave" in result) return skill("explore_cave", result.cave, result.nearY);
       if ("branch" in result) return skill("explore_cave", "branch:" + result.branch, result.nearY);
       if ("scout" in result) return skill("explore", result.scout, result.blocks);
@@ -126,10 +126,13 @@ const action = z.strictObject({
   path: z.array(title).min(1).max(4).describe("1–4 stage titles."), label: title, dependsOnPrevious: z.boolean(), result: operation,
 });
 const job = z.string().min(1).max(120).describe("Physical work ID, or $1 through $5 for a task in this submission.");
+const masonryProbe = z.strictObject({
+  outcome: z.literal("survey"), stronghold: z.literal("portal_room"), clearEntrance: z.literal("probe"),
+}).describe("At nearby witnessed masonry only. One supported roof and side probe, up to six masonry cuts in total. No Eye use.");
 const branch = z.strictObject({
   job: job.describe("Final physical job ID, $1–$5 for a new job, or $end1 or $end2 for an earlier first-level option in this list."),
   when: z.enum(["stopped","blind","partial","blocked","success"])
-    .describe("Prefer stopped for one fallback if the last job is blocked, partial, blind or cancelled by a failed prerequisite."), next: z.union([travel, exitWalk, conditionalSeek]),
+    .describe("Prefer stopped for one fallback if the last job is blocked, partial, blind or cancelled by a failed prerequisite."), next: z.union([travel, exitWalk, masonryProbe, conditionalSeek]),
 });
 
 // Field permissions select a locally checked lead. Only direct orders and

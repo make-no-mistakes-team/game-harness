@@ -73,6 +73,18 @@ for (const wiki of [false, true]) {
     check({ fieldWork: [rule("idle", exit)] }, false);
   });
 
+  test(variant + " only the explicit bounded masonry grant can authorize a conditional cut", () => {
+    const probe = { outcome: "survey", stronghold: "portal_room", clearEntrance: "probe" };
+    const follow = (next: object) => ({ onEnd: [{ job: "return", when: "success", next }] });
+    expect(check(follow(probe), true)?.onEnd?.[0]?.next).toEqual({ kind: "search_rooms",
+      target: "portal_room:probe", count: 1, x: null, y: null, z: null });
+    for (const clearEntrance of [false, true, "roof", "tunnel"])
+      check(follow({ ...probe, clearEntrance }), false);
+    check(follow({ ...probe, at: point }), false);
+    check({ fieldWork: [rule("idle", probe)] }, false);
+    check({ fieldWork: [rule("nearby", probe)] }, false);
+  });
+
   test(variant + " field permissions cannot carry a point, widen a local grant or authorize a direct operation", () => {
     for (const bad of [
       rule("nearby", { ...gather, at: point }), rule("idle", { ...seek, bearing: point }),

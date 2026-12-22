@@ -28,6 +28,7 @@ final class EndBranches {
             }
             var point = next.pos();
             boolean valid = switch (next.kind()) {
+                case SEARCH_ROOMS -> point == null && next.count() == 1 && "portal_room:probe".equals(next.target());
                 case NAVIGATE -> point != null && next.count() >= 1 && next.count() <= 64;
                 case EXPLORE -> LocalObservation.EXITS.equals(next.target())
                     ? point == null && (next.count() == 4 || next.count() == 8 || next.count() == 12)
@@ -110,8 +111,14 @@ final class EndBranches {
     private Decision last;
     private int revised = -1;
     private List<Rule> refused = List.of();
+    private Task selectedRoom;
+
+    // The physical task itself is the capability. Copying its fields,
+    // matching an ID or merely having an armed option is insufficient.
+    boolean authorizesRoom(Task work) { return work != null && work == selectedRoom; }
 
     void clear() {
+        selectedRoom = null;
         rules = List.of();
         terminal = null;
         last = null;
@@ -163,6 +170,7 @@ final class EndBranches {
     // Only call after committing the validated itinerary. An independent
     // order outranks a previous conditional. An alias leaves the same tail.
     void revise(List<Rule> offer, boolean replacing, Task owner, Deque<Task> queue, int tick) {
+        if (replacing) selectedRoom = null;
         Task tail = tail(owner, queue);
         if (tail != null || replacing) {
             terminal = null;
@@ -192,6 +200,8 @@ final class EndBranches {
     }
 
     void finish(Task work, TaskReceipt receipt, Deque<Task> queue, Task watched) {
+        if (work == selectedRoom && !("interrupted".equals(receipt.outcome()) && queue.stream().anyMatch(t -> t == work)))
+            selectedRoom = null;
         if ("local".equals(work.source()) || "interrupted".equals(receipt.outcome())) return;
         if (pending() && !rules.getFirst().job.equals(work.id())) {
             if (queue.stream().anyMatch(t -> rules.getFirst().job.equals(t.id()))) return;
@@ -241,6 +251,7 @@ final class EndBranches {
             String reason = refusal.apply(option);
             if (reason.isEmpty()) {
                 last = new Decision(option, "started", "", tick);
+                selectedRoom = option.next.kind() == TaskKind.SEARCH_ROOMS ? option.next : null;
                 rules = option.after;
                 terminal = null;
                 revised = tick;

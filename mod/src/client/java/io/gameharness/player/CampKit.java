@@ -1,0 +1,63 @@
+package io.gameharness.player;
+
+import java.util.ArrayList;
+import java.util.List;
+import java.util.function.Function;
+
+/** Track the table we placed through use, pickup and departure. A
+ * historical table may be used, but its presence is not ownership. */
+final class CampKit {
+    private static final int[][] SIDES={{1,0},{-1,0},{0,1},{0,-1}};
+    private Cell issued,owned,collect;
+    private int original,at,until;
+
+    void reset(){issued=owned=collect=null;}
+    Cell table(){return owned;}
+    Cell pickup(){return collect;}
+
+    void observe(Scene s,Frame prior,WorldMemory memory) {
+        if(s.menu())return;
+        int tables=s.count("crafting_table");
+        if(prior!=null && prior.action()==Frame.Action.USE && prior.block()!=null
+                && "crafting_table".equals(prior.item()) && issued==null && original>0) {
+            issued=prior.block().up();
+            at=s.tick();
+        }
+        if(issued!=null) {
+            var v=memory.geometry(issued);
+            if(tables<original && v!=null && v.id().equals("crafting_table") && memory.lastSeen(issued)>=at) {
+                owned=issued;issued=null;collect=null;
+            } else if(s.tick()-at>12)issued=null;
+        }
+        if(owned!=null && memory.lastSeen(owned)==s.tick()
+                && !memory.read(owned).id().equals("crafting_table")) {
+            if(prior!=null && prior.action()==Frame.Action.MINE && owned.equals(prior.block())) {
+                collect=owned;until=s.tick()+42;
+            }
+            owned=null;
+        }
+        if(tables>0 || s.tick()>until)collect=null;
+        if(issued==null)original=tables;
+    }
+
+    /** At least one known escape must survive placement. An adjacent
+     * lower tread or upper shelf can also serve as the exit. */
+    static List<Cell> positions(Function<Cell,Scene.Voxel> read,Cell feet) {
+        var result=new ArrayList<Cell>();
+        for(var dir:SIDES) {
+            var spot=feet.plus(dir[0],0,dir[1]);
+            if(!Navigation.safe(read,spot) || read.apply(spot).surface()!=Scene.Surface.AIR
+                || read.apply(spot.down()).surface()!=Scene.Surface.SOLID)continue;
+            for(var side:SIDES) {
+                if(side==dir)continue;
+                var escape=feet.plus(side[0],0,side[1]);
+                if(Navigation.passable(read,feet,escape) || Navigation.passable(read,feet,escape.up())
+                        || Navigation.passable(read,feet,escape.down())) {
+                    result.add(spot);
+                    break;
+                }
+            }
+        }
+        return result;
+    }
+}

@@ -139,7 +139,7 @@ public final class Executive implements AutoCloseable {
         avoid.clear();viewed.clear();failures.clear();walked.clear();defense.reset();
         barter.reset();planner.heat.reset();planner.intentions.reset();
         current=advice="";clearRoute();last=null;previous=null;outsideMenu=null;evaluated=-100;
-        planner.rock.reset();
+        planner.kit.reset();planner.rock.reset();
         planner.survey.reset();crossing.reset();
         life=s.life();visit=s.visit();dimension=s.dimension();lastProgress=s.tick();
         if (revision>0 && changing) {
@@ -200,6 +200,7 @@ public final class Executive implements AutoCloseable {
         memory.update(s);
         planner.intentions.observe(s);
         planner.survey.observe(s,policy);
+        planner.kit.observe(s,last==null?null:last.frame(),memory);
         planner.rock.observe(s);
         approaches.moved(s.feet());
         search.observe(s);
@@ -290,7 +291,7 @@ public final class Executive implements AutoCloseable {
     }
 
     private int budget(Deliberation.Option item) {
-        return switch(item.verb()){case "mine" -> 110; case "craft","smelt" -> 120;case "eat" -> 48; case "inspect" -> 64; default -> 36;};
+        return switch(item.verb()){case "mine","pack" -> 110; case "craft","smelt" -> 120;case "eat" -> 48; case "inspect" -> 64; default -> 36;};
     }
 
     private void refuse(Scene s,Deliberation.Option item,String reason) {
@@ -302,6 +303,19 @@ public final class Executive implements AutoCloseable {
     private Decision attempt(Scene s,Deliberation.Option item) {
         Cell p=item.at();
         blocked="opportunity changed";
+        if(item.verb().equals("workspace"))return approach(s,p,0);
+        if(item.verb().equals("retrieve")) {
+            if(s.count("crafting_table")>0 || !p.equals(planner.kit.pickup()) || !policy.permits("travel"))return null;
+            if(p.equals(s.feet()))return decision(Frame.look(p.center()),"retrieve",item.reason(),p,"",null);
+            return approach(s,p,0);
+        }
+        if(item.verb().equals("pack")) {
+            var station=memory.geometry(p);
+            if(!p.equals(planner.kit.table()) || !policy.permits("mine") || !s.grounded()
+                    || station==null || !station.id().equals("crafting_table") || !safeToCut(p,s))return null;
+            var f=new Frame(null,false,false,false,p.center(),INTERACT,MINE,Deliberation.pick(s,station.id()),p,-1);
+            return decision(f,"pack",item.reason(),p,"",null);
+        }
         boolean outcrop=planner.rock.active(p,item.subject()) && item.verb().equals("inspect");
         boolean exploring=item.verb().equals("explore");
         if(exploring && planner.seekingTimber())p=planner.direction();
@@ -445,7 +459,7 @@ public final class Executive implements AutoCloseable {
                 if(s.grounded() && (mine ? selected!=null || p.equals(s.hit()) : gap<=4.2)) {
                     if(mine && (p.equals(s.feet().down()) || !safeToCut(p,s))) {blocked="unsafe face";return null;}
                     String tool=mine?Deliberation.pick(s,block.id()):place?item.subject():null;
-                    if(place&&(!policy.permits("build")||policy.spare(s,item.subject())<1||!Navigation.safe(memory::geometry,p.up())))return null;
+                    if(place&&(!policy.permits("build")||policy.spare(s,item.subject())<1||!CampKit.positions(memory::geometry,s.feet()).contains(p.up())))return null;
                     Point aim=selected!=null ? selected : p.center().plus(0,place?.499:0,0);
                     if(!mine && !p.equals(s.hit()) && s.tick()-committedAt>18 && s.hit()!=null && gap>2.65) {
                         var closer=approach(s,p,1.8);

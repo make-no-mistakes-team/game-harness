@@ -22,6 +22,7 @@ final class Deliberation {
     boolean seekingTimber() {return seekTimber;}
     final SurveyCourse survey=new SurveyCourse();
     final GroundCheck ground=new GroundCheck();
+    final CampKit kit=new CampKit();
     final Outcrops rock=new Outcrops();
     final SearchCues cues;
     final Worksites sites=new Worksites();
@@ -97,6 +98,18 @@ final class Deliberation {
                 }
             }
         }
+        Cell table=kit.table();
+        if(table!=null && policy.permits("mine") && policy.permits("travel") && heat.activeProduct()==null
+                && s.count("crafting_table")==0 && table.center().distance(s.eye())<=4.2
+                && ready.stream().noneMatch(o->o.verb().equals("craft") || o.verb().equals("place")
+                    || o.verb().equals("smelt") || o.verb().equals("recover")))
+            add("pack","crafting_table",table,-1,"bring the table to the next site",141);
+        if(kit.pickup()!=null && policy.permits("travel")) {
+            var drop=intentions.drops().stream().filter(c->"crafting_table".equals(c.drop())
+                && c.position().horizontal(kit.pickup().base())<2.5).findFirst().orElse(null);
+            if(drop!=null)add("recover",drop.drop(),drop.position().cell(),drop.id(),"retrieve our workbench",150);
+            else add("retrieve","crafting_table",kit.pickup(),-1,"check the released table",140);
+        }
         ready.sort(Comparator.comparingDouble(Option::score).reversed().thenComparing(Option::id));
     }
 
@@ -121,7 +134,7 @@ final class Deliberation {
     }
 
     static String pick(Scene s,String id) {
-        if (wood(id)) {
+        if (wood(id) || id.equals("crafting_table")) {
             for(String tier:List.of("netherite","diamond","iron","stone","wooden"))
                 if(s.count(tier+"_axe")>0)return tier+"_axe";
             return null;
@@ -146,13 +159,17 @@ final class Deliberation {
     }
 
     private void place(Scene s,Policy p,Provision.Need need,double value) {
-        if(!p.permits("build")) {reasons.add("placement forbidden");return;}
-        for (int[] d : new int[][]{{1,0},{-1,0},{0,1},{0,-1}}) {
-            Cell stand=s.feet().plus(d[0],0,d[1]);
-            if(Navigation.safe(memory::geometry,stand) && memory.read(stand.down()).surface()==Scene.Surface.SOLID
-                    && memory.read(stand).surface()==Scene.Surface.AIR)
-                add("place",need.subject(),stand.down(),-1,"prepare workspace",value+8);
+        if(!p.permits("build") || !p.permits("place")) {reasons.add("placement forbidden");return;}
+        for(var feet:sites.stances()) {
+            if(!feet.equals(s.feet()) && !p.permits("travel"))break;
+            var options=CampKit.positions(memory::geometry,feet);
+            if(options.isEmpty())continue;
+            if(!feet.equals(s.feet()))
+                add("workspace",need.subject(),feet,-1,"move to a site with a free exit",value+7);
+            else for(var spot:options)add("place",need.subject(),spot.down(),-1,"prepare workspace",value+8);
+            return;
         }
+        reasons.add("need a clear workspace and exit");
     }
     private void stock(Scene s,Policy p,String item,int count,double value,int depth) {
         if (depth>4 || Provision.stock(s,item)>=count) return;

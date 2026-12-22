@@ -23,6 +23,7 @@ import { macOS } from "../agent/platform.ts";
 import { JAVA, MinecraftClient } from "../minecraft/client.ts";
 import { composeMacroStrategist } from "../strategist/strategist.ts";
 import { offlineUuid, poolDiagnosticServerProperties } from "./pool.ts";
+import { diagnosticAccepted, writeArenaPlan } from "./orders.ts";
 import { readModelSelection } from "../agent/strategy-options.ts";
 
 const WORKTREE_ROOT = path.resolve(import.meta.dir, "../..");
@@ -824,6 +825,7 @@ async function runSingleScenario(scenarioId: string, runDir: string, overrideSec
   let clientProc: ChildProcess | undefined;
   let strategist: ReturnType<typeof composeMacroStrategist> | undefined;
   let evaluate: (() => { passed: boolean; reason: string }) | undefined;
+  let diagnosticOrder: string | undefined;
 
   const startedAtMs = Date.now();
   const serverLogFd = await open(path.join(runDir, "server.log"), "w", 0o600);
@@ -866,7 +868,9 @@ async function runSingleScenario(scenarioId: string, runDir: string, overrideSec
   };
 
   try {
-    // 1. Optionally start async model strategist before client joins so auth is already warm!
+    // 1. Check the actor contract before starting the adviser or seeding a fixture.
+    const launcher = new MinecraftClient(WORKTREE_ROOT, { dataDir: clientDataDir, java });
+    await launcher.stageAgentArtifact(AGENT_JAR);
     if (spec.usesModel) {
       if (!modelArg) throw new Error(`Scenario ${spec.id} requires --model PROVIDER/MODEL.`);
       const selection = readModelSelection(modelArg);
@@ -880,6 +884,8 @@ async function runSingleScenario(scenarioId: string, runDir: string, overrideSec
         assertDisplay: () => {},
       });
       await strategist.start();
+    } else {
+      diagnosticOrder = await writeArenaPlan(runDir);
     }
 
     // 2. Start isolated vanilla 1.21.4 loopback server
@@ -952,9 +958,7 @@ async function runSingleScenario(scenarioId: string, runDir: string, overrideSec
     });
     recorderProc.on("error", () => {});
 
-    // 5. Stage & launch isolated Fabric 1.21.4 client with our newly built survival-agent JAR!
-    const launcher = new MinecraftClient(WORKTREE_ROOT, { dataDir: clientDataDir, java });
-    await launcher.stageAgentArtifact(AGENT_JAR, macOS);
+    // 5. Launch the staged Fabric client.
 
     let playerName = "";
     const launched = await launcher.launchAgent({
@@ -962,6 +966,7 @@ async function runSingleScenario(scenarioId: string, runDir: string, overrideSec
       port,
       goal: "diamond_pickaxe",
       evidenceDir: runDir,
+      diagnosticOrder,
       ...(capture ?? { display, authority, stillOwned: () => true }),
       beforeConnect: async (profileName) => {
         playerName = profileName;
@@ -1125,6 +1130,8 @@ async function runSingleScenario(scenarioId: string, runDir: string, overrideSec
       metrics.alive = lastProg.alive && (lastProg.deaths ?? 0) === 0;
     }
 
+    if (diagnosticOrder && !await diagnosticAccepted(runDir))
+      throw new Error("The actor did not confirm the requested diagnostic order.");
     evaluate = () => spec.evaluate(metrics);
   } catch (err) {
     metrics.passed = false;

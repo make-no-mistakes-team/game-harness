@@ -1,7 +1,7 @@
 import { expect, spyOn, test } from "bun:test";
-import { readStrategy } from "../src/agent/strategy-options.ts";
+import { readStrategy, reasoningStartupFailure } from "../src/agent/strategy-options.ts";
 import { AuthManager } from "../src/auth/manager.ts";
-import { isCustomObjective } from "../src/shared/goals.ts";
+import { isCustomObjective, SURVIVAL_AGENT_GOALS } from "../src/shared/goals.ts";
 
 test("explicit model selection accepts distinct IDs without consulting credentials or the network", () => {
   const auth = spyOn(AuthManager, "create");
@@ -11,7 +11,11 @@ test("explicit model selection accepts distinct IDs without consulting credentia
       expect(readStrategy(["--strategy", "model", "--model", `openai-codex/${modelId}`, "diamond"]).model?.model)
         .toEqual({ provider: "openai-codex", modelId });
     }
-    expect(readStrategy(["diamond"])).toEqual({ game: ["diamond"] });
+    for (const goal of SURVIVAL_AGENT_GOALS) {
+      for (const args of [[goal], ["--model", "fixture/model", goal], ["--strategy", "deterministic", goal],
+        [goal, "--continue-from", "previous"], [goal, "--recover-crash-autosave", "previous"]])
+        expect(() => readStrategy(args)).toThrow("--strategy model --model PROVIDER/MODEL");
+    }
     expect(auth).not.toHaveBeenCalled();
     expect(fetch).not.toHaveBeenCalled();
   } finally { auth.mockRestore(); fetch.mockRestore(); }
@@ -52,6 +56,13 @@ test("reasoning requires one valid model option before the goal", () => {
     [...model, "--reasoning", "auto", "--reasoning", "low", "diamond"],
     [...model, "--reasoning", "low", "--reasoning", "auto", "diamond"],
   ]) expect(() => readStrategy(args)).toThrow("--reasoning");
+});
+
+test("failed admission names the chosen model without inventing an effort for Auto", () => {
+  const model = "fixture/selected";
+  expect(reasoningStartupFailure(model)).toContain(model);
+  expect(reasoningStartupFailure(model)).not.toContain("reasoning");
+  expect(reasoningStartupFailure(model, "high")).toContain("high reasoning");
 });
 
 test("the canonical diamond task keeps local Model continuation in the selected save", () => {
@@ -114,10 +125,14 @@ test("campaign and custom play cannot fall back to deterministic or replay mode"
   expect(() => readStrategy(["--task", "Look for a village", "custom"])).toThrow("--strategy model");
 });
 
-test("model-free and frozen diagnostic arguments pass through without selecting the ordinary advisor", () => {
-  for (const game of [["diamond"], ["--diagnostic-urgent-creeper"], ["--diagnostic-terrain", "brake-model"]]) {
+test("only isolated pool and incident diagnostics pass through without selecting a model", () => {
+  for (const game of [["--diagnostic-pool"], ["diamond", "--replay-incident", "a-save"]]) {
     expect(readStrategy(game)).toEqual({ game });
   }
+  for (const game of [["--diagnostic-pool", "--model", "fixture/model"], ["--diagnostic-urgent-creeper"],
+    ["--diagnostic-terrain", "brake-model"], ["diamond", "--replay-incident", "a-save", "--model", "fixture/model"],
+    ["custom", "--replay-incident", "a-save"], ["beat_game", "--replay-incident", "a-save"]])
+    expect(() => readStrategy(game)).toThrow();
   expect(() => readStrategy(["--strategy", "model", "--model", "openai-codex/fixture-strategy-a", "diamond", "180", "--replay-incident", "a-save"]))
     .toThrow("not an incident replay");
 });

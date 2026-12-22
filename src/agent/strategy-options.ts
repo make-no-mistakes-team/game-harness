@@ -26,18 +26,24 @@ export function readModelSelection(value: string | undefined): SurvivalModelSele
   survivalModelIdentity(selection);
   return selection;
 }
-export function reasoningStartupFailure(model: string, reasoning: ReasoningLevel) {
-  return `Cannot start ${model}. Check account access and support for ${reasoning} reasoning.`;
+export function reasoningStartupFailure(model: string, reasoning?: ReasoningLevel) {
+  return reasoning ? `Cannot start ${model}. Check account access and support for ${reasoning} reasoning.`
+    : `Cannot start ${model}. Check account access and refresh the model list.`;
 }
 /** Parsing never opens credentials, contacts a provider, or substitutes a model. */
 export function readStrategy(args: string[]): { game: string[]; model?: StrategyOptions } {
-  if (args[0] !== "--strategy") {
+  if (args[0] !== "--strategy" || args[1] !== "model") {
+    // The runner validates diagnostic orders and save names separately.
+    const [goal, flag, run] = args;
+    if (goal === "--diagnostic-pool" && args.length === 1) return { game: args };
+    if (args.length === 3 && flag === "--replay-incident" && run && !run.startsWith("--") &&
+        SURVIVAL_AGENT_GOALS.some(item => item === goal && item !== "custom" && item !== "beat_game"))
+      return { game: args };
     if (args.includes("--reasoning")) throw new Error("--reasoning requires --strategy model.");
     if (args.includes("--task")) throw new Error("--task requires --strategy model.");
-    if (args[0] === "custom" || args[0] === "beat_game") throw new Error(`${args[0]} requires --strategy model.`);
-    return { game: args };
+    throw new Error("Player only has been retired. Survival runs send gameplay to the selected model. " +
+      "You can still watch recordings in History.\nUsage: bun run play:agent --strategy model --model PROVIDER/MODEL GOAL");
   }
-  if (args[1] !== "model") throw new Error("Expected --strategy model. Omit it for model-free play.");
   let i = 2, task: string | undefined, model: SurvivalModelSelection | undefined;
   let reasoning: ReasoningLevel | "auto" | undefined;
   while (["--task", "--model", "--reasoning"].includes(args[i] ?? "")) {

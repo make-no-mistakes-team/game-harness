@@ -28,7 +28,7 @@ final class OrderLedger {
     }
     record Change(Admission admission, boolean replacing, Task retained, Task refill) {}
     @FunctionalInterface interface Guard {
-        String refusal(List<Task> jobs, boolean replacing);
+        String refusal(List<Task> jobs, boolean replacing, List<Disposition> slots);
     }
     private record Slot(Task request, String workId) {}
     private record Finished(Task task, TaskReceipt receipt) {}
@@ -209,7 +209,7 @@ final class OrderLedger {
     Change admit(Task owner, boolean retiring, Deque<Task> queue, List<Task> requests, boolean replace,
                  Set<String> seenIds, int basis, int tick, Predicate<Task> satisfied, Consumer<TaskReceipt> receipt) {
         return admit(owner, retiring, queue, requests, replace, seenIds, basis, tick, satisfied, receipt,
-            (jobs, replacing) -> "");
+            (jobs, replacing, slots) -> "");
     }
 
     Change admit(Task owner, boolean retiring, Deque<Task> queue, List<Task> requests, boolean replace,
@@ -322,7 +322,7 @@ final class OrderLedger {
 
         // Check all grants against the resulting physical work before making
         // any changes. A satisfied or aliased ordinal is not a new job.
-        String refusal = guard.refusal(List.copyOf(jobs), replacing);
+        String refusal = guard.refusal(List.copyOf(jobs), replacing, List.copyOf(dispositions));
         if (!refusal.isEmpty()) return decline(requests, refusal);
         Task head = keepActive ? jobs.removeFirst() : null;
         // Local overlays have their own bounded skills. Never truncate a repair to make room.

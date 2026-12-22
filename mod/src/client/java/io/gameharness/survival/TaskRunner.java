@@ -1100,11 +1100,17 @@ final class TaskRunner {
         if (portal != null && tasks != null && tasks.stream().anyMatch(t -> portal.expiredFrame(t, basisTick)))
             return OrderLedger.decline(tasks, "portal quote expired, reassess the frame").admission();
         Task previous = queue.isEmpty() ? current : queue.getLast();
-        var alternatives = plan == null || plan.onEnd() == null ? null
+        var proposal = plan == null || plan.onEnd() == null ? null
             : plan.onEnd().stream().map(rule -> rule.bind(perception)).toList();
+        class Checked {
+            List<EndBranches.Rule> alternatives;
+        }
+        var checked = new Checked();
         var change = orders.admit(active, changingPlan, queue, tasks == null ? List.of() : tasks, replaceQueue,
-            seenIds, basisTick, currentTick, this::satisfiedNow, this::recordReceipt, (jobs, replacing) -> {
+            seenIds, basisTick, currentTick, this::satisfiedNow, this::recordReceipt, (jobs, replacing, slots) -> {
                 if (plan == null) return "";
+                var alternatives = EndBranches.resolve(proposal, plan.tasks(), jobs, replacing, slots);
+                checked.alternatives = alternatives;
                 if (!plan.goalComplete() && plan.tasks().isEmpty() && alternatives == null && plan.encounter() == null
                         && plan.fieldWork() == null && seenIds.stream().anyMatch(id -> !id.startsWith("fast-"))
                         && jobs.stream().noneMatch(job -> seenIds.contains(job.id())))
@@ -1127,6 +1133,7 @@ final class TaskRunner {
             if (work.kind() == TaskKind.INTERACT_BLOCK) openingGate = work.id();
             if (work.kind() == TaskKind.EXPLORE) openingSurvey = work.id();
         } else openingGate = null;
+        var alternatives = checked.alternatives;
         branches.revise(alternatives, change.replacing() || plan != null && plan.goalComplete(),
             change.retained(), queue, currentTick);
         if (alternatives != null) orders.forgetPartial();

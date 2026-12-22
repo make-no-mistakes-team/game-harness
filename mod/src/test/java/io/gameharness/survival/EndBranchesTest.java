@@ -477,6 +477,33 @@ final class EndBranchesTest {
         }
     }
 
+    @Test void aDuplicateEyeAtTheTailCannotVetoTheRequestedBoatOrGainANewThrowBudget() throws Exception {
+        String eye = SURVEY.replace("explore", "eye").replace("seek:upper level", "search:12").replace("48","6");
+        String boat = SURVEY.replace("explore", "craft").replace("seek:upper level", "oak_boat").replace("48","1");
+        permit(wire("s", 1, "", eye, "null"), 4);
+        active(dispatch(5));
+        String revised = wire("r", 6, "s-1", boat + "," + EAST + "," + eye,
+            "[" + option("r", 1, "r-3", "blocked", REACH) + "]")
+            .replace("\"replaceQueue\":false", "\"replaceQueue\":true");
+        var admitted = send(revised, 10);
+        assertTrue(admitted.accepted(), admitted.reason());
+        assertEquals("blocked", admitted.dispositions().get(2).status());
+        assertEquals("oak_boat", dispatch(11).target());
+        assertEquals("seek:east passage", dispatch(12).target());
+        assertNull(dispatch(13), "never repeat the Eye payment or transfer its fallback onto another job");
+        assertTrue(report(SAFE).getAsJsonArray("onEnd").isEmpty());
+    }
+
+    @Test void anEquivalentOrdinalInThisSubmissionBindsToThePhysicalJobOnce() throws Exception {
+        permit(wire("s", 1, "", SURVEY, "null"), 4);
+        active(dispatch(5));
+        permit(wire("alias", 6, "s-1", SURVEY, "[" + option("alias", 1, "alias-1", "blind", EAST) + "]"), 7);
+        assertEquals("s-1", report(SAFE).getAsJsonArray("onEnd").get(0).getAsJsonObject().get("job").getAsString());
+        finish("blind", 10);
+        assertEquals("alias-end-1", dispatch(11).id());
+        assertNull(dispatch(12));
+    }
+
     @Test void aliasesCannotSupplyAResultOrResetThePausedJob() throws Exception {
         permit(wire("s", 1, "", SURVEY, "[" + option("s", 1, "s-1", "blind", EAST) + "]"), 4);
         var job = dispatch(5);

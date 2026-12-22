@@ -55,6 +55,24 @@ final class EndBranches {
         }
     }
 
+    /** Resolve an ordinal only in the candidate that created it. Old aliases
+     * cannot stand in for today's physical work. A blocked one-shot has no
+     * future result, so never transfer its fallback onto another job. */
+    static List<Rule> resolve(List<Rule> offer, List<Task> requests, List<Task> jobs,
+                              boolean replacing, List<OrderLedger.Disposition> slots) {
+        if (offer == null || offer.isEmpty() || requests.isEmpty()) return offer;
+        String id = requests.getLast().id();
+        if (offer.stream().anyMatch(rule -> !rule.job().equals(id))) return offer;
+        var slot = slots.stream().filter(d -> d.id().equals(id)).findFirst().orElse(null);
+        if (slot == null) return offer;
+        if ("blocked".equals(slot.status()) && replacing && slots.stream().anyMatch(d -> "waiting".equals(d.status())))
+            return List.of();
+        if (!"retained".equals(slot.status()) || jobs.isEmpty()) return offer;
+        Task tail = jobs.getLast();
+        if (!tail.id().equals(slot.workId()) || !TaskPolicy.sameWork(tail, requests.getLast())) return offer;
+        return offer.stream().map(r -> new Rule(tail.id(), r.when, r.next, r.landmark, r.landing)).toList();
+    }
+
     private record Terminal(Task work, String result, int tick) {}
     private record Decision(Rule rule, String result, String reason, int tick) {}
     private List<Rule> rules = List.of();

@@ -9,6 +9,45 @@ import org.junit.jupiter.api.Test;
 import static org.junit.jupiter.api.Assertions.*;
 
 final class BowViewTest {
+    @Test void lateralMotionStillAllowsAReleaseBetweenDiscreteLooks() {
+        for (double[] frame : new double[][]{{.05}, {.05, .003, .027, .004}, {1. / 60}, {1. / 144}}) {
+            for (double speed : new double[]{-.22, .22}) {
+                var view = new BowView();
+                var camera = new CameraMotion();
+                float yaw = 75, pitch = 14;
+                double time = 0;
+                int looks = 0, index = 0, release = -1;
+                Vec3d previous = null, velocity = Vec3d.ZERO;
+                for (int tick = 0; tick <= 40; tick++) {
+                    Vec3d point = new Vec3d((tick - 24) * speed, 1, 21);
+                    velocity = RangedSkill.observedMotion(previous, point, 1, velocity);
+                    previous = point;
+                    var target = BowShot.intercept(Vec3d.ZERO, Vec3d.ZERO, point, velocity);
+                    var look = view.draw(tick, tick, yaw, pitch, target, .22);
+                    if (look != null) {
+                        assertTrue(Vec3d.fromPolar(look.pitch(), look.yaw()).distanceTo(target.direction()) > .001);
+                        camera.aim(yaw, pitch, look.yaw(), look.pitch(), Motor.LookMode.COMBAT, false, tick, 3241 + tick);
+                        looks++;
+                    }
+                    if (target.ready(tick, Vec3d.fromPolar(pitch, yaw), .22)) {
+                        release = tick;
+                        break;
+                    }
+                    while (time < (tick + 1) * .05 - 1e-8) {
+                        double dt = frame[index++ % frame.length];
+                        time += dt;
+                        if (!camera.active) continue;
+                        camera.step(camera.yawError(yaw, camera.targetYaw), camera.targetPitch - pitch, dt);
+                        yaw += (float) camera.yawStep;
+                        pitch += (float) camera.pitchStep;
+                    }
+                }
+                assertTrue(release >= 20 && release < 36, "no safe release on a crossing target");
+                assertTrue(looks > 1 && looks <= 8);
+            }
+        }
+    }
+
     @Test void crossingOverheadWithinTheHitAreaDoesNotCauseAHalfTurn() {
         var view = new BowView();
         var overhead = shot(180, -89, 15);

@@ -52,6 +52,10 @@ public final class Senses {
         var eye = point(player.getEyePos());
         boolean menu = client.currentScreen != null || client.getOverlay() != null;
         var feet = feet(pos, player.isOnGround());
+        if (player.isOnGround()) {
+            feet = supportingTread(pos, feet, cell ->
+                player.isSupportedBy(new BlockPos(cell.x(),cell.y()-1,cell.z())));
+        }
         var inventory = new HashMap<String,Integer>();
         var pack = player.getInventory();
         for (int i = 0; i < pack.size(); ++i) {
@@ -108,6 +112,19 @@ public final class Senses {
     }
 
     private static Point point(Vec3d v) { return new Point(v.x,v.y,v.z); }
+
+    // On descent the body center can cross a lip while the heel still
+    // touches the upper tread. Identify actual contact only, never sample
+    // neighboring block types to infer the player's support.
+    static Cell supportingTread(Point pos,Cell center,java.util.function.Predicate<Cell> supported) {
+        if (supported.test(center))return center;
+        for(int x=-1;x<=1;x++)for(int z=-1;z<=1;z++) {
+            var candidate=center.plus(x,0,z);
+            if (Math.abs(pos.x()-candidate.x()-.5)<.80001 && Math.abs(pos.z()-candidate.z()-.5)<.80001
+                    && supported.test(candidate))return candidate;
+        }
+        return center;
+    }
 
     static Cell feet(Point pos, boolean grounded) {
         return grounded ? new Cell((int)Math.floor(pos.x()),(int)Math.ceil(pos.y()-1e-5),(int)Math.floor(pos.z()))

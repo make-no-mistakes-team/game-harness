@@ -343,9 +343,11 @@ public final class Executive implements AutoCloseable {
             gaze=ahead;
         }
         boolean edge=Navigation.exposed(memory::read,step);
-        boolean rise=Navigation.height(memory::read,step)-s.position().y()>.60;
+        double elevation=Navigation.height(memory::read,step)-s.position().y();
+        boolean rise=elevation>.60;
+        boolean dropping=elevation<-.3;
         var aim=gaze.base().plus(0,1.1,0);
-        Frame move=new Frame(step.base(),!edge&&s.food()>7&&legIndex+1<steps.size(),rise,edge&&!rise,aim,
+        Frame move=new Frame(step.base(),!edge&&!dropping&&s.food()>7&&legIndex+1<steps.size(),rise,edge&&!rise&&!dropping,aim,
             TRAVEL,NONE,null,null,-1);
         return decision(move,"travel",current.isEmpty()?"reach a new viewpoint":"approach "+current,step,"",null);
     }
@@ -355,6 +357,7 @@ public final class Executive implements AutoCloseable {
             var move=walk(s);
             if(move!=null)return move;
         }
+        if (focus!=null && memory.lastSeen(focus)>=0 && memory.lastSeen(focus)==s.tick())look=null;
         if(look!=null && s.tick()<nextScan)
             return decision(Frame.look(look),"inspect","check unseen ground",focus,"",null);
         if(focus!=null) {viewed.put(focus,s.tick());focus=null;}
@@ -379,12 +382,24 @@ public final class Executive implements AutoCloseable {
             double a=heading+Math.toRadians(k%2==0?15*k:-15*(k+1));
             int dist=ring==0?2:ring==1?4:8;
             Cell q=s.feet().plus((int)Math.round(-Math.sin(a)*dist),ring==2?1:-1,(int)Math.round(Math.cos(a)*dist));
-            if(memory.read(q)!=null||viewed.containsKey(q)) continue;
+            if(memory.read(q)!=null||viewed.containsKey(q)||!lineAvailable(s.eye(),q)) continue;
             focus=q;look=q.center();nextScan=s.tick()+14;
             return decision(Frame.look(look),"inspect","check an unknown approach",q,"",null);
         }
         rejected.add("no reachable unexamined frontier");
         return decision(Frame.release(),"blocked","no supported method or unresolved local view",null,"",null);
+    }
+
+    private boolean lineAvailable(Point eye, Cell q) {
+        Point end=q.center();
+        int n=(int)Math.ceil(eye.distance(end)*4);
+        for(int i=1;i<n;i++) {
+            double f=(double)i/n;
+            var at=eye.plus((end.x()-eye.x())*f,(end.y()-eye.y())*f,(end.z()-eye.z())*f).cell();
+            var known=memory.read(at);
+            if(known!=null && !known.clear() && !at.equals(q))return false;
+        }
+        return true;
     }
 
     private Decision decision(Frame f,String method,String reason,Cell target,String hold,String recipe) {

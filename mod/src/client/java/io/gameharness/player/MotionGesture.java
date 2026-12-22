@@ -11,6 +11,12 @@ final class MotionGesture {
     record Delta(double yaw, double pitch) {
         static final Delta STILL = new Delta(0, 0);
     }
+    private GazeProfile profile;
+    private GazeProfile.Band band;
+    private double startYaw,startPitch,arcYaw,arcPitch;
+
+    void profile(GazeProfile value) { profile=value; clear(); }
+
     private Frame.Mode owner;
     private double endYaw, endPitch, speedYaw, speedPitch;
     private double elapsed, duration;
@@ -85,7 +91,14 @@ final class MotionGesture {
         sinceAcquire = 0;
         // A broad look has a strong middle impulse. Keep the angular
         // acceleration continuous through modest course changes.
-        duration = (.074 + .028 * Math.sqrt(distance)) * (urgent ? .69 : mode == TRAVEL ? 1.08 : 1);
+        band=profile==null || urgent ? null : profile.predict(dy,dp);
+        if (band!=null) {
+            startYaw=yaw;startPitch=pitch;arcYaw=endYaw-yaw;arcPitch=endPitch-pitch;
+            duration=band.seconds()[1];
+            // Cap acceleration indirectly by reserving enough time for
+            // the learned peak under the actuator's angular speed limit.
+            duration=Math.max(duration, distance/485);
+        } else duration = (.074 + .028 * Math.sqrt(distance)) * (urgent ? .69 : mode == TRAVEL ? 1.08 : 1);
         turning = true;
     }
 
@@ -95,6 +108,19 @@ final class MotionGesture {
         // A hitch must not release a whole stored turn in one render.
         double dt = Math.min(.045, seconds);
         elapsed += dt;
+        if (band!=null) {
+            double phase=Math.min(1,elapsed/duration);
+            double forward=band.value(band.progress(),phase);
+            double offset=band.value(band.bend(),phase)*(arcYaw<0?-1:1);
+            double y=wrap(startYaw+arcYaw*forward-arcPitch*offset-yaw);
+            double p=Math.clamp(startPitch+arcPitch*forward+arcYaw*offset,-90,90)-pitch;
+            double gain=Math.min(1,Math.min(33,810*dt)/Math.max(1e-8,Math.hypot(y,p)));
+            if (phase==1 && gain==1) {
+                turning=false;
+                speedYaw=speedPitch=0;
+            }
+            return new Delta(y*gain,p*gain);
+        }
         double dy = wrap(endYaw-yaw), dp = endPitch-pitch;
         double left = Math.hypot(dy,dp);
         if (left < .105) {

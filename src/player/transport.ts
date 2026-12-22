@@ -1,5 +1,5 @@
 import { createServer, type Socket } from "node:net";
-import { mkdir, unlink, writeFile, appendFile } from "node:fs/promises";
+import { mkdir, unlink, writeFile, appendFile, readFile, lstat } from "node:fs/promises";
 import { join } from "node:path";
 import { randomUUID } from "node:crypto";
 import type { Observation, PlayerLink, Policy } from "./link.ts";
@@ -21,7 +21,7 @@ export class PlayerTransport implements PlayerLink {
   private readonly folder: string;
   private get endpoint() { return join(this.folder, "endpoint.json"); }
 
-  constructor(dir:string, signal:AbortSignal, authDirectory:string, private limits:string[],
+  constructor(dir:string, signal:AbortSignal, private authDirectory:string, private limits:string[],
               private problem:(reason:string)=>void) {
     this.folder = join(dir,"player");
     this.advice = new Advice(signal, {authDirectory,report: event=>{
@@ -34,6 +34,18 @@ export class PlayerTransport implements PlayerLink {
 
   async open() {
     await mkdir(this.folder,{recursive:true,mode:0o700});
+    const gaze = join(this.authDirectory,"gaze.json");
+    const stat=await lstat(gaze).catch((error: NodeJS.ErrnoException)=>{
+      if(error.code!=="ENOENT")throw error;
+    });
+    if(stat){
+      if(!stat.isFile()||stat.size>32768||stat.nlink!==1)throw Error("Invalid motion profile file.");
+      const data=await readFile(gaze,"utf8");
+      const profile=JSON.parse(data);
+      if(profile?.version!==1||!Array.isArray(profile.bands)||profile.bands.length!==18)
+        throw Error("Unknown motion model.");
+      await writeFile(join(this.folder,"gaze.json"),data,{flag:"wx",mode:0o600});
+    }
     await new Promise<void>((ok,fail)=>{
       this.server.once("error",fail);
       this.server.listen(0,"127.0.0.1",()=>{ this.server.off("error",fail);ok(); });

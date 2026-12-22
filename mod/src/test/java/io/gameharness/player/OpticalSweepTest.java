@@ -8,6 +8,13 @@ import org.junit.jupiter.api.Test;
 import static org.junit.jupiter.api.Assertions.*;
 
 final class OpticalSweepTest {
+    @Test void senseActualHeelUntilTheLowerTreadOwnsTheBody() {
+        var old=new Cell(8,70,6);
+        var center=old.plus(0,0,1);
+        assertEquals(old,Senses.supportingTread(new Point(8.5,70,7.1),center,old::equals));
+        assertEquals(center,Senses.supportingTread(new Point(8.5,70,7.5),center,old::equals));
+        assertEquals(center,Senses.supportingTread(new Point(8.5,70,7.1),center,center::equals));
+    }
     private static final Point EYE = new Point(.5, 65.62, .5);
     private final OpticalSweep camera = new OpticalSweep(EYE, 0, 0, 65, 16./9, 40);
 

@@ -38,6 +38,8 @@ public final class Motion {
     private int life, visit;
     private Applied applied = IDLE;
 
+    void profile(GazeProfile value) { gesture.profile(value); }
+
     public Applied applied() { return applied; }
 
     private static boolean playable(MinecraftClient client) {

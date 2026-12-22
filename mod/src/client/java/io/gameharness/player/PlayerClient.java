@@ -39,6 +39,7 @@ public final class PlayerClient implements ClientModInitializer {
             throw new IllegalStateException("Continuous control requires a supervised ordinary world");
         allowRespawn=Files.isRegularFile(root.resolve("allow-vanilla-respawn"),LinkOption.NOFOLLOW_LINKS);
         try {
+            motion.profile(GazeProfile.load(root.resolve("player/gaze.json")));
             link=new PlayerChannel(root,goal);
             memory=new WorldMemory(root.resolve("player").resolve("world"));
             executive=new Executive(memory,goal,link.limits);

@@ -2,6 +2,7 @@ package io.gameharness.survival;
 
 import static io.gameharness.survival.CombatPlanner.*;
 
+import java.util.List;
 import net.minecraft.inventory.Inventory;
 import net.minecraft.item.SwordItem;
 import net.minecraft.util.math.Box;
@@ -14,6 +15,7 @@ final class BlazeVolley {
     private boolean lit;
     private Vec3d bearing;
     private int lastBall = -100;
+    private int litSince;
 
     void reset() {
         seen = holdUntil = -1;
@@ -41,6 +43,7 @@ final class BlazeVolley {
             // The pose ends six ticks after launch. A distant shot can still be airborne.
             holdUntil = tick + (int) Math.ceil(lone.dist());
         }
+        if (!continuous || !lit) litSince = tick;
         seen = tick;
         id = lone.entityId();
         lit = lone.rangedDrawing();
@@ -52,6 +55,25 @@ final class BlazeVolley {
     boolean canCommit(int tick, int ticksNeeded) {
         return seen == tick && bearing(tick) == null && tick >= holdUntil
             && (!lit || tick + ticksNeeded < guardAt);
+    }
+
+    /** A distant shooter need not drive an expedition back up its own
+     * trail. Keep the cool pose in sight too, so we can use the beginning
+     * of a witnessed charge. A pack or a closer threat ends that option. */
+    static ThreatInfo crossing(List<ThreatInfo> hazards) {
+        ThreatInfo lone = null;
+        for (var t : hazards) {
+            if (t.blastRisk() || t.tridentRisk() || t.dist() <= 12) return null;
+            if (!t.firingLine()) continue;
+            if (lone != null || t.occluded() || t.kind() != ThreatKind.BLAZE || t.dist() <= 16) return null;
+            lone = t;
+        }
+        return lone;
+    }
+
+    boolean guardingCrossing(int tick, ThreatInfo shooter, boolean incoming) {
+        return seen == tick && id == shooter.entityId() && (incoming || bearing(tick) != null
+            || tick < holdUntil || lit && tick - litSince < 90 && !canCommit(tick, 12));
     }
 
     boolean canDraw(int tick, ThreatInfo target, int drawn, boolean forLoot) {

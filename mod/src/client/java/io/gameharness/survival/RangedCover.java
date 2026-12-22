@@ -35,6 +35,14 @@ final class RangedCover {
         if (contact) lastContact = tick;
     }
 
+    /** A pinned timer can outlive the firing pose. Do not open the pack
+     * for a wall that the placement controller would refuse to build. */
+    static boolean needsBlocks(List<ThreatInfo> threats, boolean shield, boolean trapped) {
+        var shooter = firingThreat(threats);
+        return shooter != null && shooter.dist() >= 3.2
+            && (shooter.kind() != ThreatKind.BLAZE || !shield || trapped);
+    }
+
     static boolean material(ItemStack stack) {
         return !stack.isEmpty() && Motor.isNonFlammableScaffoldItem(stack.getItem()) && Motor.isShelterBlock(stack);
     }
@@ -112,12 +120,17 @@ final class RangedCover {
                 lastZ = bz;
                 int remaining = 0;
                 double gain = Double.POSITIVE_INFINITY;
+                double nearest = Double.POSITIVE_INFINITY;
                 for (var t : threats) {
-                    gain = Math.min(gain, Math.hypot(next.x - t.x(), next.z - t.z())
-                        - Math.hypot(pos.x - t.x(), pos.z - t.z()));
+                    double gap = Math.hypot(next.x - t.x(), next.z - t.z());
+                    nearest = Math.min(nearest, gap);
+                    gain = Math.min(gain, gap - Math.hypot(pos.x - t.x(), pos.z - t.z()));
                     if (!t.occluded() && !ShieldRetreat.screened(next, t, wall)) remaining++;
                 }
-                if (gain < -.15 || remaining > exposed) break;
+                // Crossing an oblique doorway can briefly shorten the gap.
+                // Only pay that cost when the jamb screens the entire volley.
+                if (remaining > exposed || gain < -.85 || gain < -.15 && nearest < 4) break;
+                if (gain < -.15 && remaining > 0) continue;
                 if (remaining >= exposed) continue;
                 double quality = (exposed - remaining) * 4 + gain * .3 - d;
                 if (quality > score) {

@@ -29,6 +29,28 @@ final class BlazeCombatTest {
             false, 12, CombatStance.AUTO, List.of(threats), shot);
     }
 
+    @Test void guardTheActualVolleyThenResumeTravelWithoutShoppingForCover() {
+        var fire = new CombatPursuit();
+        var cool = blaze(21, 24, 0, false, 0);
+        var lit = blaze(21, 24, 0, true, 0);
+        assertNull(BlazeVolley.crossing(List.of(lit, blaze(2, 15, 0, false, 0))));
+        assertNull(BlazeVolley.crossing(List.of(lit, blaze(2, 24, 0, true, 0))));
+        assertFalse(RangedCover.needsBlocks(List.of(cool), true, false));
+        assertTrue(RangedCover.needsBlocks(List.of(cool), true, true));
+        assertFalse(RangedCover.needsBlocks(List.of(), true, true));
+        for (int tick = 0; tick <= 120; tick++) {
+            var shooter = tick < 5 || tick >= 83 ? cool : lit;
+            var crossing = BlazeVolley.crossing(List.of(shooter));
+            assertNotNull(crossing);
+            var shot = tick == 70 || tick == 76 || tick == 82 ? HERE.add(0, 1, 5) : null;
+            fire.watchFire(tick, HERE, shooter == lit ? List.of(shooter) : List.of(), shot, shot, crossing);
+            assertEquals(tick >= 43 && tick < 107, fire.blaze.guardingCrossing(tick, crossing, shot != null));
+        }
+        fire.reset();
+        fire.watchFire(200, HERE, List.of(lit), null);
+        assertTrue(fire.blaze.guardingCrossing(200, lit, false));
+    }
+
     @Test void newlyLaunchedFireballsAreSlowerThanArrowsButMustBeApproaching() {
         var velocity = new Vec3d(0, 0, -.1);
         var toward = new Vec3d(0, -.5, -12);

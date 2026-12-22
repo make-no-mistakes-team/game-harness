@@ -50,8 +50,13 @@ final class CombatPursuit {
     }
 
     void watchFire(int tick, Vec3d pos, List<CombatPlanner.ThreatInfo> threats, Vec3d flight, Vec3d fireball) {
+        watchFire(tick, pos, threats, flight, fireball, null);
+    }
+
+    void watchFire(int tick, Vec3d pos, List<CombatPlanner.ThreatInfo> threats, Vec3d flight, Vec3d fireball,
+                   CombatPlanner.ThreatInfo crossing) {
         var shooter = CombatPlanner.firingThreat(threats);
-        blaze.watch(tick, threats.size() == 1 ? shooter : null, fireball);
+        blaze.watch(tick, threats.isEmpty() ? crossing : threats.size() == 1 ? shooter : null, fireball);
         if (shooter == null && flight == null) {
             if (tick - fireSeen > 16) pinnedSince = -1;
         } else {

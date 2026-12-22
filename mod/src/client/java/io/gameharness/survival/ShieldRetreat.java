@@ -136,7 +136,9 @@ final class ShieldRetreat {
                 || !shooter.firingLine() || Math.abs(pos.y - Math.floor(pos.y)) > .001) return null;
         var feet = BlockPos.ofFloored(pos);
         int y = feet.getY();
-        if (tread == null || tick != edgeTick + 1 || edgeShooter != shooter.entityId()) {
+        // A brief interruption can finish after we center on the tread.
+        // Keep the original deadline and recheck overlap and support below.
+        if (tread == null || tick - edgeTick > 8 || edgeShooter != shooter.entityId()) {
             if (!trapped || probe.probe(feet.getX(), y - 1, feet.getZ()) != CellKind.PASSABLE) return null;
             tread = null;
             double nearest = Double.POSITIVE_INFINITY;

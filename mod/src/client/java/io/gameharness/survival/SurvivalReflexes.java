@@ -462,8 +462,11 @@ final class SurvivalReflexes {
         var primary = pursuit.focus(contacts, currentTick);
         meleeGuard.observe(currentTick, primary, contacts, incomingArrow,
             shieldBlocks > blocksBefore || perception.lastAttackTick() == currentTick);
+        var crossing = order != null && (order.kind() == TaskRunner.TaskKind.EXPLORE
+                || order.kind() == TaskRunner.TaskKind.EXPLORE_CAVE || order.kind() == TaskRunner.TaskKind.NAVIGATE)
+            ? BlazeVolley.crossing(remembered) : null;
         pursuit.watchFire(currentTick, player.getPos(), contacts, incomingArrow ? firingLine() : null,
-            perception.incomingFireballBearing());
+            perception.incomingFireballBearing(), crossing);
         if (player.isOnGround()) cover.observe(player.getBlockPos(), currentTick,
             incomingArrow || !contacts.isEmpty() || retreat.tridentSource() != null);
         underPressure = breakout.pressured(currentTick, player.getPos(), contacts, incomingArrow);
@@ -528,6 +531,27 @@ final class SurvivalReflexes {
             || (primary != null && (threatLocated || recentlyHurt || !retreat.handingOff(currentTick)));
 
         Vec3d volley = pursuit.blaze.bearing(currentTick);
+        if (crossing != null && !fleeLatched && !blast && retreat.tridentSource() == null
+                && !recentlyHurt && player.getHealth() >= 16 && player.getHungerManager().getFoodLevel() > 6
+                && !burning && !player.isTouchingWater() && !player.hasVehicle() && Motor.isShieldReady(player)
+                && combatStance != CombatPlanner.CombatStance.FLEE && combatStance != CombatPlanner.CombatStance.SHELTER
+                && !gui.isBusy() && client.currentScreen == null && !combatSwap) {
+            if (pursuit.blaze.guardingCrossing(currentTick, crossing, incomingArrow)) {
+                var step = player.isOnGround() ? screenedStep(player, List.of(crossing)) : null;
+                raiseShield(player, RetreatCourse.shieldAim(player.getPos(), crossing, List.of(crossing),
+                    incomingArrow ? firingLine() : volley));
+                if (step != null) motor.moveRelativeToYaw(step.dx(), step.dz(), false, false);
+                lastAction = CombatPlanner.TacticalAction.SHIELD_HOLD;
+                activeStatus = step == null ? "blocking distant blaze fire" : "sidestepping distant blaze fire";
+                return true;
+            }
+            // Return the hands to the route during the early charge. A
+            // continuously lit, stalled attacker falls back to normal combat.
+            if (crossing.rangedDrawing() && !incomingArrow && pursuit.blaze.canCommit(currentTick, 12)) {
+                lastAction = CombatPlanner.TacticalAction.CAUTIOUS_PEEK;
+                return false;
+            }
+        }
         if (volley != null && !incomingArrow && !blast && retreat.tridentSource() == null
                 && (primary == null || primary.occluded())) {
             closeScreenIfOpen();
@@ -927,7 +951,8 @@ final class SurvivalReflexes {
         if (bowOnly && !bow) return false;
         boolean cover = !bow && pursuit.pinned(lastTickSeen) && motor.findHotbarNonFlammableScaffold() < 0
             && player.getInventory().main.stream().anyMatch(RangedCover::material);
-        if (cover && Motor.isShieldReady(player) && screenedStep(player, threats) != null) return false;
+        if (cover && (!RangedCover.needsBlocks(threats, Motor.isShieldReady(player), lastEscape.trapped())
+                || screenedStep(player, threats) != null)) return false;
         if (!bow && !cover && (Motor.bestHotbarWeaponScore(player) >= 6.5 || Motor.bestBackpackWeaponScore(player) < 6.5)) {
             return false;
         }
@@ -1534,7 +1559,8 @@ final class SurvivalReflexes {
                 && recoverShieldFooting(player, threats, shooter, incomingArrow)) return;
         // Keep moving through the reload instead of dropping the shield for
         // a wall when a short, witnessed step already screens the firing line.
-        if (shieldUsable && shooter != null && (lastEscape.trapped() || shooter.kind() == CombatPlanner.ThreatKind.BLAZE)
+        if (!blast && shooter != null && (!shieldUsable || lastEscape.trapped() || underPressure
+                || shooter.kind() == CombatPlanner.ThreatKind.BLAZE)
                 && retreat.tridentSource() == null
                 && player.isOnGround() && !player.isTouchingWater() && !player.hasVehicle()) {
             if (stepBehindCover(player, threats, incomingArrow)) return;
@@ -1710,13 +1736,16 @@ final class SurvivalReflexes {
         if (shooter == null) return false;
         var step = screenedStep(player, threats);
         if (step == null) return false;
-        retreat.guardLine(lastTickSeen, player.getPos(), shooter, threats, incoming ? firingLine() : null);
-        raiseShield(player, retreat.guardSource(lastTickSeen));
+        boolean shield = Motor.isShieldReady(player);
+        if (shield) {
+            retreat.guardLine(lastTickSeen, player.getPos(), shooter, threats, incoming ? firingLine() : null);
+            raiseShield(player, retreat.guardSource(lastTickSeen));
+        } else motor.clearAim();
         lastAction = CombatPlanner.TacticalAction.FLEE;
         lastEscape = new CombatPlanner.EscapeAssessment(step.dx(), step.dz(), 1, 1, true);
         followRetreat(player, threats, incoming);
         motor.moveRelativeToYaw(step.dx(), step.dz(), false, false);
-        activeStatus = "stepping behind cover under shield";
+        activeStatus = shield ? "stepping behind cover under shield" : "breaking sight behind cover";
         return true;
     }
 

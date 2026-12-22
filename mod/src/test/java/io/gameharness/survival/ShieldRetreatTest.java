@@ -126,6 +126,18 @@ final class ShieldRetreatTest {
         assertNull(escape.recoverEdge(6, EDGE, 0, lone, fire, true, false));
     }
 
+    @Test void aSingleLostUpdateAfterRecenteringDoesNotStrandTheClimb() {
+        var lone = List.of(lowerArcher(EDGE, 0));
+        var center = new Vec3d(1.5, 64, 1.5);
+        assertNotNull(escape.recoverEdge(0, EDGE, 0, lone, CORNER, true, false));
+        assertNull(escape.recoverEdge(1, center, 0, lone, CORNER, true, false));
+        // A brief interruption for a swap or a missed sighting can span the reload.
+        var rise = escape.recoverEdge(5, center, 0, lone, CORNER, true, true);
+        assertNotNull(rise);
+        assertTrue(rise.jump() && rise.dz() > .99);
+        assertNull(escape.recoverEdge(32, center, 0, lone, CORNER, true, true));
+    }
+
     @Test void aCenteredHeelStillNeedsAnOpeningHeadroomAndRunoutToJump() {
         var lone = List.of(lowerArcher(EDGE, 0));
         var center = new Vec3d(1.5, 64, 1.5);

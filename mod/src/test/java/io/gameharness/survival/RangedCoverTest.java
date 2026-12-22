@@ -209,6 +209,18 @@ final class RangedCoverTest {
         assertTrue(cover.canBuild(wall.east(6), 13));
     }
 
+    @Test void strafeAroundAnObliqueCornerOnlyIfItScreensEveryCloserShooter() {
+        var a = new ThreatInfo(7, ThreatKind.BLAZE, 4, 64, 8, 0, 0, 0, 8.3, 0, false, true, false, 0);
+        var b = new ThreatInfo(8, ThreatKind.BLAZE, -9, 64, 2, 0, 0, 0, 9.6, 0, false, true, false, 0);
+        java.util.function.Predicate<BlockPos> wall = p -> p.getX() >= 2 && p.getZ() == 1;
+        CellProbe shelf = (x, y, z) -> y < 64 || z < 0 || wall.test(new BlockPos(x, y, z)) ? SOLID : PASSABLE;
+        var course = new RetreatCourse();
+        var step = RangedCover.screenedStep(HERE, 0, List.of(a), shelf, wall, course);
+        assertNotNull(step);
+        assertTrue(step.dx() > .99 && !step.jump());
+        assertNull(RangedCover.screenedStep(HERE, 0, List.of(a, b), shelf, wall, course));
+    }
+
     @Test void twoFiringLinesCanBeScreenedByOneNearbyCornerButFireOnTheWayVetoesIt() {
         var a = new ThreatInfo(7, ThreatKind.BLAZE, .5, 64, 7.5, 0, 0, 0, 7, 0, false, true, false, 0);
         var b = new ThreatInfo(8, ThreatKind.BLAZE, 1.5, 64, 7.5, 0, 0, 0, 7, 0, false, true, false, 0);

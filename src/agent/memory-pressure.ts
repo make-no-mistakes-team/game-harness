@@ -1,10 +1,11 @@
 import { readFileSync } from "node:fs";
+import { totalmem } from "node:os";
 
 // Both JVMs permit 2 GiB of heap. Leave another GiB for native allocations,
 // the recorder, display and runner in addition to the desktop reserve.
 const LAUNCH_MIB = 5 * 1024;
 const INTERVAL_MS = 1000;
-export const MEMORY_UNAVAILABLE = "Cannot check available system memory. Check /proc/meminfo before starting.";
+export const MEMORY_UNAVAILABLE = "Cannot check available system memory. Check system memory reporting before starting.";
 export const MEMORY_BUSY = "System memory is under pressure. Close unused apps or wait before starting Minecraft.";
 
 export interface MemorySample {
@@ -28,7 +29,25 @@ export function parseMemory(meminfo: string, pressure = ""): MemorySample | unde
   };
 }
 
+// Query only. Darwin reports an integer percentage for the whole host.
+// Round down to MiB and apply the same reserve as on Linux.
+export function darwinMemory(report: string, totalBytes: number): MemorySample | undefined {
+  const match = /^System-wide memory free percentage:\s*(\d{1,3})%\s*$/m.exec(report);
+  const percent = Number(match?.[1]);
+  if (!Number.isSafeInteger(totalBytes) || totalBytes <= 0 || !Number.isInteger(percent) || percent > 100) return;
+  const total = totalBytes / (1024*1024);
+  return {availableMiB: Math.floor(total * percent / 100), reserveMiB: Math.max(2048, Math.min(4096, Math.ceil(total / 8)))};
+}
+
 export function systemMemory() {
+  if (process.platform === "darwin") {
+    try {
+      const result = Bun.spawnSync(["/usr/bin/memory_pressure", "-Q"], {
+        env: { PATH:"/usr/bin:/bin", LC_ALL:"C" }, timeout: 800, stderr:"ignore",
+      });
+      return result.exitCode === 0 ? darwinMemory(result.stdout.toString(), totalmem()) : undefined;
+    } catch { return; }
+  }
   let psi = "";
   try { psi = readFileSync("/proc/pressure/memory", "utf8"); } catch { /* Optional on older kernels. */ }
   try { return parseMemory(readFileSync("/proc/meminfo", "utf8"), psi); }

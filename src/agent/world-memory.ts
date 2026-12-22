@@ -1,6 +1,9 @@
 import { createHash } from "node:crypto";
+import { spawnSync } from "node:child_process";
 import { constants } from "node:fs";
-import { lstat, open, readdir, writeFile } from "node:fs/promises";
+import { lstat, open, readdir, writeFile, type FileHandle } from "node:fs/promises";
+import { openEntry } from "./directory.ts";
+import { macOS } from "./platform.ts";
 import { basename, join } from "node:path";
 import { z } from "zod";
 import { REASONING_LEVELS, SURVIVAL_AGENT_GOALS, survivalModelIdentity } from "../shared/goals.ts";
@@ -86,26 +89,37 @@ function aligned(end: z.infer<typeof closure> | z.infer<typeof interrupted>, poi
     (["x", "y", "z"] as const).every(axis => p[axis] !== undefined && Math.round(p[axis] * 10) / 10 === point[axis]);
 }
 
+// Darwin cannot walk /dev/fd/N. List just the names on the pinned
+// directory handle, then open each component relative to it in this process.
+function listPinned(fd: number): string[] {
+  const child = spawnSync("/usr/bin/python3", ["-I", "-S", "-c",
+    "import json,os; print(json.dumps(os.listdir(3)))"], {
+    stdio: ["ignore", "pipe", "ignore", fd], timeout: 3000,
+    env: { PATH: "/usr/bin:/bin" }, encoding: "utf8", maxBuffer: 8 << 20,
+  });
+  if (child.status !== 0 || child.error) throw new Error("Cannot list saved world.");
+  return z.array(z.string()).parse(JSON.parse(child.stdout));
+}
+
 // Hash the complete, closed save as opaque bytes, including names and empty
 // directories. Never parse the world for observations. Pin each directory
 // during traversal and fail closed on a link, mutation or oversized workload.
-async function saveIdentity(world: string, signal?: AbortSignal) {
+async function saveIdentity(world: string | number, signal?: AbortSignal) {
   const timeout = AbortSignal.timeout(30_000);
   const hash = createHash("sha256");
   const buffer = Buffer.alloc(256 * 1024);
-  const device = (await lstat(world)).dev;
-  async function visit(file: string, name: string) {
-    timeout.throwIfAborted();
-    signal?.throwIfAborted();
-    const handle = await open(file, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
+  async function visit(handle: FileHandle, name: string, device?: number) {
     try {
+      timeout.throwIfAborted();
+      signal?.throwIfAborted();
       const stat = await handle.stat();
+      device ??= stat.dev;
       if (stat.uid !== process.getuid?.() || stat.dev !== device ||
           !(stat.isDirectory() || name && stat.isFile() && stat.nlink === 1)) throw new Error("Unsafe saved world.");
       hash.update(JSON.stringify([name, stat.isDirectory() ? null : stat.size]));
       if (stat.isDirectory()) {
-        const dir = `/proc/self/fd/${handle.fd}`;
-        for (const child of (await readdir(dir)).sort()) await visit(join(dir, child), `${name}/${child}`);
+        const names = macOS ? listPinned(handle.fd) : await readdir(`/proc/self/fd/${handle.fd}`);
+        for (const child of names.sort()) await visit(await openEntry(handle.fd, child), `${name}/${child}`, device);
       } else {
         let offset = 0;
         while (offset < stat.size) {
@@ -120,7 +134,16 @@ async function saveIdentity(world: string, signal?: AbortSignal) {
       if ((await handle.stat()).ctimeMs !== stat.ctimeMs) throw new Error("Saved world changed.");
     } finally { await handle.close(); }
   }
-  await visit(world, "");
+  if (typeof world === "string") {
+    await visit(await open(world, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_DIRECTORY), "");
+  } else {
+    const server = await openEntry(world, "server", "directory");
+    try {
+      const stat = await server.stat();
+      if (stat.uid !== process.getuid?.()) throw new Error("Unsafe saved run.");
+      await visit(await openEntry(server.fd, "world", "directory"), "", stat.dev);
+    } finally { await server.close(); }
+  }
   return hash.digest("hex");
 }
 
@@ -201,8 +224,8 @@ export function closedReconnect(run: string, declaration: unknown, outcome: unkn
       return slot === executionSlot && options.task === task && remember === rememberWorld && wikiEnabled === strategy.wikiEnabled &&
         survivalModelIdentity(options.model) === strategy.model && options.model.reasoning === strategy.selection.reasoning;
     },
-    async available(reader: ReadPrivateFile, world: string | undefined, signal: AbortSignal) {
-      return executionSlot === "primary" && !!await read(reader) && (!world || await saveIdentity(world, signal) === fields.save);
+    async available(reader: ReadPrivateFile, world: string | number | undefined, signal: AbortSignal) {
+      return executionSlot === "primary" && !!await read(reader) && (world === undefined || await saveIdentity(world, signal) === fields.save);
     },
     async scope(reader: ReadPrivateFile) {
       const expected = (await read(reader))?.account;

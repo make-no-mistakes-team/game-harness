@@ -709,7 +709,7 @@ export async function reconnectSource(run: string, roots: readonly string[], ver
     const pinned = await pinSavedRun(source, signal);
     if (!pinned) return null;
     try {
-      return await source.reconnect.available(pinned.read, verifySave ? pinned.world : undefined, signal)
+      return await source.reconnect.available(pinned.read, verifySave ? pinned.fd : undefined, signal)
         ? source.reconnect.request : null;
     } finally { await pinned.close(); }
   } catch { return null; }

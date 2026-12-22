@@ -2,7 +2,7 @@ import { expect, test } from "bun:test";
 import { mkdtemp, readFile, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { assertLaunchMemory, launchMemory, parseMemory, watchMemory,
+import { assertLaunchMemory, darwinMemory, launchMemory, parseMemory, watchMemory,
   MEMORY_BUSY, MEMORY_UNAVAILABLE, type MemorySample } from "../src/agent/memory-pressure.ts";
 import { modelStopChannel } from "../src/agent/run.ts";
 import { MODEL_STOP } from "../src/agent/world-memory.ts";
@@ -15,6 +15,17 @@ function system(available: number, some=0, full=0) {
     available*1024 + " kB\nSwapFree:          0 kB\n",
     "some avg10=" + some + " avg60=2.1 avg300=0.1 total=11\nfull avg10=" + full + " avg60=0 avg300=0 total=1\n")!;
 }
+
+test("Darwin admission consumes a read-only system percentage, independent of page size", () => {
+  const total = 16 * 1024 ** 3;
+  const sample = (p: string) => darwinMemory("Host summary\nSystem-wide memory free percentage: " + p + "%\n", total);
+  expect(sample("50")).toEqual({availableMiB:8192,reserveMiB:2048});
+  expect(launchMemory(sample("50")).ready).toBeTrue();
+  expect(launchMemory(sample("40")).ready).toBeFalse();
+  expect(sample("0")?.availableMiB).toBe(0);
+  for (const p of ["", "101", "-1", "unknown", "5.5"]) expect(sample(p)).toBeUndefined();
+  expect(darwinMemory("Pages free: 20",total)).toBeUndefined();
+});
 
 test("launch checks available RAM plus pressure before opening a client or contacting the model", () => {
   expect(system(10*1024)).toEqual(good);

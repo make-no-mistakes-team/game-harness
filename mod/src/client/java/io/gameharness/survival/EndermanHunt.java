@@ -1,14 +1,20 @@
 package io.gameharness.survival;
 
 import com.google.gson.JsonObject;
+import java.util.ArrayList;
+import java.util.Comparator;
+import java.util.HashMap;
+import java.util.List;
 import java.util.function.Function;
 import java.util.function.Predicate;
+import java.util.function.ToIntFunction;
 import net.minecraft.block.BlockState;
 import net.minecraft.client.network.ClientPlayerEntity;
 import net.minecraft.entity.LivingEntity;
 import net.minecraft.entity.mob.EndermanEntity;
 import net.minecraft.inventory.Inventory;
 import net.minecraft.item.AxeItem;
+import net.minecraft.item.Item;
 import net.minecraft.item.ItemStack;
 import net.minecraft.item.Items;
 import net.minecraft.item.SwordItem;
@@ -27,9 +33,13 @@ final class EndermanHunt {
 
     private int id = -1;
     private int lastSeen;
+    private int challengedAt = -100;
     private boolean challenged;
     private BlockPos attempt;
     private int attemptStarted;
+    private int coverProgress = -100;
+    private boolean triedBuild;
+    Roof build;
 
     static boolean ordered(TaskRunner.Task task) {
         return task != null && task.kind() == TaskRunner.TaskKind.HUNT_ENTITY
@@ -59,18 +69,47 @@ final class EndermanHunt {
     }
 
     void sight(int entity, boolean angry, int tick) {
-        if (entity != id || angry) attempt = null;
+        if (entity != id) challengedAt = -100;
+        if (entity != id || angry) {
+            attempt = null;
+            build = null;
+            if (entity != id) coverProgress = -100;
+        }
         id = entity;
         lastSeen = tick;
-        challenged = angry;
+        // The entity's tracked anger can lag the interaction. Don't lose
+        // the teleport wait to one last calm update after a strike.
+        if (angry) challengedAt = tick;
+        challenged = tick - challengedAt <= 6;
     }
 
     void struck(int entity) {
-        if (entity == id) challenged = true;
+        if (entity == id) {
+            challenged = true;
+            challengedAt = lastSeen;
+        }
     }
 
     boolean waiting(int tick) {
-        return (challenged || working(tick)) && tick - lastSeen <= 40;
+        return (challenged || working(tick) || building(tick)) && tick - lastSeen <= 40;
+    }
+
+    boolean building(int tick) {
+        return build != null && build.current(tick) || tick - coverProgress <= 50;
+    }
+
+    boolean startRoof(TaskRunner.Task order, BlockPos feet, Vec3d target, Function<BlockPos, BlockState> seen,
+                      Predicate<BlockPos> allowed, int blocks, int tick) {
+        if (!ordered(order) || !"model".equals(order.source()) || triedBuild || challenged || id < 0
+                || tick != lastSeen || blocks < 5) return false;
+        build = Roof.plan(feet, target, seen, allowed, blocks, tick);
+        triedBuild = build != null;
+        return triedBuild;
+    }
+
+    void sheltered(int tick) {
+        build = null;
+        coverProgress = tick;
     }
 
     /** At the centre of a 3x3 roof a 0.6-wide attacker cannot stand within
@@ -98,16 +137,123 @@ final class EndermanHunt {
         return new Stance(true, holes, patchable ? panel : null);
     }
 
-    /** Step one tread back under a witnessed overhang. Unknown floor,
-     * wall corners and remote roofs cannot authorize a movement key. */
+    /** Take the first step of a short level walk under a witnessed overhang.
+     * The next tick checks the new tread before continuing. */
     static BlockPos nearby(BlockPos feet, Function<BlockPos, BlockState> seen) {
-        if (!full(seen.apply(feet.down())) || !clear(seen.apply(feet)) || !clear(seen.apply(feet.up())))
-            return null;
-        for (Direction side : Direction.Type.HORIZONTAL) {
-            BlockPos neighbor = feet.offset(side);
-            if (full(seen.apply(neighbor.up(2))) && stance(neighbor, seen, p -> false).roof()) return neighbor;
+        if (!tread(feet, seen)) return null;
+        for (int distance = 1; distance <= 3; distance++) {
+            for (Direction side : Direction.Type.HORIZONTAL) {
+                var at = feet.offset(side, distance);
+                if (!full(seen.apply(at.up(2))) || !stance(at, seen, p -> false).roof()) continue;
+                int step = 1;
+                while (step < distance && tread(feet.offset(side, step), seen)) step++;
+                if (step == distance) return feet.offset(side);
+            }
         }
         return null;
+    }
+
+    private static boolean tread(BlockPos feet, Function<BlockPos, BlockState> seen) {
+        return full(seen.apply(feet.down())) && clear(seen.apply(feet)) && clear(seen.apply(feet.up()));
+    }
+
+    /** A two-high roof can grow from an existing corner, or one post on a
+     * witnessed floor. Stand opposite the support so each new face is
+     * clickable from beneath. Close the panel directly overhead last. */
+    static final class Roof {
+        final BlockPos center, stand, post;
+        final List<BlockPos> placements;
+        private final int started;
+        private int index, advanced, sentAt = -1, before, aimedAt = -1;
+        private int jumped = -100, jumps;
+
+        private Roof(BlockPos center, BlockPos stand, BlockPos post, List<BlockPos> placements, int tick) {
+            this.center = center;
+            this.stand = stand;
+            this.post = post;
+            this.placements = List.copyOf(placements);
+            started = advanced = tick;
+        }
+
+        static Roof plan(BlockPos feet, Vec3d target, Function<BlockPos, BlockState> seen,
+                         Predicate<BlockPos> allowed, int blocks, int tick) {
+            var delta = target.subtract(Vec3d.ofBottomCenter(feet));
+            double range = delta.horizontalLength();
+            if (range < 6 || range > 16 || Math.abs(delta.y) > 1) return null;
+            var panels = new ArrayList<BlockPos>();
+            for (int x = -1; x <= 1; x++) for (int z = -1; z <= 1; z++) {
+                var cell = feet.add(x, 0, z);
+                if (!tread(cell, seen) || !allowed.test(cell)) return null;
+                var cap = cell.up(2);
+                BlockState state = seen.apply(cap);
+                if (full(state)) continue;
+                if (state == null || !state.isAir() || !allowed.test(cap)) return null;
+                panels.add(cap);
+            }
+            if (panels.isEmpty()) return null;
+            Roof best = null;
+            double score = Double.POSITIVE_INFINITY;
+            for (int x : new int[]{-1, 1}) for (int z : new int[]{-1, 1}) {
+                var post = feet.add(x, 0, z);
+                var stand = feet.add(-x, 0, -z);
+                var missing = new ArrayList<BlockPos>();
+                if (panels.contains(post.up(2))) {
+                    // The jump to reach the top face needs a clear ceiling.
+                    // Keep the new post off the sight line to the quarry.
+                    if (!panels.contains(stand.up(2)) || !seen.apply(post).isAir() || !seen.apply(post.up()).isAir()
+                            || !allowed.test(post.up()) || Math.abs(x * delta.z - z * delta.x) < .8 * range)
+                        continue;
+                    missing.add(post);
+                    missing.add(post.up());
+                }
+                // Prefer an existing support. Work toward the standing
+                // corner and let the motor check each attachment ray.
+                double cost = missing.size() + panels.size();
+                if (cost + 4 > blocks) continue;
+                double turn = 1 - (x * delta.x + z * delta.z) / (range * Math.sqrt(2));
+                if (cost + turn >= score) continue;
+                missing.addAll(panels);
+                missing.sort(Comparator.comparingInt(post::getManhattanDistance));
+                best = new Roof(feet, stand, post, missing, tick);
+                score = cost + turn;
+            }
+            return best;
+        }
+
+        boolean current(int tick) { return tick - started <= 260 && tick - advanced <= 50; }
+        BlockPos next() { return index == placements.size() ? null : placements.get(index); }
+        boolean funded(int blocks) { return blocks >= placements.size() - index + 4; }
+        boolean pending() { return sentAt != -1; }
+        boolean aiming(int tick) { return aimedAt >= 0 && tick - aimedAt <= 28; }
+        boolean aim(int tick, boolean visible) {
+            if (aimedAt < 0 && visible) aimedAt = tick;
+            return aiming(tick);
+        }
+
+        boolean jump(int tick) {
+            if (tick - jumped < 12 || jumps >= 2) return false;
+            jumped = tick;
+            jumps++;
+            return true;
+        }
+
+        void placed(int tick, int blocks) {
+            sentAt = tick;
+            before = blocks;
+        }
+
+        // A predicted click, an occupied cell and a paid placement give
+        // different evidence. Never send a second click while settling.
+        boolean observe(int tick, int blocks, BlockState state) {
+            if (!pending()) return true;
+            if (tick - sentAt > 12 || blocks < before - 1) return false;
+            if (blocks == before - 1 && full(state)) {
+                index++;
+                sentAt = aimedAt = -1;
+                advanced = tick;
+            }
+            return true;
+        }
     }
 
     private static boolean full(BlockState state) {
@@ -125,11 +271,21 @@ final class EndermanHunt {
     record Supply(int slot, int count) {}
 
     static Supply supply(Inventory inventory) {
+        return supply(inventory, item -> GuiHands.furnaceStock(inventory, item));
+    }
+
+    static Supply supply(Inventory inventory, ToIntFunction<Item> spare) {
         int slot = -1, blocks = 0, best = Integer.MAX_VALUE;
+        var available = new HashMap<Item, Integer>();
         for (int i = 0; i < Math.min(36, inventory.size()); i++) {
             var stack = inventory.getStack(i);
             if (!disposable(stack)) continue;
-            blocks += stack.getCount();
+            if (!available.containsKey(stack.getItem())) {
+                int count = spare.applyAsInt(stack.getItem());
+                available.put(stack.getItem(), count);
+                blocks += count;
+            }
+            if (available.get(stack.getItem()) <= 0) continue;
             int rank = Motor.scaffoldDisposableRank(stack.getItem());
             if (i < 9 && rank < best) {
                 best = rank;

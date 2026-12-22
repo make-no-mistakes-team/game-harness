@@ -12,7 +12,10 @@ import net.minecraft.block.BlockState;
 import net.minecraft.block.Blocks;
 import net.minecraft.item.ItemStack;
 import net.minecraft.item.Items;
+import net.minecraft.util.hit.BlockHitResult;
 import net.minecraft.util.math.BlockPos;
+import net.minecraft.util.math.Box;
+import net.minecraft.util.math.Direction;
 import net.minecraft.util.math.Vec3d;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
@@ -223,5 +226,144 @@ final class EndermanHuntTest {
         assertFalse(EndermanHunt.gear(gear, 19, 20, 15, shield, true).ready());
         gear.setStack(8, new ItemStack(Items.IRON_SWORD));
         assertTrue(EndermanHunt.gear(gear, 19, 20, 15, shield, true).exposed());
+    }
+
+    @Test void walkTowardExistingCoverWithoutCrossingAnUnknownOrUnsafeTread() {
+        pad(true);
+        for (int i = 2; i <= 3; i++) {
+            var at = feet.south(i);
+            seen.put(at.down(), Blocks.NETHERRACK.getDefaultState());
+            seen.put(at, Blocks.AIR.getDefaultState());
+            seen.put(at.up(), Blocks.AIR.getDefaultState());
+        }
+        assertEquals(feet.south(2), EndermanHunt.nearby(feet.south(3), seen::get));
+        seen.remove(feet.south(2).down());
+        assertNull(EndermanHunt.nearby(feet.south(3), seen::get));
+        seen.put(feet.south(2).down(), Blocks.MAGMA_BLOCK.getDefaultState());
+        assertNull(EndermanHunt.nearby(feet.south(3), seen::get));
+    }
+
+    @Test void aDelayedAngerUpdateKeepsTheSameQuarryThroughAShortTeleportWithoutCreditForDisappearance() {
+        var task = new TaskRunner.Task("hunt", HUNT_ENTITY, "enderman", 1, null, true, "model");
+        var claim = new LootOrder(task, item -> 2, 10);
+        var active = claim.enderman;
+        active.sight(12, false, 11);
+        active.struck(12);
+        active.sight(12, false, 12);
+        assertTrue(active.waiting(39));
+        assertTrue(active.guard(12, 39, true, pad(true)));
+        assertFalse(active.guard(15, 39, true, assess()));
+        assertFalse(claim.acquired(item -> 2, 40));
+        active.sight(12, true, 41);
+        assertEquals(HIT, active.choose(42, axe, assess(), 0, true, true, 2, false, true));
+        assertFalse(claim.acquired(item -> item == Items.ENDER_EYE ? 3 : 2, 45));
+        assertTrue(claim.acquired(item -> item == Items.ENDER_PEARL ? 3 : 2, 46));
+        active.sight(13, false, 47);
+        assertFalse(active.waiting(47));
+    }
+
+    @Test void extendOnePostInwardsAcrossAnOpenPadAndOnlyThenChallengeFromTheCenter() {
+        for (var delta : List.of(new Vec3d(0, 0, 10), new Vec3d(-9, 0, 0), new Vec3d(8, 0, -7))) {
+            var trial = new EndermanHunt();
+            pad(false);
+            var target = Vec3d.ofBottomCenter(feet).add(delta);
+            trial.sight(12, false, 1);
+            var task = new TaskRunner.Task("hunt", HUNT_ENTITY, "enderman", 2, null, true, "model");
+            assertTrue(trial.startRoof(task, feet, target, seen::get, p -> true, 15, 1));
+            var roof = trial.build;
+            assertEquals(11, roof.placements.size());
+            assertEquals(roof.stand.up(2), roof.placements.getLast());
+            int blocks = 15, tick = 2;
+            while (roof.next() != null) {
+                var cell = roof.next();
+                trial.sight(12, false, tick);
+                assertTrue(roof.current(tick));
+                assertFalse(roof.aim(tick, false));
+                assertTrue(roof.aim(tick, true));
+                assertTrue(roof.aim(tick + 5, false));
+                assertTrue(roof.funded(blocks));
+                assertFalse(roof.funded(blocks - 1));
+                boolean jump = roof.post.up(2).equals(cell);
+                var eye = Vec3d.ofBottomCenter(roof.stand).add(0, jump ? 2.78 : 1.62, 0);
+                if (jump) assertFalse(canPlace(eye.add(0, -1.16, 0), cell));
+                assertTrue(canPlace(eye, cell), "need a visible attachment for " + cell);
+                roof.placed(tick + 5, blocks);
+                assertTrue(roof.observe(tick + 6, blocks - 1, seen.get(cell)));
+                assertTrue(roof.pending());
+                seen.put(cell, Blocks.NETHERRACK.getDefaultState());
+                assertTrue(roof.observe(tick + 7, blocks, seen.get(cell)));
+                assertTrue(roof.pending());
+                assertTrue(roof.observe(tick + 8, --blocks, seen.get(cell)));
+                assertFalse(roof.pending());
+                assertTrue(trial.building(tick + 8));
+                tick += 13;
+            }
+            assertEquals(4, blocks);
+            assertTrue(assess().roof());
+            trial.sheltered(tick);
+            assertEquals(CENTER, trial.choose(tick, axe, assess(), 4, false, false, 9, true, false));
+            assertEquals(LOOK, trial.choose(tick + 3, axe, assess(), 4, true, false, 9, true, false));
+            trial.sight(12, false, tick + 4);
+            pad(false);
+            assertFalse(trial.startRoof(task, feet, target, seen::get, p -> true, 64, tick + 4));
+        }
+    }
+
+    private boolean canPlace(Vec3d eye, BlockPos cell) {
+        for (var side : Direction.values()) {
+            var support = cell.offset(side);
+            if (!Perception.isSolidSupport(seen.get(support))) continue;
+            Direction face = side.getOpposite();
+            Vec3d point = Vec3d.ofCenter(support).offset(face, .5);
+            if (point.squaredDistanceTo(eye) > Motor.REACH_SQ
+                    || eye.subtract(point).dotProduct(Vec3d.of(face.getVector())) <= 0) continue;
+            boolean blocked = seen.entrySet().stream().anyMatch(e -> !e.getKey().equals(support)
+                && Perception.isSolidSupport(e.getValue()) && new Box(e.getKey()).raycast(eye, point).isPresent());
+            if (!blocked) {
+                var hit = new BlockHitResult(point, face, support, false);
+                assertSame(hit, Motor.readyPlacement(hit, support, face, 0, false));
+                assertNull(Motor.readyPlacement(hit, support, side, 0, false));
+                return true;
+            }
+        }
+        return false;
+    }
+
+    @Test void anEncounterOrALostTargetCannotAuthorizeAFreshBuildOrSpendReservedBlocks() {
+        pad(false);
+        var target = Vec3d.ofBottomCenter(feet).add(8, 0, 0);
+        var huntOrder = new TaskRunner.Task("hunt", HUNT_ENTITY, "enderman", 1, null, true, "model");
+        var detour = new TaskRunner.Task("detour", HUNT_ENTITY, "enderman", 1, null, true, "encounter");
+        hunt.sight(10, false, 7);
+        assertFalse(hunt.startRoof(detour, feet, target, seen::get, p -> true, 30, 7));
+        assertFalse(hunt.startRoof(huntOrder, feet, target, seen::get, p -> true, 30, 8));
+        assertFalse(hunt.startRoof(huntOrder, feet, target, seen::get, p -> true, 14, 7));
+        assertFalse(hunt.startRoof(huntOrder, feet, target, seen::get, p -> !p.equals(feet.up(2)), 30, 7));
+        seen.put(feet.north().down(), Blocks.LAVA.getDefaultState());
+        assertFalse(hunt.startRoof(huntOrder, feet, target, seen::get, p -> true, 30, 7));
+        pad(false);
+        var inv = new net.minecraft.inventory.SimpleInventory(41);
+        inv.setStack(0, new ItemStack(Items.NETHERRACK, 16));
+        inv.setStack(5, new ItemStack(Items.COBBLESTONE, 6));
+        assertEquals(new EndermanHunt.Supply(5, 6), EndermanHunt.supply(inv, item -> item == Items.NETHERRACK ? 0 : 6));
+        assertTrue(hunt.startRoof(huntOrder, feet, target, seen::get, p -> true, 15, 7));
+        hunt.sight(10, true, 8);
+        assertNull(hunt.build);
+    }
+
+    @Test void reuseAWitnessedRoofCornerAndStopOnRejectedPayment() {
+        pad(false);
+        var corner = feet.east().north().up(2);
+        seen.put(corner, Blocks.NETHERRACK.getDefaultState());
+        var roof = EndermanHunt.Roof.plan(feet, Vec3d.ofBottomCenter(feet).add(8, 0, 0), seen::get, p -> true, 12, 1);
+        assertNotNull(roof);
+        assertEquals(corner, roof.post.up(2));
+        assertEquals(8, roof.placements.size());
+        assertTrue(roof.aim(3, true));
+        assertFalse(roof.aim(33, false));
+        roof.placed(35, 12);
+        assertFalse(roof.observe(49, 12, Blocks.AIR.getDefaultState()));
+        assertTrue(roof.pending());
+        assertFalse(roof.current(52));
     }
 }

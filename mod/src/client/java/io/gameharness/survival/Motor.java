@@ -93,7 +93,6 @@ final class Motor {
 
     private final EntityView entityView = new EntityView(seed);
     private int coarseGlanceCooldown;
-    private long aimNoiseSeed = 0x5EED1234L;
 
     private final Locomotion movement;
     private boolean shortApproach;
@@ -1355,46 +1354,16 @@ final class Motor {
         return attackEntity(target, minCooldown, true);
     }
 
-    /**
-     * Calm, human-like directional gaze for shield blocking, peeking, or glancing at distant/occluded
-     * threats. Holds the mouse completely still inside a wide `deadzoneDeg` cone (shields block the
-     * entire 180-deg front arc!) instead of locking onto exact entity or flying-arrow coordinates.
-     */
+    /** Guard a direction without chasing the projectile or the shooter. */
     void faceDirectionCoarse(Vec3d point, double deadzoneDeg) {
         var player = client.player;
         if (player == null || point == null) return;
-        Vec3d eye = player.getEyePos();
-        double dx = point.x - eye.x;
-        double dy = point.y - eye.y;
-        double dz = point.z - eye.z;
-        double horiz = Math.hypot(dx, dz);
-        float desiredYaw = horiz < 0.08 ? player.getYaw() : (float) (Math.toDegrees(Math.atan2(dz, dx)) - 90.0);
-        float desiredPitch = MathHelper.clamp((float) -Math.toDegrees(Math.atan2(dy, Math.max(1e-6, horiz))), -22.0f, 26.0f);
-
-        double yawErr = Math.abs(MathHelper.wrapDegrees(desiredYaw - player.getYaw()));
-        double pitchErr = Math.abs(desiredPitch - player.getPitch());
-        double err = Math.hypot(yawErr, pitchErr * 0.6);
-        if (err < deadzoneDeg) {
-            focused = true;
-            clearAim();
-            return;
-        }
-        if (motion.active && angleDist(desiredYaw, desiredPitch, motion.targetYaw, motion.targetPitch) < deadzoneDeg) {
-            focused = true;
-            return;
-        }
-        // Bypass calm glance cooldown ONLY when threat is outside our front shield cone (> 45 deg off yaw!)
-        if (coarseGlanceCooldown > 0 && yawErr < 45.0 && err < deadzoneDeg * 2.0) {
-            return;
-        }
-        float jYaw = (float) ((nextAimRandom() - 0.5) * 10.0);
-        float jPitch = (float) ((nextAimRandom() - 0.5) * 7.0);
-        lookAtAngles(
-            desiredYaw + jYaw,
-            MathHelper.clamp(desiredPitch + jPitch, -24.0f, 28.0f),
-            yawErr > 50.0 ? LookMode.COMBAT : LookMode.NORMAL
-        );
-        coarseGlanceCooldown = 6 + (int) (nextAimRandom() * 5);
+        focused = true;
+        var turn = motion.guard(player.getYaw(), player.getPitch(), point.subtract(player.getEyePos()),
+            deadzoneDeg, coarseGlanceCooldown > 0);
+        if (turn == null) return;
+        lookAtAngles(turn.yaw(), turn.pitch(), turn.urgent() ? LookMode.COMBAT : LookMode.NORMAL);
+        coarseGlanceCooldown = 6 + Math.floorMod(mix(seed ^ tick), 5);
     }
 
     void aimAtEntity(Entity target, boolean urgentHostile) {
@@ -1495,15 +1464,6 @@ final class Motor {
         // Wait for human reaction/flick cadence; only cut short on huge sudden flank turns (> 34 deg)
         if (reactionCooldown > 0 && errDeg < (urgentHostile ? 34.0 : 40.0)) return false;
         return true;
-    }
-
-    private double nextAimRandom() {
-        long x = aimNoiseSeed;
-        x ^= (x << 13);
-        x ^= (x >>> 7);
-        x ^= (x << 17);
-        aimNoiseSeed = x;
-        return ((x >>> 11) & 0x1fffffL) / (double) 0x200000L;
     }
 
     /** Humanized melee attack: aims naturally onto the entity silhouette and swings only when crosshair is genuinely on target. */

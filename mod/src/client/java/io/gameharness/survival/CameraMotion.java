@@ -36,6 +36,7 @@ final class CameraMotion {
     private boolean working;
     private boolean lateFrame;
     private boolean safety;
+    private GuardLook guardLook;
 
     Motor.LookMode mode() { return mode; }
     boolean travel() { return travel; }
@@ -50,6 +51,7 @@ final class CameraMotion {
         stroke.forgetPace();
         lateFrame = false;
         active = false;
+        guardLook = null;
         fixation = coursePosition = null;
         courseTick = proposalTick = inspectionTick = -10;
         atRest = true;
@@ -227,6 +229,37 @@ final class CameraMotion {
             return delta - Math.copySign(360, delta);
         }
         return delta;
+    }
+
+    record GuardLook(float yaw, float pitch, boolean urgent) {}
+
+    // Complete a guard correction once, even if its first frame happens to
+    // enter the cone. A changed firing line can interrupt it immediately.
+    GuardLook guard(float yaw, float pitch, Vec3d direction, double cone, boolean recent) {
+        double flat = direction.horizontalLength();
+        double bearing = flat < .08 ? yaw : Math.toDegrees(Math.atan2(-direction.x, direction.z));
+        double elevation = Math.clamp(-Math.toDegrees(Math.atan2(direction.y, flat)), -22, 26);
+        double turn = MathHelper.wrapDegrees(bearing - yaw);
+        double lift = elevation - pitch;
+        double error = Math.hypot(turn, .6 * lift);
+        boolean continuing = active && !travel && guardLook != null
+            && targetYaw == guardLook.yaw() && targetPitch == guardLook.pitch();
+        double shift = MathHelper.wrapDegrees(bearing - targetYaw);
+        double miss = Math.hypot(shift, .6 * (elevation - targetPitch));
+        if (continuing && miss < cone) return null;
+        if (error < cone || recent && Math.abs(turn) < 45 && error < 2 * cone) {
+            // A source crossing the view can move past the destination
+            // while the same sweep is still improving the firing angle.
+            if (!continuing || miss > error) stop();
+            return null;
+        }
+        // Leave some space on the approach side. When the source crosses
+        // the guard arc, look a little ahead of it on the next correction.
+        boolean crossing = continuing && recent && shift * turn > 0 && Math.abs(turn) < 45;
+        double portion = 1 + (crossing ? .5 : -.45) * cone / error;
+        guardLook = new GuardLook((float) (yaw + portion * turn),
+            (float) Math.clamp(pitch + portion * lift, -24, 28), Math.abs(turn) > 50);
+        return guardLook;
     }
 
     void interrupt(Motor.EntityView view) {

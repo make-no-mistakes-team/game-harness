@@ -14,6 +14,7 @@ import { macRecorderProblem } from "./recorder-tools.ts";
 import { macCapture, macRecordingFps } from "./mac-capture.ts";
 import { macOS, toolPath } from "./platform.ts";
 import { openEntry } from "./directory.ts";
+import { assertLaunchMemory, watchMemory } from "./memory-pressure.ts";
 import { AttemptClock } from "./attempt-clock.ts";
 import { ModelActorCompatibilityError } from "../minecraft/mod-artifact.ts";
 import { composeMacroStrategist, type StrategistOptions } from "../strategist/strategist.ts";
@@ -105,7 +106,7 @@ class Stop extends Error {
   constructor(readonly status: Status, message: string) { super(message); }
 }
 
-type ModelFailure = Parameters<NonNullable<StrategistOptions["onFailure"]>>[1];
+type ModelFailure = "memory" | Parameters<NonNullable<StrategistOptions["onFailure"]>>[1];
 
 // The actor atomically replaces progress.json and keeps a terminal win intact.
 // Capture the publication present at failure, before any asynchronous shutdown.
@@ -131,12 +132,12 @@ export function modelStopChannel(dir: string, signal: AbortSignal,
     onFailure(reason: string, failure: ModelFailure) {
       if (signal.aborted || kind) return;
       kind = failure;
-      if (kind === "network") {
+      if (kind === "network" || kind === "memory") {
         const publication = progressPublication(dir);
         if (publication) atLoss = { publication, atMs: Date.now() };
       }
       notice = privateJson(path.join(dir, MODEL_STOP), marker("saving")).catch(() => {});
-      abort(kind === "network" ? "interrupted" : "failed", reason);
+      abort(kind === "network" || kind === "memory" ? "interrupted" : "failed", reason);
     },
     // Called with the validated terminal file after the exact client has
     // exited and the lifecycle ledger has consumed its final receipts.
@@ -975,6 +976,7 @@ async function run(goal: Goal, parentRun: string | undefined, diagnostic: Diagno
     } = {}) {
   if (diagnostic ? !diagnosticOrder || strategyOptions : diagnosticOrder || !strategyOptions)
     throw new Error("Choose an explicit model for ordinary play or one isolated diagnostic order.");
+  assertLaunchMemory();
   const x11 = macOS ? null : await isolatedDisplay();
   const actorJar = AGENT_JAR;
   const localOptions = strategyOptions;
@@ -1034,6 +1036,8 @@ async function run(goal: Goal, parentRun: string | undefined, diagnostic: Diagno
     } : initialRecovery?.reservation, artifactCampaign ? { campaign: artifactCampaign } : undefined);
     signal.throwIfAborted();
     await mkdir(runs, { recursive: true, mode: 0o700 });
+    // The disk scan can take seconds on a large library. Recheck before any JVM or model work.
+    assertLaunchMemory();
     // Reconfirm the source once this run owns the lane, before opening writers.
     const crash = await readRecovery?.();
     if (crash && initialRecovery && crash.rootInode !== initialRecovery.rootInode)
@@ -1156,6 +1160,14 @@ async function run(goal: Goal, parentRun: string | undefined, diagnostic: Diagno
     };
     canRelease = false;
     try {
+      watchMemory(signal, (trigger, sample) => {
+        if (signal.aborted) return;
+        const reason = trigger === "unavailable" ? "System memory monitoring failed." : "Low system memory.";
+        modelChannel.onFailure(reason, "memory");
+        console.warn(reason + " Stopping Minecraft and requesting a clean save.");
+        void record("memory_stop", { trigger, sample }).catch(() => {});
+      });
+      startup.throwIfAborted();
       const agentJarSha256 = await launcher.stageAgentArtifact(actorJar);
       const port = await loopbackPort();
       await privateJson(path.join(dir, "declaration.json"), {
@@ -1620,7 +1632,7 @@ async function run(goal: Goal, parentRun: string | undefined, diagnostic: Diagno
       const serverSaved = saveEvidence === true;
       const modelStop = await modelChannel.result(serverSaved);
       if (modelStop && !serverSaved && result.status === "interrupted")
-        result = server ? new Stop("server_exit", "Model connection lost. The server save could not be confirmed.") :
+        result = server ? new Stop("server_exit", result.message + " The server save could not be confirmed.") :
           new Stop("failed", result.message);
       if (operatorStop && result === operatorStop && saveEvidence === false)
         result = new Stop("server_exit", "Operator stop could not confirm a clean vanilla server save.");

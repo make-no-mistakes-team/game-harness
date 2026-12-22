@@ -127,6 +127,17 @@ minutes for startup and ends play if reported ticks stop advancing for 20 second
 Three minutes without material change or five without a new goal milestone
 trigger warnings in `history.jsonl`, not automatic stops.
 
+Before launch the [memory check](../../src/agent/memory-pressure.ts) requires
+5 GiB for the run plus a desktop reserve of one eighth of physical RAM
+(between 2 and 4 GiB). It uses Linux `MemAvailable` and checks recent
+[memory pressure](https://docs.kernel.org/accounting/psi.html) where available.
+
+During play the runner samples once per second. It requests a clean stop
+after two readings below the reserve, immediately below three quarters of
+the reserve, or on heavy memory pressure. A sudden spike can still outrun
+shutdown. Wait for save confirmation, free memory and [continue the world](recovery.md)
+if it's eligible. GameHarness won't restart it automatically.
+
 Monitor free space. At launch, the default [storage check](../../src/agent/storage.ts)
 counts managed files, reservations and 50 GiB of headroom against 300 GB.
 The opt-in [development policy](../development/model-runs.md) instead warns

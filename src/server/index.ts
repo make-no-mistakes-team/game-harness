@@ -207,6 +207,8 @@ export async function createApplication({ projectRoot = PROJECT_ROOT, directory 
                     : "Choose a reasoning level supported by the selected model.");
                 const ready = await readiness.snapshot(agent.busy());
                 if (ready.laneBusy) throw new HttpError(409, "busy", "A command-line run is using Minecraft.");
+                const memory = ready.checks.find(check => check.id === "memory");
+                if (memory && !memory.ready) throw new HttpError(409, "memory", memory.label);
                 if (ready.checks.some(check => !check.ready)) throw new HttpError(409, "not_ready", "Complete Minecraft setup before starting a run.");
                 if (closing || preparing || request.signal.aborted) throw new HttpError(409, "busy", "Launch cancelled. Try again when setup is ready.");
                 return json(agent.start(input), 202);

@@ -20,6 +20,7 @@ import { AgentVideo, type AgentDisplay } from "./video.ts";
 import { ThoughtLog } from "./thoughts.ts";
 import { completionReport, inventory, machineResult, replayPoint, RunHistory, runNameValid, slots } from "./history.ts";
 import { closedModelStop, retryParent, savingModelStop, type DesktopLaunch } from "./reconnect.ts";
+import { MEMORY_BUSY, MEMORY_UNAVAILABLE } from "../agent/memory-pressure.ts";
 import { laneBusy } from "./readiness.ts";
 
 type RunTools = { kind: "mac"; ffmpeg: string } |
@@ -236,6 +237,8 @@ function outcomeStatus(outcome: Record<string, unknown>) {
 }
 
 function startupFailure(line: string) {
+  if (line.startsWith(MEMORY_BUSY)) return MEMORY_BUSY;
+  if (line === MEMORY_UNAVAILABLE) return MEMORY_UNAVAILABLE;
   if (line === "Invalid or repeated --task." || line.startsWith("custom requires --task ")) return OBJECTIVE_REQUIRED;
   if (/^The survival lane (?:already has an active run|is locked without a shared reservation)\b/.test(line)) return LANE_BUSY;
   if (/^The previous (?:survival|diagnostic) run left an unreleased reservation\b/.test(line))

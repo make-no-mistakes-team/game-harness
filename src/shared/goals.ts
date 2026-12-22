@@ -60,7 +60,7 @@ export interface SurvivalAgentStart {
   wiki?: boolean;
 }
 
-export const MODEL_STOP_KINDS = ["network", "authorization", "quota", "evidence", "provider"] as const;
+export const MODEL_STOP_KINDS = ["network", "authorization", "quota", "evidence", "provider", "memory"] as const;
 export interface ModelStop {
   kind: (typeof MODEL_STOP_KINDS)[number];
   stage: "saving" | "saved" | "failed";

@@ -22,7 +22,9 @@ final class EndBranches {
             var point = next.pos();
             boolean valid = switch (next.kind()) {
                 case NAVIGATE -> point != null && next.count() >= 1 && next.count() <= 64;
-                case EXPLORE -> ResourceExpedition.directed(next) && next.count() >= 1 && next.count() <= 512
+                case EXPLORE -> LocalObservation.EXITS.equals(next.target())
+                    ? point == null && (next.count() == 4 || next.count() == 8 || next.count() == 12)
+                    : ResourceExpedition.directed(next) && next.count() >= 1 && next.count() <= 512
                     && !next.target().replaceFirst("^seek:(surface:|underground:)?", "").isBlank();
                 default -> false;
             };

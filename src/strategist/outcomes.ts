@@ -29,6 +29,8 @@ const seek = z.strictObject({ outcome: z.literal("survey"),
   terrain: z.enum(["here", "surface", "underground"]), bearing: at,
   blocks: z.int().min(0).max(60_000_000).describe("Net travel, 0–60000000 blocks. Zero continues until a decision or blocker.") });
 const conditionalSeek = seek.extend({ blocks: z.int().min(1).max(512).describe("Bounded survey of 1–512 net blocks.") });
+const exitWalk = z.strictObject({ outcome: z.literal("survey"),
+  walkExits: z.literal([4, 8, 12]).describe("Check another nearby exit on witnessed dry ground. Maximum steps from the ending stance. No digging or placing.") });
 const portal = z.strictObject({ outcome: z.literal("shape"), portal: z.enum(fieldItems.portals) });
 const descend = z.enum(["auto","water_pour","water_clutch","boat_drop","cliff_stair","edge_blocks","avoid"]);
 const operation = z.union([
@@ -74,7 +76,7 @@ const gathering = new Map([
   ["logs","gather_wood"], ["stone","mine_stone"], ["flint","gather_flint"],
   ["iron","mine_ore"], ["diamond","mine_ore"], ["coal","mine_ore"], ["food","gather_food"], ["water","fill_water"],
 ]);
-function physical(result: Result) {
+function physical(result: Result | z.infer<typeof exitWalk>) {
   function skill(kind: string, target: string, count = 1, pos: z.infer<typeof at> = null) {
     return { kind, target, count, x: pos?.x ?? null, y: pos?.y ?? null, z: pos?.z ?? null };
   }
@@ -85,6 +87,7 @@ function physical(result: Result) {
       return result.descent === "stairs" ? skill("dig_down", "staircase", result.floorY)
         : skill("descend_drop", result.descent, result.floorY);
     case "survey":
+      if ("walkExits" in result) return skill("explore", "seek:Nearby exits", result.walkExits);
       if ("stronghold" in result) return skill("search_rooms", result.clearEntrance ? "portal_room:entrance" : "portal_room");
       if ("cave" in result) return skill("explore_cave", result.cave, result.nearY);
       if ("branch" in result) return skill("explore_cave", "branch:" + result.branch, result.nearY);
@@ -125,7 +128,7 @@ const action = z.strictObject({
 const job = z.string().min(1).max(120).describe("Physical work ID, or $1 through $5 for a task in this submission.");
 const branch = z.strictObject({
   job, when: z.enum(["stopped","blind","partial","blocked","success"])
-    .describe("Prefer stopped for one fallback if the last job is blocked, partial, blind or cancelled by a failed prerequisite."), next: z.union([travel, conditionalSeek]),
+    .describe("Prefer stopped for one fallback if the last job is blocked, partial, blind or cancelled by a failed prerequisite."), next: z.union([travel, exitWalk, conditionalSeek]),
 });
 
 // Field permissions select a locally checked lead. Only direct orders and
@@ -204,7 +207,8 @@ export type Plan = Omit<Revision, "tasks" | "fieldWork" | "onEnd"> & {
   reference?: ReferenceRequest | null;
 };
 
-function validResult(r: Result) {
+function validResult(r: Result | z.infer<typeof exitWalk>) {
+  if ("purpose" in r && r.terrain === "here" && r.purpose.trim() === "Nearby exits") return false;
   if ("purpose" in r && /^(?:seek|surface|underground):/.test(r.purpose.trim())) return false;
   return !("by" in r && r.by === "gather" && r.item.replace(/^minecraft:/, "") === "water" && r.stock !== 1);
 }

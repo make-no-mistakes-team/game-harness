@@ -450,6 +450,9 @@ test("request a fallback before the staircase can take the room survey down with
   expect(plan.exposedChain).toBeTrue();
   expect(window.schedule(plan).replenish).toBeTrue();
   expect(continuityPrompt(plan)).toContain("job=rooms, when=stopped");
+  expect(continuityPrompt(plan)).toContain("walkExits");
+  const start = { ...cut, kind: "explore", target: "seek:Nearby exits", count: 16 };
+  expect(continuityPrompt(window.inspect({ activeTask: start, queuedTasks: [], inventory: {} }))).toContain("walkExits");
   expect(continuityPrompt(plan)).toContain("smelt/raw_iron, craft/torch");
   const rule = {job:rooms.id,when:"stopped",eligible:true};
   expect(window.inspect({...state,onEnd:[rule]}).exposedChain).toBeUndefined();

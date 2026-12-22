@@ -30,27 +30,27 @@ class LocalObservationTest {
                 sight.recordObserved(pad.down(), Blocks.STONE.getDefaultState(), false);
                 for (int dy = 0; dy <= 2; dy++) sight.recordObserved(pad.up(dy), Blocks.AIR.getDefaultState(), false);
             }
-            assertNull(walk.find(sight, paths, feet, Vec3d.ZERO, 4, p -> !p.equals(step)));
+            assertNull(walk.find("walk", sight, paths, feet, Vec3d.ZERO, 4, p -> !p.equals(step)));
             if (rise != 0) {
                 var ceiling = (rise == 1 ? feet : step).up(2);
                 sight.recordObserved(ceiling, Blocks.STONE.getDefaultState(), false);
-                assertNull(walk.find(sight, paths, feet, Vec3d.ZERO, 4, p -> true));
+                assertNull(walk.find("walk", sight, paths, feet, Vec3d.ZERO, 4, p -> true));
                 sight.recordObserved(ceiling, Blocks.AIR.getDefaultState(), false);
             }
-            var plan = walk.find(sight, paths, feet, Vec3d.ZERO, 4, p -> true);
+            var plan = walk.find("walk", sight, paths, feet, Vec3d.ZERO, 4, p -> true);
             assertNotNull(plan, "one step to a view at rise " + rise);
             assertEquals(step, plan.bestNode());
             assertTrue(plan.steps().getFirst().toPlace().isEmpty());
             assertTrue(plan.steps().getFirst().toBreak().isEmpty());
-            walk.start(plan);
-            assertNull(walk.find(sight, paths, step, Vec3d.ZERO, 4, p -> true), "no retracing or guessed floor");
+            walk.start("walk", plan);
+            assertNull(walk.find("walk", sight, paths, step, Vec3d.ZERO, 4, p -> true), "no retracing or guessed floor");
             sight.recordObserved(view.down(), Blocks.STONE.getDefaultState(), false);
             sight.recordObserved(view, Blocks.AIR.getDefaultState(), false);
             sight.recordObserved(view.up(), Blocks.AIR.getDefaultState(), false);
-            assertNull(walk.find(sight, paths, step, Vec3d.ZERO, 1, p -> true), "budget exhausted");
-            assertEquals(view, walk.find(sight, paths, step, Vec3d.ZERO, 4, p -> true).bestNode());
+            assertNull(walk.find("walk", sight, paths, step, Vec3d.ZERO, 1, p -> true), "budget exhausted");
+            assertEquals(view, walk.find("walk", sight, paths, step, Vec3d.ZERO, 4, p -> true).bestNode());
             sight.recordObserved(view.north(), Blocks.LAVA.getDefaultState(), false);
-            assertNull(walk.find(sight, paths, step, Vec3d.ZERO, 4, p -> true));
+            assertNull(walk.find("walk", sight, paths, step, Vec3d.ZERO, 4, p -> true));
         }
     }
 
@@ -85,6 +85,30 @@ class LocalObservationTest {
         var field = new Task("granted", EXPLORE, "surface", 12, null, true, "field");
         orders.finish(field, pending, "completed", "scouted", 1000, t -> false, receipts::add);
         assertEquals("granted", receipts.getLast().id());
+    }
+
+    @Test void aSecondGrantMayCrossTheJunctionOnlyForANewExit() {
+        var sight = new Perception(null, false);
+        var paths = new Pathfinder();
+        var start = new BlockPos(0, 60, 0);
+        var walk = new LocalObservation.ExitWalk();
+        for (var pad : List.of(start, start.east())) {
+            sight.recordObserved(pad.down(), Blocks.STONE.getDefaultState(), false);
+            sight.recordObserved(pad, Blocks.AIR.getDefaultState(), false);
+            sight.recordObserved(pad.up(), Blocks.AIR.getDefaultState(), false);
+        }
+        walk.start("first", walk.find("first", sight, paths, start, Vec3d.ZERO, 1, p -> true));
+        assertNull(walk.find("second", sight, paths, start.east(), Vec3d.ZERO, 4, p -> true));
+        var side = start.north();
+        sight.recordObserved(side.down(), Blocks.STONE.getDefaultState(), false);
+        sight.recordObserved(side, Blocks.AIR.getDefaultState(), false);
+        sight.recordObserved(side.up(), Blocks.AIR.getDefaultState(), false);
+        assertNull(walk.find("first", sight, paths, start.east(), Vec3d.ZERO, 2, p -> true));
+        var next = walk.find("second", sight, paths, start.east(), Vec3d.ZERO, 2, p -> true);
+        assertEquals(side, next.bestNode());
+        assertEquals(2, next.steps().size());
+        walk.start("second", next);
+        assertNull(walk.find("third", sight, paths, side, Vec3d.ZERO, 4, p -> true));
     }
 
     @Test void theSamePaidSiteNeedsEvidenceBeforeAnotherLook() {

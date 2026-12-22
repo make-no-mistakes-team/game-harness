@@ -147,6 +147,7 @@ export interface WorkBuffer {
   deferRefill?: boolean;
   routeRisk?: { id: string; reason: "probe" | "retreat" };
   lostExit?: { id: string; when: "stopped" | "success" };
+  nearSite?: boolean;
 }
 
 // This only predicts when a new physical job will invalidate a request.
@@ -390,6 +391,8 @@ export class PlanningWindow {
     const checkAfterSec = left !== undefined && speed && left > 0 ? Math.floor(left / speed) : undefined;
     return { state, leadSec, orders: orders.length, idleOptions, tailId: tail?.id,
       ...(lostExit ? {lostExit} : {}),
+      ...(tail?.kind === "search_rooms" || tail?.kind === "explore" && tail.target === "seek:Nearby exits"
+        ? { nearSite: true } : {}),
       ...(exposedChain ? {exposedChain} : {}), ...(unusable?.length ? {unusable} : {}), depositId, discovery, handoff: coveredEnd ? undefined : handoff,
       production: production && !planned ? { kind: production, nextRecipe: recipe?.target,
         idleSlot: recipe && (snapshot.fieldWork?.length ?? 0) < 3 || undefined } : undefined,
@@ -490,11 +493,16 @@ export function continuityPrompt(buffer: WorkBuffer) {
   const opportunity = buffer.depositId
     ? "The current deposit can finish the interrupted search. Consider a useful follow-on, including an idle smelt conditional on enough stock. Do not spend uncollected stock."
     : buffer.searchId ? "If the search succeeds you may want to reassess. If it runs out of leads, you can separately authorize one bounded search elsewhere with if_partial." : "";
+  const site = buffer.nearSite
+    ? " Stay near any site you still need. A walk can reach the landmark during this reply. Prepare its next useful task now. "
+      + "For a blocked entrance prefer onEnd stopped with walkExits or a return to a different known stance. "
+      + "An underground survey can dig past the entire site, even when named after it."
+    : "";
   const risk = buffer.exposedChain
     ? ` A failed prerequisite can leave the entire queue empty immediately. Provide a usable onEnd with job=${buffer.tailId}, when=stopped now for a different approach if this chain fails. If changing the tail, bind it to the new final job. A keep alone does not cover this risk.`
     : "";
   const unavailable = buffer.unusable?.length
     ? ` These idle choices cannot start with the current stock and conditions: ${buffer.unusable.join(", ")}. Choose something executable now.`
     : "";
-  return `${reason} ${opportunity}${risk}${unavailable} Your next decision may take ${buffer.leadSec}s. Give the player useful work for both success and failure now. Append independent tasks with replaceQueue=false or authorize an eligible idle fieldWork alternative. An idle craft or smelt spends only once funded. Nearby rules need a matching lead. A bounded route can follow a failed search. Avoid duplicate spending or busywork. Wait for fresh evidence only if no useful safe continuation is known.`;
+  return `${reason} ${opportunity}${risk}${site}${unavailable} Your next decision may take ${buffer.leadSec}s. Give the player useful work for both success and failure now. Append independent tasks with replaceQueue=false or authorize an eligible idle fieldWork alternative. An idle craft or smelt spends only once funded. Nearby rules need a matching lead. A bounded route can follow a failed search. Avoid duplicate spending or busywork. Wait for fresh evidence only if no useful safe continuation is known.`;
 }

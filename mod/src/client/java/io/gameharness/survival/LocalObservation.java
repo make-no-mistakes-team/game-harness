@@ -1,6 +1,7 @@
 package io.gameharness.survival;
 
 import java.util.HashSet;
+import java.util.LinkedHashSet;
 import java.util.Set;
 import java.util.function.Predicate;
 import net.minecraft.block.Block;
@@ -75,25 +76,33 @@ final class LocalObservation {
 
     void endScout(BlockPos feet) { lastScout = feet.toImmutable(); }
 
-    /** A one-shot walk granted during loading. Each leg ends at a new
+    /** A one-shot opening or fallback walk. Each leg ends at a new
      * sight line. A visible head gap alone never supplies a landing. */
     static final class ExitWalk {
-        private final Set<BlockPos> visited = new HashSet<>();
+        private final LinkedHashSet<BlockPos> visited = new LinkedHashSet<>();
         private Pathfinder.Plan leg;
+        private String owner;
         private int spent;
 
         void reset() {
             visited.clear();
+            owner = null;
             spent = 0;
             leg = null;
         }
 
         boolean owns(Pathfinder.Plan plan) { return leg != null && leg == plan; }
 
-        void start(Pathfinder.Plan plan) {
+        void start(String id, Pathfinder.Plan plan) {
+            if (!id.equals(owner)) {
+                owner = id;
+                spent = 0;
+            }
             leg = plan;
             spent += plan.steps().size();
             for (var step : plan.steps()) visited.add(step.from());
+            visited.add(plan.bestNode());
+            while (visited.size() > MAX_VIEWS * 2) visited.removeFirst();
         }
 
         static boolean tread(Perception sight, BlockPos p) {
@@ -101,14 +110,16 @@ final class LocalObservation {
                 && LavaSearch.safeColumn(sight, p);
         }
 
-        Pathfinder.Plan find(Perception sight, Pathfinder paths, BlockPos from, Vec3d look,
+        Pathfinder.Plan find(String id, Perception sight, Pathfinder paths, BlockPos from, Vec3d look,
                              int budget, Predicate<BlockPos> allowed) {
-            int reach = Math.min(6, budget - spent);
+            int reach = Math.min(6, budget - (id.equals(owner) ? spent : 0));
             if (reach <= 0 || !tread(sight, from) || !allowed.test(from)) return null;
             var goal = new Pathfinder.Goal() {
                 public boolean isSatisfied(int x, int y, int z) {
                     var p = new BlockPos(x, y, z);
-                    if (p.equals(from)) return false;
+                    // A known junction can connect to an unvisited side
+                    // passage. Do not count the junction itself twice.
+                    if (p.equals(from) || visited.contains(p)) return false;
                     for (var side : Direction.Type.HORIZONTAL) {
                         var next = p.offset(side);
                         var body = sight.getObserved(next);
@@ -128,7 +139,7 @@ final class LocalObservation {
                 public boolean allowsStep(Pathfinder.Step step) {
                     var p = step.to();
                     var a = step.from();
-                    if (visited.contains(p) || p.getSquaredDistance(from) > 2 * reach * reach
+                    if (p.getSquaredDistance(from) > 2 * reach * reach
                             || !allowed.test(p) || !tread(sight, p)
                             || !step.toBreak().isEmpty() || !step.toPlace().isEmpty()) return false;
                     // A step down must be reversible, including jump clearance.

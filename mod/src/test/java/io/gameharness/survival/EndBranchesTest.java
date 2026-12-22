@@ -603,6 +603,29 @@ final class EndBranchesTest {
             x, 76, z, 0, 0, 0, Math.hypot(x, z - 1), 0, false, firing, false, 0);
     }
 
+    @Test void exhaustedOrUnsafeExitsLeaveTheSecondWitnessedReturnAvailable() throws Exception {
+        String check = SURVEY.replace("upper level", "Nearby exits").replace("48", "8");
+        String first = option("trip", 1, "trip-1", "stopped", check);
+        String fallbacks = "[" + first + "," + option("trip", 2, "trip-1", "stopped", REACH) + "]";
+        assertFalse(send(wire("trip", 1, "", SURVEY, fallbacks.replace("\"count\":8", "\"count\":64")), 2).accepted());
+        mark();
+        tread(FEET);
+        for (String exit : List.of("none", "open", "lava")) {
+            actor.resetForLife();
+            if (!exit.equals("none")) tread(FEET.north());
+            permit(wire("trip", 1, "", SURVEY, fallbacks), 4);
+            active(dispatch(5));
+            finish("partial", 40);
+            if (exit.equals("lava")) sight.recordObserved(FEET.north(), Blocks.LAVA.getDefaultState(), false);
+            var choices = report(SAFE).getAsJsonArray("onEnd");
+            assertEquals(exit.equals("open"), choices.get(0).getAsJsonObject().get("eligible").getAsBoolean());
+            assertTrue(choices.get(1).getAsJsonObject().get("eligible").getAsBoolean());
+            var chosen = dispatch(41);
+            assertEquals(exit.equals("open") ? "trip-end-1" : "trip-end-2", chosen.id());
+            assertNull(dispatch(42));
+        }
+    }
+
     @Test void anOffPathBystanderAndAnExposedLandingAreDifferent() throws Exception {
         mark();
         for (var here : List.of(new TravelHandoff(FEET, "", true, List.of()),

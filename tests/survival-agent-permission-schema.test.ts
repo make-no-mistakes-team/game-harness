@@ -62,6 +62,17 @@ for (const wiki of [false, true]) {
     for (const hint of ["68 characters", "85 characters", "1–2304", "lowercase"]) expect(sent).toContain(hint);
   });
 
+  test(variant + " exit walks are bounded alternatives only and never carry a blind bearing", () => {
+    const exit = { outcome: "survey", walkExits: 8 };
+    const reserve = (next: object) => ({ onEnd: [{ job: "flight", when: "stopped", next }] });
+    const plan = check(reserve(exit), true);
+    expect(plan?.onEnd?.[0]?.next).toEqual({ kind: "explore", target: "seek:Nearby exits", count: 8,
+      x: null, y: null, z: null });
+    check(reserve({ ...exit, walkExits: 64 }), false);
+    check(reserve({ ...exit, bearing: point }), false);
+    check({ fieldWork: [rule("idle", exit)] }, false);
+  });
+
   test(variant + " field permissions cannot carry a point, widen a local grant or authorize a direct operation", () => {
     for (const bad of [
       rule("nearby", { ...gather, at: point }), rule("idle", { ...seek, bearing: point }),

@@ -604,9 +604,13 @@ final class TaskRunner {
         if (!player.isOnGround() || !perception.canSurvey(player)
                 || client.world.getRegistryKey() != World.NETHER && !isUndergroundOrRoofed(player, client.world))
             return null;
-        var feet = player.getBlockPos();
-        return observation.exits.find(perception, pathfinder, feet, player.getRotationVec(1), budget,
-            p -> !behindRetreat(feet, p) && !reflexes.flood.near(p) && !portal.protects(p) && !camp.owns(p));
+        return exitRoute("", player.getBlockPos(), player.getRotationVec(1), budget);
+    }
+
+    private Pathfinder.Plan exitRoute(String id, BlockPos feet, Vec3d look, int budget) {
+        return observation.exits.find(id, perception, pathfinder, feet, look, budget,
+            p -> !behindRetreat(feet, p) && !reflexes.flood.near(p) && !portal.protects(p)
+                && (client == null || !camp.owns(p)));
     }
 
     BlockPos portalStep(ClientPlayerEntity player) {
@@ -1918,7 +1922,8 @@ final class TaskRunner {
         }
         // A passage check is a walk only. Ordinary expedition prerequisites
         // (tools, torches, excavation and descent) have no authority here.
-        if (active.id().equals(openingSurvey) && LocalObservation.EXITS.equals(active.target())) {
+        if (active.kind() == TaskKind.EXPLORE && LocalObservation.EXITS.equals(active.target())
+                && (active.id().equals(openingSurvey) || "field".equals(active.source()))) {
             tickExitWalk(player, currentTick);
             return;
         }
@@ -10685,7 +10690,16 @@ final class TaskRunner {
                 return here.refusal(rule.next(), perception, route, rule.landing());
             }
         }
-        return refusal(rule.next(), here);
+        String denied = refusal(rule.next(), here);
+        if (denied.isEmpty() && rule.next().kind() == TaskKind.EXPLORE && LocalObservation.EXITS.equals(rule.next().target())) {
+            var player = client == null ? null : client.player;
+            if (player != null && (!player.isOnGround() || player.getHealth() < 14 || !perception.canSurvey(player)
+                    || !safeForFood(player, lastTick) || player.getHungerManager().getFoodLevel() < 10))
+                return "unsafe to check passage exits";
+            if (exitRoute(rule.next().id(), here.feet(), player == null ? Vec3d.ZERO : player.getRotationVec(1),
+                    rule.next().count()) == null) return "no new exit on observed ground";
+        }
+        return denied;
     }
 
     void publishBranches(com.google.gson.JsonObject root, ClientPlayerEntity player, int tick) {
@@ -10869,12 +10883,12 @@ final class TaskRunner {
                 finishActive("completed", "covered the requested passage distance", tick);
                 return;
             }
-            var next = exitRoute(player, active.count());
+            var next = exitRoute(active.id(), feet, player.getRotationVec(1), active.count());
             if (next == null) {
                 finishActive("partial", "no further witnessed exit within the walk budget", tick);
                 return;
             }
-            walk.start(next);
+            walk.start(active.id(), next);
             route.setPlan(next);
         }
         var target = route.currentPlan().bestNode();

@@ -33,6 +33,10 @@ final class Pathfinder {
     void setFloodResponse(FloodResponse flood) { this.flood = flood; }
     void setRouteMemory(RouteMemory memory) { this.memory = memory; }
 
+    boolean blocked(Step step) {
+        return flood != null && flood.blocks(step) || memory != null && memory.blocks(step);
+    }
+
     enum MoveKind {
         WALK, DIAGONAL, STEP_UP, RUN_JUMP, PLACE_STEP, DROP, DIG_WALK, STAIR_DOWN, DIG_DOWN, PILLAR, BRIDGE, SWIM,
         DOOR, OPEN_DOOR, FIRE_LANE
@@ -326,8 +330,7 @@ final class Pathfinder {
 
             for (Step step : neighbors) {
                 if (!goal.allowsStep(step)) continue;
-                if (flood != null && flood.blocks(step)) continue;
-                if (memory != null && memory.blocks(step)) continue;
+                if (blocked(step)) continue;
                 if (!fitsRise(perception, cur, step)) continue;
                 int cuts = cur.cuts + step.toBreak().size();
                 int placements = cur.placements + step.toPlace().size();

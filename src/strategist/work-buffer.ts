@@ -495,7 +495,9 @@ export function continuityPrompt(buffer: WorkBuffer) {
     : buffer.searchId ? "If the search succeeds you may want to reassess. If it runs out of leads, you can separately authorize one bounded search elsewhere with if_partial." : "";
   const site = buffer.nearSite
     ? " Stay near any site you still need. A walk can reach the landmark during this reply. Prepare its next useful task now. "
-      + "For a blocked entrance prefer onEnd stopped with walkExits or a return to a different known stance. "
+      + "For a blocked entrance, walkExits can fail immediately in a known passage. Pair it with a second stopped option "
+      + "on the original job for a different witnessed stance when one exists. A short return can have its own success "
+      + "option via $end1 or $end2. Preserve useful grants for other results. "
       + "An underground survey can dig past the entire site, even when named after it."
     : "";
   const risk = buffer.exposedChain

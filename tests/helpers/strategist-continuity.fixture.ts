@@ -316,6 +316,31 @@ try {
     assert.equal(run.result().requests, 2, "the same departure cannot waive a second cooldown");
     await run.stop();
   }
+  for (const covered of [false, true]) {
+    let turns = 0;
+    const first = { ...route, kind: "search_rooms", target: "portal_room" };
+    const trip = { ...route, source: "field", kind: "navigate", target: "last landing", id: "flank",
+      count: 2, pos: [9, 64, 0] };
+    const reserve = covered ? [
+      { job: trip.id, when: "stopped", eligible: true }, { job: trip.id, when: "success", eligible: true },
+    ] : [];
+    const run = await scenario("started-fallback-" + covered, {activeTask: first, tools}, async save => {
+      if (++turns > 1) return append;
+      now += 550;
+      await save({ tick: 31, activeTask: trip, fieldDepartureTick: 30, onEnd: reserve });
+      return {};
+    });
+    assert.equal(run.result().plansPublished, 0);
+    await run.advance(200, { tick: 35, effort: { owner: "work", workTicks: 5 } });
+    assert.equal(turns, covered ? 1 : 2, "use the trip itself to cover the reply when its exits are exposed");
+    if (!covered) {
+      assert.equal((await run.readPlan()).basisTick, 35);
+      await run.ack();
+      await run.advance(200);
+      assert.equal(turns, 2, "the same departure cannot waive a second cooldown");
+    }
+    await run.stop();
+  }
   // A transiently unreadable mailbox should not waste an entire model turn.
   // Read the replacement and repeat the visit check before any publication.
   for (const changed of [false,true]) {

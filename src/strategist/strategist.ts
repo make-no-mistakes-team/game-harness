@@ -335,6 +335,7 @@ export function composeMacroStrategist(options: StrategistOptions,
   const memory = new ObservationMemory();
   const usage = new UsageTotals();
   let reconsiderFallback = false;
+  let departureReview: number | undefined;
   let providerErrors = 0;
   let lastPlanId = "";
   let lastTriggerKey = "";
@@ -447,6 +448,7 @@ export function composeMacroStrategist(options: StrategistOptions,
 
   function reviewDeparture(st: LiveState) {
     reconsiderFallback = true;
+    departureReview = st.fieldDepartureTick;
     if (!itinerary(st).length) safetyRecovery = true;
   }
 
@@ -933,6 +935,7 @@ export function composeMacroStrategist(options: StrategistOptions,
           lastVisit = st.visit;
           planning.reset();
           reconsiderFallback = false;
+          departureReview = undefined;
           lastTriggerKey = "";
           lastHandledFailedReceiptKey = "";
           lastHandledStallSeq = lastHandledMacroLoopSeq = 0;
@@ -1101,7 +1104,15 @@ export function composeMacroStrategist(options: StrategistOptions,
               || ((ascentStopped || !!st.stallAlert?.active || !!st.macroLoopAlert?.active)
                 && now - lastRequestAt >= schedule.reviewMs));
 
-        const waitMs = transportFailures === 1 || inspectionPending || safetyRecovery ? retryAt - now : Math.max(lastRequestAt + cooldownMs, retryAt,
+        // A short trip may have started while an obsolete request was
+        // draining. Spend one cooldown credit while it still covers us.
+        // Preserve the usual cadence if both exits are already guarded.
+        const earlyDeparture = departureReview !== undefined && st.fieldDepartureTick === departureReview
+          && st.activeTask?.source === "field" && buffer.state === "uncovered"
+          && !["stopped", "success"].every(when => st.onEnd?.some(o =>
+            o.eligible && o.job === buffer.tailId && o.when === when));
+        const waitMs = transportFailures === 1 || inspectionPending || safetyRecovery || earlyDeparture
+          ? retryAt - now : Math.max(lastRequestAt + cooldownMs, retryAt,
           fast || urgent ? 0 : lastReplyAt + MIN_COOLDOWN_MS) - now;
         // Every revision gets a decision, including refusals after a
         // transfer. Never overwrite the actor's single mailbox.
@@ -1116,6 +1127,7 @@ export function composeMacroStrategist(options: StrategistOptions,
           && !st.stallAlert?.active && !st.macroLoopAlert?.active && st.effort?.owner !== "safety"
           && planning.coalesce(st, buffer, now, () => memory.pending() ? memory.view().notices : []);
         if (eligible && waitMs <= 0 && !awaitingAck && !crossingComplete && !hold) {
+          departureReview = undefined;
           lastRequestAt = now;
           if (visibleHostiles > 0) lastHostileRequestAt = now;
           const before = plansPublished;

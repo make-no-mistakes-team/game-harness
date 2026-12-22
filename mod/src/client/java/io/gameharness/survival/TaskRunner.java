@@ -610,7 +610,7 @@ final class TaskRunner {
         if (!player.isOnGround() || !perception.canSurvey(player)
                 || client.world.getRegistryKey() != World.NETHER && !isUndergroundOrRoofed(player, client.world))
             return null;
-        return exitRoute("", player.getBlockPos(), player.getRotationVec(1), budget);
+        return exitRoute("", perception.walkingFeet(player), player.getRotationVec(1), budget);
     }
 
     private Pathfinder.Plan exitRoute(String id, BlockPos feet, Vec3d look, int budget) {
@@ -1889,8 +1889,15 @@ final class TaskRunner {
                 active = fieldTask(player, currentTick, false);
             }
             if (active == null) active = dispatchOrder(currentTick, () -> handoff(player, currentTick));
-            if (active == null && branches.ready()) return;
+            if (active == null && branches.ready() && !branches.deferred()) return;
             if (active == null && fieldWork.pending()) active = fieldTask(player, currentTick, true);
+            if (branches.deferred()) {
+                if (active == null) {
+                    seekScreen(player, currentTick);
+                    return;
+                }
+                if ("field".equals(active.source())) branches.supersedeHeld(currentTick);
+            }
             if (active != null) dismissFast(currentTick, "earlier work is ready");
             else if (tickFast(player, currentTick)) return;
             if (active == null && tryBoatReturn(player, currentTick)) return;
@@ -10363,9 +10370,14 @@ final class TaskRunner {
     // Keep tactical work outside the strategic ledger. Its presence or
     // disappearance can never retire an order or invalidate a macro reply.
     private boolean fastIdle(int tick) {
+        return fastIdle(tick, false);
+    }
+
+    private boolean fastIdle(int tick, boolean takingCover) {
         return !dispatchStopped && !diagnosticOrderOnly() && perception != null && !perception.isDiagnosticRevealOres()
             && ("custom".equals(goal) ? !reserveOpeningStance(tick) : !awaitingOpening(tick))
-            && !changingPlan && queue.isEmpty() && !branches.ready() && settlingFast == null
+            && !changingPlan && queue.isEmpty() && (!branches.ready() || takingCover && branches.deferred())
+            && settlingFast == null
             && (active == null || FieldWork.observation(active));
     }
 
@@ -10593,7 +10605,7 @@ final class TaskRunner {
 
     private boolean seekScreen(ClientPlayerEntity player, int tick) {
         if (escapeHeading == null || tick - escapedAt < 100 || tick - escapedAt >= 300
-                || !fastIdle(tick) || active != null || !player.isAlive() || player.isSleeping() || player.isUsingItem()
+                || !fastIdle(tick, true) || active != null || !player.isAlive() || player.isSleeping() || player.isUsingItem()
                 || !player.isOnGround() || player.hasVehicle() || player.isTouchingWater() || player.isOnFire() || player.isInLava()
                 || player.hurtTime > 0 || !inventorySettled() || mustFinishAction(tick) || motor.isMining()
                 || smeltLoaded || smeltRecovery || packing != null || harvestPickup != null || leafPickup != null || hunt.committed(tick)
@@ -10813,7 +10825,8 @@ final class TaskRunner {
         if (!queue.isEmpty() || !branches.ready()) return queue.pollFirst();
         var here = view.get();
         if (here.settling()) return null;
-        var next = branches.take(tick, task -> refusal(task, here));
+        var next = branches.take(tick, here.feet(), task -> refusal(task, here));
+        if (next == null && branches.ready()) statusText = "rechecking departure after danger";
         if (next != null) {
             fieldWork.departed(tick);
             if (tracer != null) tracer.event("field_order", "id", next.id(), "kind", next.kind().name().toLowerCase(),
@@ -10955,7 +10968,9 @@ final class TaskRunner {
 
     private void tickExitWalk(ClientPlayerEntity player, int tick) {
         var walk = observation.exits;
-        var feet = player.getBlockPos();
+        // Admission uses the walking surface. Using the block containing
+        // the feet here rejects the very same stance on recessed ground.
+        var feet = perception.walkingFeet(player);
         if (changingPlan || dispatchStopped || !perception.canSurvey(player) || !safeForFood(player, tick)
                 || player.isTouchingWater() || player.getHealth() < 14 || player.getHungerManager().getFoodLevel() < 10
                 || !inventorySettled() || player.isUsingItem() || activeTicks > 300) {

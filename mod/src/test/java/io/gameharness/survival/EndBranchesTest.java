@@ -741,6 +741,49 @@ final class EndBranchesTest {
             x, 76, z, 0, 0, 0, Math.hypot(x, z - 1), 0, false, firing, false, 0);
     }
 
+    @Test void briefThreatAfterHuntOrPickupPreservesAnExplicitDepartureUntilSafe() throws Exception {
+        var danger = new TravelHandoff(FEET, "", false, List.of(archer(18, 1, true)));
+        for (String kind : List.of("hunt_entity", "collect_drops")) {
+            for (String ending : List.of("safe", "withdrawn", "expired", "changed", "moved", "replaced")) {
+                var test = new EndBranchesTest();
+                test.mark();
+                var parent = SURVEY.replace("explore", kind)
+                    .replace("seek:upper level", kind.equals("hunt_entity") ? "blaze" : "blaze_rod");
+                test.permit(wire("trip", 5, "", parent, "[" + option("trip", 1, "trip-1", "stopped", REACH) + "]"), 20);
+                test.active(test.dispatch(21));
+                test.finish("partial", 40);
+                assertNull(test.actor.dispatchOrder(41, () -> danger));
+                assertEquals("deferred", test.report(danger).getAsJsonObject("lastBranch").get("result").getAsString());
+                assertFalse(test.actor.fieldWork.switchedSince(40));
+                assertNull(test.actor.dispatchOrder(90, () -> danger));
+                if (ending.equals("withdrawn")) test.permit(wire("clear", 90, "", "", "[]"), 92);
+                if (ending.equals("changed")) test.sight.recordObserved(MARK, Blocks.LAVA.getDefaultState(), false);
+                if (ending.equals("replaced")) test.permit(wire("new", 91, "", EAST, "null"), 99);
+                int tick = ending.equals("expired") ? 201 : 145;
+                var next = test.actor.dispatchOrder(tick, () -> ending.equals("moved")
+                    ? new TravelHandoff(FEET.north(6), "", false, List.of()) : SAFE);
+                if (ending.equals("safe")) {
+                    assertEquals("trip-end-1", next.id());
+                    assertEquals(145, test.actor.fieldWork.departureTick());
+                } else if (ending.equals("replaced")) assertEquals("new-1", next.id());
+                else assertNull(next, ending);
+                assertNull(test.dispatch(250));
+            }
+        }
+    }
+
+    @Test void aSafeSiblingWinsOverATransientRefusalWithoutLendingItsAuthority() throws Exception {
+        mark();
+        var hunt = SURVEY.replace("explore", "hunt_entity").replace("seek:upper level", "blaze");
+        permit(wire("trip", 5, "", hunt, "[" + option("trip", 1, "trip-1", "stopped", REACH)
+            + "," + option("trip", 2, "trip-1", "stopped", EAST) + "]"), 20);
+        active(dispatch(21));
+        finish("partial", 40);
+        var edge = new TravelHandoff(FEET, "", false, List.of(archer(40, 1, false)));
+        assertEquals("trip-end-2", actor.dispatchOrder(41, () -> edge).id());
+        assertNull(dispatch(42));
+    }
+
     @Test void exhaustedOrUnsafeExitsLeaveTheSecondWitnessedReturnAvailable() throws Exception {
         String check = SURVEY.replace("upper level", "Nearby exits").replace("48", "8");
         String first = option("trip", 1, "trip-1", "stopped", check);

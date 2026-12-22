@@ -54,6 +54,28 @@ class LocalObservationTest {
         }
     }
 
+    @Test void aRecessedExitUsesTheSameStandingLocationAtDispatchAndFirstInput() {
+        var sight = new Perception(null, false);
+        var paths = new Pathfinder();
+        var feet = new BlockPos(-41, 89, -88);
+        var walk = new LocalObservation.ExitWalk();
+        for (var pad : List.of(feet, feet.north())) {
+            sight.recordObserved(pad.down(), Blocks.SOUL_SAND.getDefaultState(), false);
+            sight.recordObserved(pad, Blocks.AIR.getDefaultState(), false);
+            sight.recordObserved(pad.up(), Blocks.AIR.getDefaultState(), false);
+        }
+        var contact = sight.walkingFeet(feet.down(), feet.getY() - .125, true);
+        assertEquals(feet, contact);
+        assertNull(walk.find("field", sight, paths, feet.down(), Vec3d.ZERO, 8, p -> true));
+        var first = walk.find("field", sight, paths, contact, Vec3d.ZERO, 8, p -> true);
+        assertNotNull(first);
+        assertEquals(feet.north(), first.steps().getFirst().to());
+        assertTrue(first.steps().getFirst().toBreak().isEmpty());
+        assertTrue(first.steps().getFirst().toPlace().isEmpty());
+        sight.recordObserved(feet.north(), Blocks.FIRE.getDefaultState(), false);
+        assertNull(walk.find("field", sight, paths, contact, Vec3d.ZERO, 8, p -> true));
+    }
+
     @Test void knownSiteSuppressesRepeatedFallbackWithoutSatisfyingAnOrder() {
         var idle = new LocalObservation();
         var orders = new OrderLedger();

@@ -112,12 +112,14 @@ final class EndBranches {
     private int revised = -1;
     private List<Rule> refused = List.of();
     private Task selectedRoom;
+    private BlockPos heldAt;
 
     // The physical task itself is the capability. Copying its fields,
     // matching an ID or merely having an armed option is insufficient.
     boolean authorizesRoom(Task work) { return work != null && work == selectedRoom; }
 
     void clear() {
+        heldAt = null;
         selectedRoom = null;
         rules = List.of();
         terminal = null;
@@ -128,6 +130,10 @@ final class EndBranches {
 
     boolean pending() { return !rules.isEmpty(); }
     boolean ready() { return pending() && terminal != null; }
+    boolean deferred() { return heldAt != null && ready(); }
+    void supersedeHeld(int tick) {
+        if (deferred()) close("skipped", "independent field work departed", tick);
+    }
     List<Rule> rules() { return rules; }
 
     private static Task tail(Task owner, java.util.SequencedCollection<Task> jobs) {
@@ -170,6 +176,7 @@ final class EndBranches {
     // Only call after committing the validated itinerary. An independent
     // order outranks a previous conditional. An alias leaves the same tail.
     void revise(List<Rule> offer, boolean replacing, Task owner, Deque<Task> queue, int tick) {
+        if (offer != null || replacing) heldAt = null;
         if (replacing) selectedRoom = null;
         Task tail = tail(owner, queue);
         if (tail != null || replacing) {
@@ -238,6 +245,7 @@ final class EndBranches {
     }
 
     private void close(String result, String reason, int tick) {
+        heldAt = null;
         last = new Decision(rules.getFirst(), result, reason, tick);
         rules = List.of();
         terminal = null;
@@ -245,12 +253,23 @@ final class EndBranches {
     }
 
     Task take(int tick, Function<Rule, String> refusal) {
+        return take(tick, null, refusal);
+    }
+
+    Task take(int tick, BlockPos feet, Function<Rule, String> refusal) {
         if (!ready()) return null;
+        if (heldAt != null && (feet == null || heldAt.getSquaredDistance(feet) > 16
+                || tick - terminal.tick > 160)) {
+            close("declined", "departure no longer at the same safe handoff", tick);
+            return null;
+        }
         String first = null;
+        var delayed = new java.util.ArrayList<Rule>();
         for (var option : rules) {
             String reason = refusal.apply(option);
             if (reason.isEmpty()) {
                 last = new Decision(option, "started", "", tick);
+                heldAt = null;
                 selectedRoom = option.next.kind() == TaskKind.SEARCH_ROOMS ? option.next : null;
                 rules = option.after;
                 terminal = null;
@@ -258,11 +277,33 @@ final class EndBranches {
                 return option.next;
             }
             if (first == null) first = reason;
+            // A firing line may close just as a hunt or pickup ends.
+            // Keep only explicit travel, never a new strike, probe or
+            // purchase. A second viable option still leaves immediately.
+            if (feet != null && tick - terminal.tick <= 160
+                    && (terminal.work.kind() == TaskKind.HUNT_ENTITY || terminal.work.kind() == TaskKind.COLLECT_DROPS)
+                    && (option.next.kind() == TaskKind.NAVIGATE || option.next.kind() == TaskKind.EXPLORE)
+                    && switch (reason) {
+                        case "incoming projectile", "threat near departure", "threat controls approach",
+                             "unsafe to check passage exits", "unsafe departure" -> true;
+                        default -> false;
+                    }) {
+                if (delayed.isEmpty()) first = reason;
+                delayed.add(option);
+            }
+        }
+        if (!delayed.isEmpty()) {
+            if (heldAt == null) heldAt = feet.toImmutable();
+            rules = List.copyOf(delayed);
+            if (last == null || last.rule != rules.getFirst() || !"deferred".equals(last.result) || !first.equals(last.reason))
+                last = new Decision(rules.getFirst(), "deferred", first, tick);
+            return null;
         }
         // A refusal didn't start a journey or revise strategic authority.
         // Preserve the receipt for a different alternative already in flight.
         // Its basis must predate the result, so at most one revision can bind.
         last = new Decision(rules.getFirst(), "declined", first, tick);
+        heldAt = null;
         refused = rules;
         rules = List.of();
         return null;

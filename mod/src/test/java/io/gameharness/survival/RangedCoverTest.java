@@ -127,4 +127,62 @@ final class RangedCoverTest {
         assertTrue(step.target().getX() > 0);
         assertTrue(step.target().getZ() >= 0);
     }
+
+    @Test void volleysDoNotRenewFailedPanelsAtTheSameStance() {
+        var cover = new RangedCover();
+        BlockPos wall = FEET.south();
+        for (int tick = 0; tick < 420; tick++) {
+            cover.observe(FEET, tick, true);
+            int now = tick;
+            var panel = RangedCover.next(wall, 2, p -> false, p -> cover.available(p, now), p -> false);
+            if (tick >= 48) {
+                assertNull(panel);
+            } else {
+                assertEquals(tick < 24 ? wall : wall.up(), panel);
+                assertTrue(cover.allow(panel, tick));
+            }
+        }
+        cover.observe(FEET.east(), 420, true);
+        assertTrue(cover.allow(wall, 420));
+        assertFalse(cover.allow(wall, 444));
+        cover.observe(FEET.east(), 530, true);
+        assertTrue(cover.allow(wall, 530));
+    }
+
+    @Test void guardedSideStepLeavesTheSlotBeforeTheNextShotWithoutNeedingARunway() {
+        // A lower shooter through a vertical slot. The side tread ends in a drop.
+        CellProbe shelf = (x, y, z) -> {
+            if (z == 0 && (x == 0 || x == 1)) return y < 64 ? SOLID : PASSABLE;
+            return x == 1 && z == 1 ? SOLID : PASSABLE;
+        };
+        java.util.function.Predicate<BlockPos> wall = p -> shelf.probe(p.getX(), p.getY(), p.getZ()) == SOLID;
+        for (var kind : List.of(ThreatKind.SKELETON, ThreatKind.BLAZE)) {
+            var shooter = new ThreatInfo(2, kind, .8, 59, 6.5, 0, 0, 0, 7.5, 0, false, true, false, 0);
+            var threats = List.of(shooter);
+            var course = new RetreatCourse();
+            var pos = new Vec3d(.65, 64, .65);
+            float yaw = -13;
+            assertTrue(evaluateEscapeBearings(pos.x, 64, pos.z, threats, shelf).trapped());
+            assertNull(counterApproach(pos.x, 64, pos.z, yaw, shooter, shelf, false, 1));
+            for (var bad : List.of(UNKNOWN, PASSABLE, WATER, HAZARD)) {
+                CellProbe broken = (x, y, z) -> x == 1 && z == 0 && y <= 63 ? bad : shelf.probe(x, y, z);
+                assertNull(RangedCover.screenedStep(pos, yaw, threats, broken, wall, course));
+            }
+            assertNull(RangedCover.screenedStep(pos, yaw, List.of(shooter, BYSTANDER), shelf, wall, course));
+            assertNull(RangedCover.screenedStep(pos, yaw, threats, shelf, p -> false, course));
+            for (int tick = 0; tick < 20 && !ShieldRetreat.screened(pos, shooter, wall); tick++) {
+                var step = RangedCover.screenedStep(pos, yaw, threats, shelf, wall, course);
+                assertNotNull(step);
+                assertTrue(step.dx() > 0 && !step.jump() && !step.runout());
+                var flight = tick == 2 ? pos.add(0, -.5, 2) : null;
+                course.guardLine(tick, pos, shooter, threats, flight);
+                assertTrue(course.guardSource(tick).z > pos.z);
+                course.follow(new EscapeAssessment(step.dx(), step.dz(), 1, 1, true), tick, pos.x, pos.z, true);
+                pos = pos.add(step.dx() * .04, 0, step.dz() * .04);
+                assertEquals(0, BlockPos.ofFloored(pos).getZ());
+            }
+            assertTrue(ShieldRetreat.screened(pos, shooter, wall));
+            assertNull(RangedCover.screenedStep(pos, yaw, threats, shelf, wall, course));
+        }
+    }
 }

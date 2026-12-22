@@ -52,6 +52,8 @@ final class ArcherDefenseTest {
         assertFalse(fire.opening(11));
         fire.watchFire(13, HERE, List.of(first), null);
         assertTrue(fire.opening(13));
+        assertTrue(fire.opening(13, 24));
+        assertFalse(fire.opening(35, 24), "do not open the inventory on the tail of a reload");
         assertTrue(fire.opening(35), "there is time for a full bow draw");
         assertFalse(fire.opening(44), "warm up before the next flight");
         fire.watchFire(50, HERE, List.of(first), shot);
@@ -188,5 +190,46 @@ final class ArcherDefenseTest {
         CellProbe drop = (x, y, z) -> z < 0 ? PASSABLE : FLAT.probe(x, y, z);
         var alongRim = evaluateEscapeBearings(.5, 0, .5, List.of(), drop, null, 0, 0, -2);
         assertTrue(Math.abs(alongRim.dirX()) > .9);
+    }
+
+    @Test void aGuardedFlankRequiresTheWholeWalkAroundABrokenEdge() {
+        for (var kind : List.of(ThreatKind.SKELETON, ThreatKind.BLAZE)) {
+            var shooter = archer(2, kind, 0, 9, true);
+            var lone = List.of(shooter);
+            CellProbe lane = (x, y, z) -> x < 0 || z == 1 && x < 2 ? PASSABLE : FLAT.probe(x, y, z);
+            assertEquals(TacticalAction.SHIELD_ADVANCE, decideAction(
+                runner(20, 8, true, CombatStance.DEFENSIVE, lone), true, false, shooter, true));
+            assertNull(counterApproach(.5, 0, .5, 0, shooter, lane, false, 1));
+            var step = guardedFlank(.5, 0, .5, 0, shooter, lone, lane, 1);
+            assertNotNull(step);
+            assertTrue(step.dx() > .99 && !step.jump());
+            assertNull(guardedFlank(.5, 0, .5, 0, shooter, List.of(shooter, archer(3, kind, 3, 5, true)), lane, 1));
+            for (var obstruction : List.of(HAZARD, UNKNOWN, WATER, PASSABLE)) {
+                for (int blocked : List.of(0, 1, 4)) {
+                    CellProbe broken = (x, y, z) -> z == blocked && (blocked != 0 || x == 2) && y < 0
+                        ? obstruction : lane.probe(x, y, z);
+                    assertNull(guardedFlank(.5, 0, .5, 0, shooter, lone, broken, 1));
+                }
+            }
+
+            // Re-evaluate the ordinary counter after each landing until melee range.
+            double x = .5, z = .5;
+            for (int tread = 0; tread < 14; tread++) {
+                int bx = (int) Math.floor(x + step.dx()), bz = (int) Math.floor(z + step.dz());
+                assertEquals(0, dryStep(lane, (int) Math.floor(x), 0, (int) Math.floor(z), bx, bz));
+                x = bx + .5;
+                z = bz + .5;
+                if (Math.hypot(x - shooter.x(), z - shooter.z()) < 3) break;
+                float yaw = (float) Math.toDegrees(Math.atan2(x - shooter.x(), shooter.z() - z));
+                step = counterApproach(x, 0, z, yaw, shooter, lane, false, 1);
+                assertNotNull(step);
+            }
+            assertTrue(Math.hypot(x - shooter.x(), z - shooter.z()) < 3);
+            var close = archer(2, kind, .5 - x, 9.5 - z, false);
+            assertEquals(TacticalAction.FIGHT, decideAction(
+                runner(20, 8, true, CombatStance.DEFENSIVE, List.of(close)), true, false, close, true));
+            assertTrue(guardMelee(true, false, true, true, false));
+            assertFalse(guardMelee(false, false, false, true, false));
+        }
     }
 }

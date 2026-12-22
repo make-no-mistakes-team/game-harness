@@ -82,9 +82,11 @@ final class CombatPursuit {
         return pinnedSince >= 0 && tick - pinnedSince >= 32 && tick - fireSeen <= 16;
     }
 
-    boolean opening(int tick) {
+    boolean opening(int tick) { return opening(tick, 0); }
+
+    boolean opening(int tick, int needed) {
         int elapsed = tick - lastFlight;
-        return blaze.canCommit(tick, 0) || elapsed >= 3 && elapsed <= 30;
+        return blaze.canCommit(tick, needed) || elapsed >= 3 && elapsed + needed <= 30;
     }
 
     /** Give an explicit attack time to line up and fire. Reissuing the same

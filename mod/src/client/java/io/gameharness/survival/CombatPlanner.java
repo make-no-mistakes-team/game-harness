@@ -535,31 +535,47 @@ final class CombatPlanner {
         return approach(px, py, pz, yaw, target, threats, probe, flank, side);
     }
 
+    private enum ApproachPath { ORDINARY, COUNTER, WIDE_FLANK }
+
     /** Choose among actual forward/strafe key combinations, not a ray between them.
      * A flank may sidestep a wall but never cut diagonally through it or leap a gap. */
     static Approach approach(double px, int py, double pz, float yaw, ThreatInfo target,
                              List<ThreatInfo> threats, CellProbe probe, boolean flank, int side) {
-        return approach(px, py, pz, yaw, target, threats, probe, flank, side, false);
+        return approach(px, py, pz, yaw, target, threats, probe, flank, side, ApproachPath.ORDINARY);
     }
 
     static Approach counterApproach(double px, int py, double pz, float yaw, ThreatInfo target,
                                     CellProbe probe, boolean flank, int side) {
-        var step = approach(px, py, pz, yaw, target, List.of(), probe, flank, side, true);
+        var step = approach(px, py, pz, yaw, target, List.of(), probe, flank, side, ApproachPath.COUNTER);
         if (step != null || flank) return step;
-        return approach(px, py, pz, yaw, target, List.of(), probe, true, side, true);
+        return approach(px, py, pz, yaw, target, List.of(), probe, true, side, ApproachPath.COUNTER);
+    }
+
+    /** Allow a wider flank only for an already authorized shield advance.
+     * Two level treads can lead around a broken edge. Verify the rest of the
+     * path from there and issue only the first step, never a blind charge. */
+    static Approach guardedFlank(double px, int py, double pz, float yaw, ThreatInfo target,
+                                List<ThreatInfo> threats, CellProbe probe, int side) {
+        if (threats.size() != 1 || target.occluded() || target.dist() <= 3.1 || target.dist() > 14
+                || target.kind() != ThreatKind.SKELETON && target.kind() != ThreatKind.BLAZE) return null;
+        if (Math.hypot(target.x() - px, target.z() - pz) < 3 || Math.abs(target.y() - py) > 1.5) return null;
+        var step = approach(px, py, pz, yaw, target, threats, probe, true, side, ApproachPath.COUNTER);
+        return step != null ? step : approach(px, py, pz, yaw, target, threats, probe, true, side, ApproachPath.WIDE_FLANK);
     }
 
     private static Approach approach(double px, int py, double pz, float yaw, ThreatInfo target,
                                      List<ThreatInfo> threats, CellProbe probe, boolean flank, int side,
-                                     boolean counter) {
+                                     ApproachPath path) {
         double tx = target.x() - px, tz = target.z() - pz;
         double len = Math.max(0.01, Math.hypot(tx, tz));
         boolean blaze = target.kind() == ThreatKind.BLAZE;
         if (blaze && (target.occluded() || len < 1.25)) return null;
         // A hovering target supplies no evidence of a floor. Allow a level approach
         // one observed stretch at a time, but verify the final stance or any ascent.
-        boolean needStance = counter || blaze && (len < 5 || Math.abs(target.y() - py) > 1.5);
+        boolean wide = path == ApproachPath.WIDE_FLANK;
+        boolean needStance = path != ApproachPath.ORDINARY || blaze && (len < 5 || Math.abs(target.y() - py) > 1.5);
         int x = (int) Math.floor(px), z = (int) Math.floor(pz);
+        if (wide && dryStep(probe, x, py, z, x, z) != py) return null;
         double best = Double.NEGATIVE_INFINITY;
         double bestX = 0, bestZ = 0;
         boolean jump = false, sprint = false;
@@ -585,7 +601,9 @@ final class CombatPlanner {
             }
             if (intercepted) continue;
             int endX = (int) Math.floor(sx + dx), endZ = (int) Math.floor(sz + dz);
-            boolean runout = (endX != bx || endZ != bz) && dryStep(probe, bx, by, bz, endX, endZ) != Integer.MIN_VALUE;
+            int endY = endX == bx && endZ == bz ? Integer.MIN_VALUE : dryStep(probe, bx, by, bz, endX, endZ);
+            boolean runout = endY != Integer.MIN_VALUE;
+            if (wide && (by != py || endY != py)) continue;
             if (blaze && !needStance && !runout) continue;
             if (by > py && !safeLaunch(probe, x, py, z, bx, bz, endX, endZ)) continue;
             double lateral = (tx * dz - tz * dx) / len;
@@ -593,7 +611,8 @@ final class CombatPlanner {
             if (flank) score += Math.abs(lateral) * 5 + lateral * side * 2;
             if (target.y() >= py + 1) score += (by - py) * 5;
             else if (by != py) score -= 0.75;
-            if (score > best && (!needStance || dryApproach(bx, by, bz, target, probe))) {
+            if (score <= best) continue;
+            if (!needStance || dryApproach(wide ? endX : bx, by, wide ? endZ : bz, target, probe)) {
                 best = score;
                 bestX = dx;
                 bestZ = dz;

@@ -26,6 +26,7 @@ import net.minecraft.entity.LivingEntity;
 import net.minecraft.entity.mob.EndermanEntity;
 import net.minecraft.entity.passive.AnimalEntity;
 import net.minecraft.entity.vehicle.AbstractBoatEntity;
+import net.minecraft.inventory.Inventory;
 import net.minecraft.item.BoatItem;
 import net.minecraft.item.Item;
 import net.minecraft.item.ItemStack;
@@ -1141,6 +1142,7 @@ final class TaskRunner {
             : plan.onEnd().stream().map(rule -> rule.bind(perception)).toList();
         class Checked {
             boolean expiredEncounter;
+            boolean omittedRepeat;
             List<EndBranches.Rule> alternatives;
         }
         var checked = new Checked();
@@ -1163,8 +1165,15 @@ final class TaskRunner {
                 boolean keepField = plan.appendIdle() || !replacing && plan.fieldWork() == null;
                 if (options != null && options.stream().anyMatch(rule -> fieldWork.repeats(rule, plan.fieldWork(), keepField)))
                     return "outcome duplicates field work";
-                return branches.refusal(alternatives, replacing, jobs, basisTick,
-                    fieldWork.conditional() && keepField);
+                Task newTail = !jobs.isEmpty() && slots.stream().anyMatch(d ->
+                    "waiting".equals(d.status()) && d.id().equals(jobs.getLast().id())) ? jobs.getLast() : null;
+                refusal = branches.refusal(alternatives, replacing, jobs, basisTick,
+                    fieldWork.conditional() && keepField, newTail);
+                if (refusal.isEmpty() && alternatives != null && newTail != null) {
+                    checked.alternatives = alternatives.stream().filter(r -> !r.repeats(newTail)).toList();
+                    checked.omittedRepeat = checked.alternatives.size() < alternatives.size();
+                }
+                return refusal;
             });
         if (!change.admission().accepted()) return change.admission();
         dismissFast(currentTick, "strategic revision");
@@ -1240,6 +1249,9 @@ final class TaskRunner {
         }
         if (plan != null) acceptEncounter(plan.planId(), plan.encounter(),
             replaceQueue && (change.admission().addsOrders() || plan.goalComplete()), currentTick);
+        if (checked.omittedRepeat)
+            return new OrderLedger.Admission(true, "omitted alternative repeating the final job",
+                change.admission().dispositions());
         return change.admission();
     }
 
@@ -9911,7 +9923,15 @@ final class TaskRunner {
         statusText = "interacting with " + target;
     }
 
-    /** Select and right-click/use a carried item (ender_eye, water_bucket, flint_and_steel, ender_pearl, etc.). */
+    // An automatic upgrade may have finished while the plan was in flight.
+    // Worn stacks count as owned but cannot be moved from the backpack.
+    boolean finishWornArmor(Inventory inv, Item item, int tick) {
+        if (active.pos() != null || !ArmorKit.wearing(inv, item)) return false;
+        finishActive("completed", "already wearing " + active.target(), tick);
+        return true;
+    }
+
+    /** Select and use a carried item. */
     private void tickUseItem(ClientPlayerEntity player, ClientWorld world, int currentTick) {
         String target = VanillaRecipeCatalog.stripNamespace(active.target() == null ? "" : active.target().trim().toLowerCase());
         if (pendingUse != null) {
@@ -9924,6 +9944,7 @@ final class TaskRunner {
         }
         Identifier id = Identifier.tryParse("minecraft:" + target);
         Item item = id == null ? Items.AIR : Registries.ITEM.get(id);
+        if (finishWornArmor(player.getInventory(), item, currentTick)) return;
         int count = GuiHands.countItem(player, item);
         if (item == Items.AIR || count <= 0) {
             finishActive("failed", "not carrying item " + target, currentTick);
@@ -10030,8 +10051,11 @@ final class TaskRunner {
         ItemStack held = player.getMainHandStack();
         int damage = held.isOf(use.item()) ? held.getDamage() : 0;
         int received = use.exchangedFor() == null ? 0 : GuiHands.countItem(player, use.exchangedFor());
-        boolean confirmed = use.confirmed(GuiHands.countItem(player, use.item()), damage,
-            player.getHungerManager().getFoodLevel(), received);
+        // Equipping armor changes its slot without reducing the carried count.
+        boolean confirmed = use.cell() == null && use.item() instanceof net.minecraft.item.ArmorItem
+            ? ArmorKit.wearing(player.getInventory(), use.item())
+            : use.confirmed(GuiHands.countItem(player, use.item()), damage,
+                player.getHungerManager().getFoodLevel(), received);
         if (confirmed && use.exchangedFor() == Items.BUCKET) {
             // Check the actual clicked cell. A consumed bucket alone doesn't prove a source (e.g. evaporation).
             confirmed = reachableSource(player, world, player.getEyePos(), use.cell(),

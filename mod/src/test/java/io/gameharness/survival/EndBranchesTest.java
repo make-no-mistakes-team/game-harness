@@ -9,6 +9,8 @@ import io.gameharness.survival.TaskRunner.Task;
 import java.util.ArrayDeque;
 import java.util.List;
 import net.minecraft.block.Blocks;
+import net.minecraft.inventory.SimpleInventory;
+import net.minecraft.item.Items;
 import net.minecraft.util.math.BlockPos;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
@@ -502,6 +504,55 @@ final class EndBranchesTest {
             assertEquals(offPath, result.get("reason").getAsString().isEmpty());
             assertNull(dispatch(22));
         }
+    }
+
+    @Test void anAlreadyWornChestplateReleasesTheNextOrderWithoutRetryingTheClick() throws Exception {
+        var inv = new SimpleInventory(41);
+        inv.setStack(38, Items.IRON_CHESTPLATE.getDefaultStack());
+        String equip = SURVEY.replace("explore", "use_item").replace("seek:upper level", "iron_chestplate")
+            .replace("48", "1");
+        permit(wire("kit", 1, "", equip + "," + REACH.replace("false", "true"), "null"), 4);
+        active(dispatch(5));
+        assertTrue(actor.finishWornArmor(inv, Items.IRON_CHESTPLATE, 5));
+        assertEquals("completed", actor.recentReceipts().getLast().outcome());
+        assertEquals("kit-2", dispatch(6).id());
+        assertNull(dispatch(7));
+    }
+
+    @Test void repeatingTheSurveyOnSuccessDoesNotVetoItsRouteOrItsBlockedAlternative() throws Exception {
+        for (String outcome : List.of("completed", "blocked")) {
+            actor.resetForLife();
+            String options = "[" + option("p", 1, "p-2", "blocked", EAST) + ","
+                + option("p", 2, "p-2", "success", SURVEY.replace("48", "32")) + "]";
+            var plan = withEncounter(wire("p", 1, "", REACH + "," + SURVEY, options), "p-2");
+            var result = send(plan, 4);
+            assertTrue(result.accepted(), result.reason());
+            assertTrue(result.reason().contains("repeating"));
+            assertNotNull(actor.encounterState(4));
+            var branches = report(SAFE).getAsJsonArray("onEnd");
+            assertEquals(1, branches.size());
+            assertEquals("blocked", branches.get(0).getAsJsonObject().get("when").getAsString());
+
+            active(dispatch(5));
+            assertEquals("p-1", actor.activeTask().id());
+            finish("completed", 8);
+            active(dispatch(9));
+            assertEquals("p-2", actor.activeTask().id());
+            finish(outcome, 20);
+            if ("blocked".equals(outcome)) assertEquals("p-end-1", dispatch(21).id());
+            assertNull(dispatch(22));
+        }
+    }
+
+    @Test void aRepeatAloneCannotEraseExistingAlternativesOrHideAnInvalidParent() {
+        permit(wire("s", 1, "", SURVEY, "[" + option("s", 1, "s-1", "blocked", EAST) + "]"), 4);
+        assertFalse(send(attach("repeat", "s-1", 5, "success", SURVEY), 6).accepted());
+        assertFalse(send(wire("n", 5, "s-1", REACH,
+            "[" + option("n", 1, "n-1", "blind", REACH) + "]"), 7).accepted());
+        assertFalse(send(wire("p", 5, "s-1", REACH + "," + EAST,
+            "[" + option("p", 1, "p-1", "success", REACH) + "]"), 7).accepted());
+        assertEquals(List.of("s-1"), actor.queuedTasks().stream().map(Task::id).toList());
+        assertEquals("blocked", report(SAFE).getAsJsonArray("onEnd").get(0).getAsJsonObject().get("when").getAsString());
     }
 
     @Test void aDuplicateEyeAtTheTailCannotVetoTheRequestedBoatOrGainANewThrowBudget() throws Exception {

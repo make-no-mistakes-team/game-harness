@@ -30,6 +30,22 @@ final class ArmorKitTest {
     }
 
     @Test
+    void anEquipOrderIsSatisfiedOnlyByTheRequestedArmorInItsOwnSlot() {
+        var inv = withTools();
+        inv.setStack(21, new ItemStack(Items.IRON_CHESTPLATE));
+        inv.setStack(38, new ItemStack(Items.LEATHER_CHESTPLATE));
+        assertFalse(ArmorKit.wearing(inv, Items.IRON_CHESTPLATE));
+        inv.setStack(38, inv.removeStack(21));
+        assertTrue(ArmorKit.wearing(inv, Items.IRON_CHESTPLATE));
+        assertFalse(ArmorKit.wearing(inv, Items.LEATHER_CHESTPLATE));
+        inv.setStack(40, inv.removeStack(38));
+        assertFalse(ArmorKit.wearing(inv, Items.IRON_CHESTPLATE));
+        inv.setStack(36, new ItemStack(Items.GOLDEN_BOOTS));
+        assertTrue(ArmorKit.wearing(inv, Items.GOLDEN_BOOTS));
+        assertFalse(ArmorKit.wearing(inv, Items.WATER_BUCKET));
+    }
+
+    @Test
     void bestRealUpgradeUsesOnlyMainInventoryAndItsMatchingArmorSlot() {
         SimpleInventory inv = withTools();
         inv.setStack(38, new ItemStack(Items.LEATHER_CHESTPLATE));

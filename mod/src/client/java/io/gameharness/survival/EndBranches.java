@@ -104,7 +104,7 @@ final class EndBranches {
         return owner != null && !"local".equals(owner.source()) ? owner : null;
     }
 
-    String refusal(List<Rule> offer, boolean replacing, List<Task> jobs, int basis, boolean legacy) {
+    String refusal(List<Rule> offer, boolean replacing, List<Task> jobs, int basis, boolean legacy, Task newTail) {
         if (offer == null) return "";
         if (basis < revised) return "outcome alternatives changed since observation";
         if (offer.isEmpty()) return "";
@@ -120,7 +120,9 @@ final class EndBranches {
             if (!rule.job.equals(parent.id())) return "outcome needs the final physical job, not an alias";
             if ("blind".equals(rule.when) && !ResourceExpedition.directed(parent))
                 return "only a directed survey can end blind";
-            if (rule.repeats(parent)) return "alternative repeats the same approach";
+            // Only a new physical job can stand on its own if we omit a repeat.
+            // Never turn a revision of existing work into an implicit revocation.
+            if (parent != newTail && rule.repeats(parent)) return "alternative repeats the same approach";
             if (jobs.stream().anyMatch(t -> t.id().equals(rule.next.id())))
                 return "alternative identity already in use";
         }

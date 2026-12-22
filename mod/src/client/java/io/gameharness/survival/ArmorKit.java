@@ -13,6 +13,7 @@ import net.minecraft.entity.attribute.EntityAttributes;
 import net.minecraft.entity.player.PlayerInventory;
 import net.minecraft.inventory.Inventory;
 import net.minecraft.item.ArmorItem;
+import net.minecraft.item.Item;
 import net.minecraft.item.ItemStack;
 import net.minecraft.item.Items;
 import net.minecraft.item.equipment.ArmorMaterial;
@@ -40,6 +41,12 @@ final class ArmorKit {
     record Plan(String nextCraft, String nextIron, int ironReserve, int ironTarget, int ironNeeded) {}
 
     private ArmorKit() {}
+
+    static boolean wearing(Inventory inv, Item item) {
+        if (!(item instanceof ArmorItem)) return false;
+        EquipmentSlot slot = wearableSlot(item.getDefaultStack());
+        return slot != null && inv.getStack(slot.getOffsetEntitySlotId(PlayerInventory.MAIN_SIZE)).isOf(item);
+    }
 
     static boolean tryEquip(ClientPlayerEntity player, GuiHands gui) {
         if (player.isCreative() || player.isSpectator() || player.hurtTime > 0 || player.hasVehicle()

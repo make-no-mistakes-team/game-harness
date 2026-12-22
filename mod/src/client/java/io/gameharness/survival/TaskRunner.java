@@ -5764,15 +5764,40 @@ final class TaskRunner {
             if (!path.isEmpty()) route.setPlan(stronghold.first(path));
         }
         statusText = stronghold.status();
-        if (route.hasPlan() && stronghold.permitted(feet, perception, p -> safeMineSite(player, p) && !portal.protects(p))) {
-            var progress = route.tick(tick, true);
-            if (progress == RouteExecutor.Status.RUNNING) return;
-            route.clear();
-            if (progress == RouteExecutor.Status.COMPLETE) return;
+        String reason = null;
+        if (route.hasPlan()) {
+            var check = stronghold.check(feet, player.getBoundingBox(), perception,
+                p -> safeMineSite(player, p) && !portal.protects(p));
+            switch (check.action()) {
+                case CENTER -> {
+                    // Keep the face in view and move the boots clear of the
+                    // lower cut. The dry rim and ordinary movement guard apply.
+                    motor.moveToward(Vec3d.ofBottomCenter(feet), false, false, true, false);
+                    statusText = "stepping back from the next stair cut";
+                    return;
+                }
+                case INSPECT -> {
+                    var face = Vec3d.ofCenter(check.at());
+                    motor.inspectFooting(face);
+                    perception.inspectWaterline(face);
+                    statusText = "checking the exposed stair face";
+                    return;
+                }
+                case REPLAN -> reason = check.reason();
+                case EXECUTE -> {
+                    var progress = route.tick(tick, true);
+                    if (progress == RouteExecutor.Status.RUNNING) return;
+                    if (progress == RouteExecutor.Status.COMPLETE) {
+                        route.clear();
+                        return;
+                    }
+                    reason = progress == RouteExecutor.Status.INVALIDATED ? "stair failed live checks" : "stair approach stalled";
+                }
+            }
         }
         route.clear();
-        replanCooldown = 3;
-        var failure = stronghold.blocked(feet);
+        replanCooldown = 1;
+        var failure = stronghold.blocked(feet, reason);
         if (failure != null) finishActive(failure.outcome(), failure.detail(), tick);
     }
 

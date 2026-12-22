@@ -7,6 +7,7 @@ import java.util.function.Predicate;
 import net.minecraft.block.BlockState;
 import net.minecraft.block.Blocks;
 import net.minecraft.util.math.BlockPos;
+import net.minecraft.util.math.Box;
 import net.minecraft.util.math.Direction;
 
 /** Search near a measured horizontal lead. The model sets the lowest
@@ -40,7 +41,11 @@ final class StrongholdDescent {
     static final Pathfinder.Options STAIRS = new Pathfinder.Options(true, true, false, true, false, true, 1, 0);
     record Result(String outcome, String detail) {}
     private final Set<BlockPos> supports = new HashSet<>();
+    private record Edge(BlockPos from, BlockPos to) {}
+    private final Set<Edge> refused = new HashSet<>();
     private TaskRunner.Task owner;
+    private int adjusting;
+    private String obstacle;
     private Lead origin;
     private Pathfinder.Plan stride;
     private BlockPos masonry;
@@ -51,6 +56,8 @@ final class StrongholdDescent {
     void reset() {
         owner = null;
         supports.clear();
+        refused.clear();
+        obstacle = null;
         stride = null;
         masonry = last = null;
         misses = edgeSteps = 0;
@@ -63,8 +70,18 @@ final class StrongholdDescent {
             origin.label() + ", " + sighting + ", " + reason);
     }
 
-    Result blocked(BlockPos feet) {
-        return ++misses >= 4 ? stop("stair obstructed at " + feet.toShortString()) : null;
+    Result blocked(BlockPos feet, String reason) {
+        // A refusal before route.tick never entered RouteMemory. Repeating
+        // the cheapest edge from the same stance cannot find another stair.
+        if (reason != null && stride != null) {
+            var step = stride.steps().getFirst();
+            refused.add(new Edge(step.from(), step.to()));
+            obstacle = reason + " toward " + step.to().toShortString();
+            stride = null;
+        }
+        if (++misses < 4 && (misses == 1 || reason != null)) return null;
+        return stop("no safe stair from " + feet.toShortString()
+            + (obstacle == null ? "" : ", " + obstacle));
     }
 
     private static BlockPos freshClue(BlockPos feet, Perception sight, int tick) {
@@ -96,6 +113,8 @@ final class StrongholdDescent {
         if (feet.getY() < lowest) {
             lowest = feet.getY();
             levelSince = tick;
+            obstacle = null;
+            refused.clear();
         }
         var frame = StrongholdRooms.nearbyFrame(sight, feet, tick);
         if (frame != null) return new Result("completed", "observed End portal frame at " + frame.toShortString());
@@ -138,6 +157,7 @@ final class StrongholdDescent {
 
     Pathfinder.Plan first(Pathfinder.Plan path) {
         var next = path.steps().getFirst();
+        adjusting = 0;
         stride = new Pathfinder.Plan(List.of(next), true, next.to(), false);
         return stride;
     }
@@ -149,15 +169,45 @@ final class StrongholdDescent {
             .allMatch(p -> Pathfinder.dry(sight.remembered(p)));
     }
 
-    boolean permitted(BlockPos feet, Perception sight, Predicate<BlockPos> safe) {
+    enum Action { EXECUTE, CENTER, INSPECT, REPLAN }
+    record Check(Action action, BlockPos at, String reason) {}
+
+    // Permission for the first contact is separate from permission to stand
+    // on the eventual landing. The ordinary executor still checks the live
+    // clearance, support and fluids before movement and at each actual swing.
+    Check check(BlockPos feet, Box body, Perception sight, Predicate<BlockPos> safe) {
         var step = stride.steps().getFirst();
-        if (!feet.equals(step.from())) return feet.equals(step.to()) && cleared(sight);
+        if (!feet.equals(step.from())) {
+            if (feet.equals(step.to()) && cleared(sight)) return new Check(Action.EXECUTE, feet, "");
+            return new Check(Action.REPLAN, feet, "stance changed");
+        }
+        BlockPos first = null;
         for (var cut : step.toBreak()) {
             var state = sight.remembered(cut);
-            if (state == null || supports.contains(cut) || protectedBlock(state)
-                    || !Pathfinder.dry(state) && !safe.test(cut)) return false;
+            if (supports.contains(cut) || protectedBlock(state))
+                return new Check(Action.REPLAN, cut, "protected tread or structure");
+            if (Pathfinder.dry(state)) continue;
+            if (first == null) first = cut;
+            if (state != null && (!state.getFluidState().isEmpty() || Perception.isHazardBlock(state)))
+                return new Check(Action.REPLAN, cut, "hazard in stair");
+            if (state != null && !MiningFace.supports(body, cut) && !safe.test(cut))
+                return new Check(Action.REPLAN, cut, "unsafe stair cut");
         }
-        return true;
+        if (first != null) {
+            if (sight.remembered(first) == null)
+                return adjust(Action.INSPECT, first, "next face not witnessed");
+            if (MiningFace.supports(body, first)) {
+                if (!MiningFace.supports(body, feet.down()) || !RoomTrail.floor(sight.remembered(feet.down())))
+                    return new Check(Action.REPLAN, first, "no independent footing");
+                return adjust(Action.CENTER, first, "boots over stair cut");
+            }
+        }
+        adjusting = 0;
+        return new Check(Action.EXECUTE, first, "");
+    }
+
+    private Check adjust(Action action, BlockPos at, String reason) {
+        return new Check(++adjusting > 16 ? Action.REPLAN : action, at, reason);
     }
 
     static boolean protectedBlock(BlockState state) {
@@ -172,7 +222,9 @@ final class StrongholdDescent {
         int bottom = Math.max(owner.count(), masonry == null ? from.getY() - 3 : masonry.getY() - 1);
         var center = masonry == null ? origin : new Lead(masonry.getX(), masonry.getZ(), false);
         double initial = center.distance(from.getX(), from.getZ());
-        double radius = masonry == null ? Math.max(4, initial) : 4;
+        // A narrow passage may require one sideways or backward step
+        // before descending. Try it after a refusal, inside the original grant.
+        double radius = masonry == null ? Math.min(12, Math.max(4, initial) + (misses > 0 ? 1.5 : 0)) : 4;
         return new Pathfinder.Goal() {
             public boolean isSatisfied(int x, int y, int z) {
                 return y <= bottom && center.distance(x, z) <= Math.max(4, initial - 2);
@@ -185,7 +237,8 @@ final class StrongholdDescent {
             }
             public boolean allowsStep(Pathfinder.Step step) {
                 var to = step.to();
-                if (to.getY() < bottom || center.distance(to.getX(), to.getZ()) > radius
+                if (refused.contains(new Edge(step.from(), to))
+                        || to.getY() < bottom || center.distance(to.getX(), to.getZ()) > radius
                         || !step.toPlace().isEmpty() || switch (step.kind()) {
                             case WALK, DIAGONAL, DROP, STAIR_DOWN, DIG_WALK -> false;
                             default -> true;

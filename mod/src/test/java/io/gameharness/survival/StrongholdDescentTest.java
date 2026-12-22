@@ -7,6 +7,7 @@ import java.util.List;
 import net.minecraft.block.Block;
 import net.minecraft.block.Blocks;
 import net.minecraft.util.math.BlockPos;
+import net.minecraft.util.math.Box;
 import net.minecraft.util.math.Direction;
 import net.minecraft.util.math.Vec3d;
 import net.minecraft.world.World;
@@ -32,6 +33,14 @@ final class StrongholdDescentTest {
 
     private void see(BlockPos p, Block block) {
         sight.recordObserved(p,block.getDefaultState(),false);
+    }
+
+    private static Box boots(BlockPos feet) {
+        return new Box(feet.getX()+.2,feet.getY(),feet.getZ()+.2,feet.getX()+.8,feet.getY()+1.8,feet.getZ()+.8);
+    }
+
+    private boolean permitted(BlockPos feet, java.util.function.Predicate<BlockPos> safe) {
+        return descent.check(feet,boots(feet),sight,safe).action() == StrongholdDescent.Action.EXECUTE;
     }
 
     private void tread(BlockPos p, Block floor) {
@@ -124,14 +133,94 @@ final class StrongholdDescentTest {
         assertTrue(descent.owns(admitted));
         assertFalse(descent.owns(original));
         assertEquals(1,admitted.steps().size());
-        assertFalse(descent.permitted(FEET,sight,p -> true));
+        assertFalse(permitted(FEET,p -> true));
         for (var p : cuts) see(p,Blocks.STONE);
-        assertTrue(descent.permitted(FEET,sight,p -> true));
-        assertFalse(descent.permitted(FEET,sight,p -> !p.equals(at)));
+        assertTrue(permitted(FEET,p -> true));
+        assertFalse(permitted(FEET,p -> !p.equals(at)));
         see(at.down(),Blocks.CRACKED_STONE_BRICKS);
-        assertFalse(descent.permitted(FEET,sight,p -> true));
+        assertFalse(permitted(FEET,p -> true));
         assertFalse(descent.goal(FEET,sight).allowsStep(step));
         for (var p : cuts) see(p,Blocks.AIR);
+        assertTrue(descent.cleared(sight));
+    }
+
+    private Pathfinder.Step firstStair(Direction dir) {
+        tread(FEET, Blocks.STONE);
+        assertNull(landing(FEET));
+        var at = FEET.offset(dir);
+        var cuts = List.of(at.up(),at,at.down());
+        var step = new Pathfinder.Step(FEET,at.down(),Pathfinder.MoveKind.STAIR_DOWN,cuts,List.of(),12);
+        descent.first(new Pathfinder.Plan(List.of(step),true,step.to(),false));
+        return step;
+    }
+
+    @Test void exposeTheUpperFaceThenRecenterBeforeRemovingAnOverlappingLowerCut() {
+        for (var dir : Direction.Type.HORIZONTAL) {
+            var step = firstStair(dir);
+            var low = step.to();
+            var center = boots(FEET);
+            var edge = center.offset(dir.getOffsetX()*.24,0,dir.getOffsetZ()*.24);
+            assertTrue(MiningFace.supports(edge,low));
+            assertTrue(MiningFace.supports(edge,FEET.down()));
+            for (var cut : step.toBreak()) see(cut,Blocks.STONE);
+            for (var cut : List.of(low.up(2),low.up())) {
+                var ready = descent.check(FEET,edge,sight,p -> !MiningFace.supports(edge,p));
+                assertEquals(StrongholdDescent.Action.EXECUTE, ready.action());
+                assertEquals(cut,ready.at());
+                see(cut,Blocks.AIR);
+            }
+            assertEquals(StrongholdDescent.Action.CENTER,
+                descent.check(FEET,edge,sight,p -> !MiningFace.supports(edge,p)).action());
+            assertEquals(StrongholdDescent.Action.EXECUTE,
+                descent.check(FEET,center,sight,p -> !MiningFace.supports(center,p)).action());
+            see(low,Blocks.AIR);
+            assertTrue(descent.cleared(sight));
+            assertFalse(MiningFace.supports(center,low));
+            descent.reset();
+        }
+    }
+
+    @Test void unwitnessedLowerStoneDoesNotPreventOpeningTheVisibleFaceOrAuthorizeABlindCut() {
+        var step = firstStair(Direction.NORTH);
+        var top = step.to().up(2);
+        see(top,Blocks.STONE);
+        var ready = descent.check(FEET,boots(FEET),sight,p -> true);
+        assertEquals(StrongholdDescent.Action.EXECUTE,ready.action());
+        assertEquals(top,ready.at());
+        see(top,Blocks.AIR);
+        var look = descent.check(FEET,boots(FEET),sight,p -> true);
+        assertEquals(StrongholdDescent.Action.INSPECT,look.action());
+        assertEquals(step.to().up(),look.at());
+        see(step.to().up(),Blocks.STONE);
+        assertTrue(permitted(FEET,p -> true));
+        see(step.to(),Blocks.LAVA);
+        assertFalse(permitted(FEET,p -> true));
+        see(step.to(),Blocks.STONE_BRICKS);
+        assertFalse(permitted(FEET,p -> true));
+    }
+
+    @Test void aRefusalBeforeRouteExecutionChoosesAnotherColumnAndDescends() {
+        sight.enterDimension(World.OVERWORLD);
+        var paths = new Pathfinder();
+        var from = FEET.west(6).south(3);
+        for (var p : BlockPos.iterate(from.add(-1,-1,-1),from.add(1,2,1)))
+            see(p.toImmutable(),Blocks.STONE);
+        tread(from,Blocks.STONE);
+        var opts = StrongholdDescent.STAIRS.withBareHandedEscape();
+        assertNull(landing(from));
+        var first = paths.search(sight,null,from,descent.goal(from,sight),opts);
+        var vetoed = descent.first(first).steps().getFirst();
+        assertFalse(permitted(from,p -> !vetoed.toBreak().contains(p)));
+        assertNull(descent.blocked(from,"unsafe stair cut"));
+        assertNull(landing(from));
+        var replacement = paths.search(sight,null,from,descent.goal(from,sight),opts);
+        assertFalse(replacement.isEmpty());
+        var next = descent.first(replacement).steps().getFirst();
+        assertNotEquals(vetoed.to(),next.to());
+        assertTrue(permitted(from,p -> true));
+        assertEquals(from.getY()-1,next.to().getY());
+        assertFalse(next.toBreak().contains(from.down()));
+        for (var cut : next.toBreak()) see(cut,Blocks.AIR);
         assertTrue(descent.cleared(sight));
     }
 
@@ -165,7 +254,7 @@ final class StrongholdDescentTest {
             var path = paths.search(sight,null,feet,descent.goal(feet,sight),opts);
             assertFalse(path.isEmpty(),"no safe edge step at " + feet);
             var next = descent.first(path).steps().getFirst();
-            assertTrue(descent.permitted(feet,sight,p -> true));
+            assertTrue(permitted(feet,p -> true));
             for (var cut : next.toBreak()) assertFalse(RoomTrail.clue(sight.remembered(cut)));
             removed.addAll(next.toBreak());
             opts = opts.withStairHint(next.to().getX() - feet.getX(),next.to().getZ() - feet.getZ());
@@ -192,7 +281,7 @@ final class StrongholdDescentTest {
             var path = paths.search(sight,null,feet,descent.goal(feet,sight),opts);
             assertFalse(path.isEmpty(),"no safe step at " + feet);
             var next = descent.first(path).steps().getFirst();
-            assertTrue(descent.permitted(feet,sight,p -> true));
+            assertTrue(permitted(feet,p -> true));
             assertTrue(next.toPlace().isEmpty());
             assertTrue(next.to().getY() >= task.count());
             assertTrue(Math.abs(next.to().getY()-feet.getY()) <= 1);

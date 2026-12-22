@@ -21,6 +21,7 @@ final class BlazeHunt {
     Pathfinder.Plan approach;
     final BlazeAccess access = new BlazeAccess();
     final CombatCourse course = new CombatCourse();
+    final CombatPeek peek = new CombatPeek();
     private int siteStart = -1, lastSeen = -100, lastFocus = -1, checks, retries;
     private Vec3d failedAt;
     private Vec3d bearing;

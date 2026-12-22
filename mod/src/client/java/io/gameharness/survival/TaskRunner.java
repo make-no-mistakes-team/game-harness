@@ -9240,6 +9240,33 @@ final class TaskRunner {
             pursuitGoal = null;
             if (loot.enderman != null && finishEndermanPanel(player, currentTick)) return;
             if (lookAfterDefense(player, currentTick)) return;
+            // A new order can arrive just after the shooter ducks behind
+            // a corner. Peek across the line, never route to the estimate.
+            if (loot.blaze != null && !loot.sawDrop() && !pursuit.sawTarget()
+                    && ("model".equals(active.source()) || "field".equals(active.source()))
+                    && loot.owner == active && physicalOrder() == active && !dispatchStopped
+                    && !fieldWork.beyondReach(active, player.getBlockPos(), currentTick)
+                    && !mustFinishAction(currentTick) && !motor.isMining() && inventorySettled()
+                    && player.isOnGround() && !player.isTouchingWater() && !player.isInLava() && !player.isOnFire()
+                    && !player.hasVehicle() && !perception.hasIncomingArrow() && !leavingPursuit(currentTick)
+                    && currentTick - perception.lastAttackTick() > 12 && client.currentScreen == null
+                    && (!player.isUsingItem() || player.getActiveItem().isOf(Items.SHIELD))
+                    && BlazeHunt.equipped(reflexes.combatStance(), player.getHealth(), player.getHungerManager().getFoodLevel(),
+                        Motor.bestHotbarWeaponScore(player), Motor.isShieldReady(player))) {
+                var view = loot.blaze.peek.choose(currentTick, player.getPos(), player.getYaw(), player.isBlocking(),
+                    perception.activeThreats(player), perception.combatFlowProbe(),
+                    p -> !reflexes.flood.near(p) && !fieldWork.beyondReach(active, p, currentTick)
+                        && Encounter.dry(perception, p) && !Pathfinder.isAdjacentToOpenLavaDrop(perception,
+                            p.getX(), p.getY(), p.getZ()));
+                if (view != null && motor.selectShieldFriendlyMainHand()) {
+                    motor.lookAtPoint(view.point(), Motor.LookMode.COMBAT);
+                    motor.requestHoldUse();
+                    if (view.step() != null)
+                        motor.moveRelativeToYaw(view.step().dx(), view.step().dz(), false, false);
+                    statusText = "checking around cover for the blaze";
+                    return;
+                }
+            }
             if (loot.enderman != null && loot.enderman.waiting(currentTick) && pursuit.tracking()) {
                 motor.lookAtPoint(pursuit.lastSeen().add(0, .6, 0), Motor.LookMode.NORMAL);
                 statusText = "watching for the enderman to return";

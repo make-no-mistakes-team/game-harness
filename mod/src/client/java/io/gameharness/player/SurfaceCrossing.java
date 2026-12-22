@@ -28,12 +28,16 @@ final class SurfaceCrossing {
     private static double distance(Cell p,Point to){return p.base().horizontal(to);}
 
     boolean begin(Scene s,Function<Cell,Scene.Voxel> read,Cell target) {
+        return begin(s,read,target,false);
+    }
+
+    boolean begin(Scene s,Function<Cell,Scene.Voxel> read,Cell target,boolean selected) {
         if(target==null || s.health()<10 || s.burning() || s.wet() || !s.grounded()
                 || s.hurt() || s.food()<6 || !Navigation.safe(read,s.feet())
                 || target.horizontal(s.feet())<3 || target.horizontal(s.feet())>145
                 || s.contacts().stream().anyMatch(c->c.hostile() && c.position().distance(s.position())<13))return false;
         Cell found=null;
-        double gain=.38;
+        double gain=selected?.08:.38;
         for(int[] d:DIR) {
             for(int y=1;y<=2;y++) {
                 Cell adjacent=s.feet().plus(d[0],-y,d[1]);
@@ -47,13 +51,37 @@ final class SurfaceCrossing {
         // bank entries along a diagonal course.
         for(var d:DIR) {
             var adjacent=s.feet().plus(d[0],0,d[1]);
-            if(adjacent.horizontal(target)>found.horizontal(target)+.5)continue;
+            if(selected || adjacent.horizontal(target)>found.horizontal(target)+.5)continue;
             if(Navigation.passable(read,s.feet(),adjacent) || Navigation.passable(read,s.feet(),adjacent.down()))
                 return false;
         }
         entry=s.feet();goal=target;water=found;advanced=s.tick();
         best=distance(goal,s.position());returning=false;landing=null;
         return true;
+    }
+
+    /** The closest point on a headland may be a cliff. Price actual
+     * water entries reachable on foot, including a detour around a cove. */
+    static Cell launch(Scene s,Function<Cell,Scene.Voxel> read,Cell goal,java.util.List<Cell> stances) {
+        Cell best=null;
+        double score=Double.NEGATIVE_INFINITY;
+        if(goal==null || s.health()<10 || s.burning() || s.wet() || s.hurt() || s.food()<6
+                || s.contacts().stream().anyMatch(c->c.hostile() && c.position().distance(s.position())<13))return null;
+        for(var from:stances) {
+            double remaining=from.horizontal(goal);
+            if(remaining>145 || remaining<3)continue;
+            for(var d:DIR)for(int y=1;y<=2;y++) {
+                var water=from.plus(d[0],-y,d[1]);
+                if(!surface(read,water))continue;
+                double gain=remaining-water.horizontal(goal);
+                if(gain<.08)continue;
+                var second=water.plus(d[0],0,d[1]);
+                if(!surface(read,second))continue;
+                double value=s.feet().horizontal(goal)-remaining+gain*5-from.horizontal(s.feet())*.30;
+                if(value>score){best=from;score=value;}
+            }
+        }
+        return best;
     }
 
     private static final int[][] DIR={{0,1},{0,-1},{1,0},{-1,0}};

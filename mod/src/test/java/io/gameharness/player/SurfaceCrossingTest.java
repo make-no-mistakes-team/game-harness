@@ -59,6 +59,17 @@ class SurfaceCrossingTest {
         assertNull(action.tick(ExecutiveTest.sample(49,FROM.plus(0,1,6).base(),List.of(),Map.of()),facts::get,true));
     }
 
+    @Test void takeTheLandRouteToAnOffsetEntryInsteadOfReturningToTheCliff() {
+        var facts=river();
+        var goal=FROM.plus(0,0,35);
+        var shore=FROM.plus(4,0,0);
+        facts.put(shore,AIR);facts.put(shore.up(),AIR);facts.put(shore.down(),SAND);
+        var view=ExecutiveTest.sample(8,shore.base(),List.of(),Map.of());
+        assertEquals(FROM,SurfaceCrossing.launch(view,facts::get,goal,List.of(shore,FROM)));
+        facts.remove(FROM.plus(0,-1,2));
+        assertNull(SurfaceCrossing.launch(view,facts::get,goal,List.of(shore,FROM)));
+    }
+
     @Test void neverEnterAnUnknownOrRoofedChannelOrRetainARevokedCrossing() {
         var facts=river();
         var action=new SurfaceCrossing();

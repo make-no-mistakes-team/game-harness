@@ -44,7 +44,8 @@ public final class Executive implements AutoCloseable {
     private final Progress movement=new Progress();
     Progress.Result movement() {return movement.result();}
     private int divertUntil;
-    private Cell lead;
+    private Cell lead, embark;
+    private int sailingAt;
     private final SurfaceCrossing crossing=new SurfaceCrossing();
     private final Descent descent=new Descent();
     private Descent.Lip lip;
@@ -131,7 +132,7 @@ public final class Executive implements AutoCloseable {
     }
 
     private void clearRoute() {
-        leg=null;legIndex=0;expected=destination=focus=null;look=null;nextScan=0;relocating=false;contacting=null;lead=null;lip=null;
+        leg=null;legIndex=0;expected=destination=focus=null;look=null;nextScan=0;relocating=false;contacting=null;lead=embark=null;lip=null;
     }
 
     private void resetScope(Scene s) {
@@ -355,6 +356,18 @@ public final class Executive implements AutoCloseable {
                 || item.verb().equals("recover") || item.verb().equals("mine") || item.verb().equals("travel") || outcrop)) {
             var lower=descend(s,item);
             if(lower!=null)return lower;
+        }
+        if(embark!=null && p!=null && policy.permits("travel")) {
+            if(s.tick()-sailingAt<110 && !s.feet().equals(embark)) {
+                var step=approach(s,embark,0);
+                if(step!=null)return step;
+            }
+            boolean reached=s.feet().equals(embark);
+            embark=null;
+            if(reached && crossing.begin(s,memory::geometry,p,true)) {
+                var enter=crossing.tick(s,memory::geometry,true);
+                if(enter!=null){clearRoute();return swimming(s,enter);}
+            }
         }
         if(p!=null && policy.permits("travel") && (item.verb().equals("approach")
                 || item.verb().equals("inspect") && planner.cues.active(p,item.subject())
@@ -588,6 +601,16 @@ public final class Executive implements AutoCloseable {
         if(route.steps().isEmpty() && !route.reached()) {
             // A background result may predate the most recent view.
             route=Navigation.plan(memory::geometry,s.feet(),p,radius,110,q->danger(s,q));
+        }
+        if(route.steps().isEmpty() && !route.reached() && embark==null && s.feet().horizontal(p)>8) {
+            var launch=SurfaceCrossing.launch(s,memory::geometry,p,planner.sites.stances());
+            if(launch!=null && s.feet().equals(launch) && crossing.begin(s,memory::geometry,p,true)) {
+                var enter=crossing.tick(s,memory::geometry,true);
+                if(enter!=null){clearRoute();return swimming(s,enter);}
+            } else if(launch!=null && !launch.equals(s.feet())) {
+                embark=launch;sailingAt=s.tick();
+                return approach(s,launch,0);
+            }
         }
         if(route.steps().isEmpty()) {
             blocked=route.blocker().isEmpty()?"need contact stance":route.blocker();

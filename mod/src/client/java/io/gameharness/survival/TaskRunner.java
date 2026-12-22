@@ -7831,8 +7831,27 @@ final class TaskRunner {
         }
         String result = TaskPolicy.clearance(active, perception.getObserved(at),
             perception.witnessedSince(at, tick - Math.min(20, activeTicks)));
+        if ("blocked".equals(result)) {
+            finishActive("blocked", "named obstruction changed at " + at.toShortString(), tick);
+            return;
+        }
+        if (placementClearance.workingAt(at)
+                || "cut".equals(result) && PlacementClearance.candidate(at, perception.getObserved(at))) {
+            var owner = active;
+            var action = placementClearance.tick(player, world, perception, motor, route, at, tick, true,
+                p -> active == owner && !changingPlan && "cut".equals(TaskPolicy.clearance(owner, perception.getObserved(at),
+                        perception.witnessedSince(at, tick - 20)))
+                    && canMineNow(player) && !oreThreatened(player.getBlockPos(), p)
+                    && !portal.protects(p) && !camp.owns(p) && !reflexes.flood.protects(p));
+            if (action == null) finishActive("completed", "observed air at " + at.toShortString(), tick);
+            else if (action.blocked()) finishActive("blocked", action.detail(), tick);
+            else statusText = action.detail();
+            return;
+        }
         if ("checking".equals(result) && activeTicks <= 30) {
-            motor.lookAtPoint(Vec3d.ofCenter(at), Motor.LookMode.FINE);
+            var point = Vec3d.ofCenter(at);
+            motor.lookAtPoint(point, Motor.LookMode.FINE);
+            perception.inspectWaterline(point);
             statusText = "checking clearance at " + at.toShortString();
             return;
         }
@@ -8930,9 +8949,9 @@ final class TaskRunner {
         if (active.pos() != null && item instanceof net.minecraft.item.BlockItem
                 && item != occupant.getBlock().asItem() && (!occupant.isAir() || placementClearance.workingAt(spot))) {
             var owner = active;
-            var result = placementClearance.tick(player, world, perception, motor, route, spot, currentTick,
-                () -> active == owner && canMineNow(player) && !oreThreatened(player.getBlockPos(), spot)
-                    && !portal.protects(spot) && !camp.owns(spot) && !reflexes.flood.protects(spot));
+            var result = placementClearance.tick(player, world, perception, motor, route, spot, currentTick, false,
+                p -> active == owner && !changingPlan && canMineNow(player) && !oreThreatened(player.getBlockPos(), p)
+                    && !portal.protects(p) && !camp.owns(p) && !reflexes.flood.protects(p));
             if (result != null) {
                 statusText = result.detail();
                 if (result.blocked()) finishActive("blocked", statusText, currentTick);

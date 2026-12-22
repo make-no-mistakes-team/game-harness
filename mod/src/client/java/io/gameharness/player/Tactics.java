@@ -31,6 +31,21 @@ public final class Tactics {
     private String food;
     private int eating, initialFood;
     private boolean covered;
+    private Contact exposedTo;
+    private int seenAt;
+    private double retreatGoal;
+
+    /** A shooter leaving the view is not proof of cover. Price a fresh
+     * firing lane while routing, without creating a live contact or
+     * granting a turn or strike toward remembered coordinates. */
+    double exposure(Scene s,Cell at) {
+        if(exposedTo==null || s.tick()-seenAt>120 || s.visit()!=visit || s.life()!=life)return 0;
+        var source=exposedTo.position();
+        double distance=at.center().horizontal(source);
+        double loss=s.position().horizontal(source)-distance;
+        return distance>=retreatGoal+3 ? 0 : Math.max(0,loss)*5+Math.max(0,retreatGoal-distance)*.5;
+    }
+
 
     public Tactics() {}
 
@@ -43,6 +58,7 @@ public final class Tactics {
         held = avoid = null;
         previous = null;
         lastSource = null;
+        exposedTo=null;
         food = null;
         lastShot = -100;
         covered = false;
@@ -149,6 +165,37 @@ public final class Tactics {
             if (score > priority) { danger = c; priority = score; }
         }
         if (shot != null) lastShot = tick;
+        boolean vulnerable=!hasShield(s,policy) && (weapon(s,policy,false)==null || s.health()<12);
+        if (!vulnerable || tick-seenAt>120)exposedTo=null;
+        if(vulnerable) {
+            Contact nearest=null;
+            for(var c:threats) {
+                double d=c.position().distance(s.position());
+                if(shooter(c) && (d<15 || c.attacking() || s.hurt() || shot!=null)
+                        && (nearest==null || d<nearest.position().distance(s.position())))nearest=c;
+            }
+            if(nearest!=null) {
+                if(exposedTo==null || exposedTo.id()!=nearest.id())
+                    retreatGoal=Math.min(26,Math.max(17,nearest.position().horizontal(s.position())+7));
+                exposedTo=nearest;seenAt=tick;
+                lastSource=nearest.position().plus(0,1.55,0);lastSeen=tick;covered=false;
+            }
+            if(exposedTo!=null && shot==null && (danger==null || shooter(danger) && danger.position().distance(s.position())>3.18)
+                    && s.position().horizontal(exposedTo.position())<retreatGoal
+                    && !CombatLane.screened(read,lastSource,s.position())) {
+                // Commit to separating across sightings and cooldowns. Look
+                // along the escape when unarmed, never track an absent mob.
+                var next=stride(s,read,exposedTo,threats.isEmpty()?List.of(exposedTo):threats,EVADE);
+                if(next!=null) {
+                    var course=next.base();
+                    var gaze=course.plus(3*(course.x()-s.position().x()),1.2,3*(course.z()-s.position().z()));
+                    boolean rise=Navigation.height(read,next)-s.position().y()>.61;
+                    reason="move out of the firing lane";
+                    return new Frame(course,s.food()>7 && !rise,s.grounded() && rise,false,
+                        gaze,TRAVEL,NONE,null,null,-1);
+                }
+            }
+        }
         if (shot == null && danger == null) {
             var fromCover = recover(s,policy,read,threats);
             if (fromCover != null) return fromCover;
@@ -246,7 +293,7 @@ public final class Tactics {
         }
         if (move == null && !guard && (!defensive || range > 4)) return null;
         return frame(s,read,move,aim,guard ? BLOCK : NONE,guard ? "shield" : blade,
-            guard || cover || shot != null ? -1 : target.id());
+            guard || cover || shot != null || purpose==EVADE ? -1 : target.id());
     }
 
     private Frame frame(Scene s, Function<Cell,Voxel> read, Cell to, Point aim, Frame.Action action,

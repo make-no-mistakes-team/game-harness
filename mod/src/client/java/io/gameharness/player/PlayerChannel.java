@@ -139,6 +139,9 @@ final class PlayerChannel implements AutoCloseable {
             // render stream or let the request cadence sample the turn.
             if(!frames.isEmpty())row.add("viewFrames",JSON.toJsonTree(frames));
             row.add("intent",JSON.toJsonTree(action.frame()));
+            row.add("contacts",JSON.toJsonTree(s.contacts()));
+            if(s.hit()!=null)row.add("crosshair",JSON.toJsonTree(s.hit()));
+            row.addProperty("grounded",s.grounded());row.addProperty("collision",s.collision());
             if(localVisit!=s.visit()){local.clear();localVisit=s.visit();}
             var seen=new com.google.gson.JsonArray();
             for(var fact:s.observations()) {

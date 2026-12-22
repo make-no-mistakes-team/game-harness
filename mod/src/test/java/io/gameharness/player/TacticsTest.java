@@ -49,6 +49,28 @@ final class TacticsTest {
         return mob(1,"blaze",distance,0,true,firing);
     }
 
+    @Test void lossOfSightDoesNotInviteUnarmedReturnToTheFiringLane() {
+        pack=Map.of();
+        for(int x=-10;x<=2;x++)for(int z=-1;z<=1;z++)floor(x,z);
+        var archer=mob(21,"pillager",10,0,true,true);
+        var first=ai.protect(see(archer),PLAY,terrain::get);
+        assertTrue(first.move().x()<feet.base().x());
+        assertEquals(NONE,first.action());
+        for(int i=1;i<=5;i++) {
+            feet=BASE.plus(-i,0,0);
+            var view=see();
+            var step=ai.protect(view,PLAY,terrain::get);
+            assertTrue(step.move().x()<feet.base().x());
+            assertEquals(-1,step.entity());
+            assertTrue(step.gaze().x()<feet.base().x());
+            assertTrue(ai.exposure(view,BASE)>ai.exposure(view,BASE.plus(-8,0,0)));
+        }
+        visit++;
+        var next=see();
+        assertNull(ai.protect(next,PLAY,terrain::get));
+        assertEquals(0,ai.exposure(next,BASE));
+    }
+
     @Test void pressesTheAttackUnderGuardThenSwapsToReachWithoutClaimingAHit() {
         for (int i=0;i<8;i++) floor(i,0);
         var fire = ai.protect(see(blaze(7,true)),PLAY,terrain::get);

@@ -176,7 +176,7 @@ public final class Executive implements AutoCloseable {
 
     private double danger(Scene s,Cell at) {
         if(avoid.containsKey(at))return Double.POSITIVE_INFINITY;
-        double price=0;
+        double price=defense.exposure(s,at);
         for(var c:s.contacts())if(c.hostile()) {
             double gap=c.position().distance(at.center());
             price+=Math.max(0,(c.attacking()?12:6)-gap)*.55;

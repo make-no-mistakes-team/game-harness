@@ -355,6 +355,7 @@ final class GuiHands {
     private long waitUntilNs;
     private long closeAfterNs;
     private boolean screenOpenedBeatPending;
+    private boolean openingReach;
     private boolean closeWhenDone;
     private boolean screenAlreadyOpen;
     private int jobTicks;
@@ -576,6 +577,7 @@ final class GuiHands {
         menu = client.currentScreen;
         state = State.WORKING;
         jobTicks = 0;
+        openingReach = !screenAlreadyOpen;
         pointer.interrupt();
     }
 
@@ -1339,8 +1341,12 @@ final class GuiHands {
                 pointer.plan(now, x, y, slotLeft, slotTop, 16, 16, scaleX, scaleY,
                     precise, pointer.vx * .35, pointer.vy * .35, nextX, nextY);
             } else {
-                pointer.planTransfer(now, x, y, slotLeft, slotTop, scaleX, scaleY, nextX, nextY);
+                var reach = openingReach ? AgentGuiPointer.Reach.OPEN
+                    : activeAction.kind() == ClickKind.SHIFT_RESULT ? AgentGuiPointer.Reach.QUICK_MOVE
+                    : AgentGuiPointer.Reach.NORMAL;
+                pointer.planTransfer(now, x, y, slotLeft, slotTop, scaleX, scaleY, nextX, nextY, reach);
             }
+            openingReach = false;
         }
         GuiAction action = activeAction;
         pointer.advance(now);

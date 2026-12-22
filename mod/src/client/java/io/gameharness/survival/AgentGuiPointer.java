@@ -5,7 +5,6 @@ import net.minecraft.screen.slot.Slot;
 
 /** One gesture in GUI-scaled coordinates with natural human speed, curve, and landing variability. */
 final class AgentGuiPointer {
-    private static final long BASE_BRAKE_NANOS = 105_000_000L;
     private static final long VELOCITY_SAMPLE_NANOS = 24_000_000L;
     private static final double LOG_2 = Math.log(2);
 
@@ -17,17 +16,18 @@ final class AgentGuiPointer {
 
     private double left, top, width, height, insetX, insetY;
     private double scaleX, scaleY;
-    private double fromX, fromY, startControlX, startControlY, endControlX, endControlY, entryX, entryY;
-    private long start, approachEnd, stop, brakeNanos, sampleAt;
+    private double fromX, fromY;
+    private long frame, sampleAt;
+    private double elapsed;
     private double sampleX, sampleY;
     private boolean planned, crossed;
     private Transfer transfer;
-    private double pressDepth;
     boolean settled;
     double x, y, landingX, landingY, vx, vy;
 
     void reset() {
-        planned = false;
+        planned = crossed = settled = false;
+        transfer = null;
     }
 
     void interrupt() {
@@ -52,7 +52,8 @@ final class AgentGuiPointer {
         insetY = Math.min(height * .23, Math.max(scaleY, height * .125));
         this.fromX = x = sampleX = fromX;
         this.fromY = y = sampleY = fromY;
-        sampleAt = start = now;
+        sampleAt = frame = now;
+        elapsed = 0;
         vx = vy = 0;
         planned = true;
         transfer = null;
@@ -60,7 +61,6 @@ final class AgentGuiPointer {
         if (inside(fromX, fromY)) {
             landingX = fromX;
             landingY = fromY;
-            approachEnd = stop = now;
             crossed = settled = true;
             return false;
         }
@@ -68,60 +68,114 @@ final class AgentGuiPointer {
         return true;
     }
 
-    /** A slot press has separate travel and confirmation times. A pass through
-     * the target during an adjustment never authorizes an early press. */
+    enum Reach { NORMAL, OPEN, QUICK_MOVE, BRISK, PRECISE }
+
     void planTransfer(long now, double fromX, double fromY, double left, double top,
                       double scaleX, double scaleY, double nextX, double nextY) {
-        double incomingX = vx, incomingY = vy;
-        if (!begin(now, fromX, fromY, left, top, 16, 16, scaleX, scaleY)) return;
-        double cx = left + 8, cy = top + 8;
-        double dx = cx - fromX, dy = cy - fromY;
-        double distance = Math.hypot(dx, dy);
-        double chord = 16 * distance / Math.max(Math.abs(dx), Math.abs(dy));
-        double difficulty = Math.min(3.4, Math.log1p(distance / chord) / LOG_2);
-        double next = Math.max(1, Math.hypot(nextX - cx, nextY - cy));
-        double nearBias = (.24 - .08 * difficulty) / distance;
-        landingX = cx + (8 - insetX) * Math.tanh(.70 * rng.nextGaussian()
-                - nearBias * dx + .06 * (nextX - cx) / next);
-        landingY = cy + (8 - insetY) * Math.tanh(.70 * rng.nextGaussian()
-                - nearBias * dy + .06 * (nextY - cy) / next);
-        transfer = new Transfer(rng, difficulty, landingX - fromX, landingY - fromY, incomingX, incomingY);
+        planTransfer(now, fromX, fromY, left, top, scaleX, scaleY, nextX, nextY, Reach.NORMAL);
     }
 
-    /** Three overlapping movements in the frame of the intended press.
-     * Median slot-to-slot time is fitted against log2(1 + span / chord).
-     * Earlier errors predict the direction of later corrections. Sample the
-     * fitted residuals once per gesture so cadence cannot change the path.
-     * All times here are milliseconds and distances are scaled GUI units. */
-    private static final class Transfer {
-        private final double first, second, motion, contact, startSecond, startLast;
+    void planTransfer(long now, double fromX, double fromY, double left, double top,
+                      double scaleX, double scaleY, double nextX, double nextY, Reach reach) {
+        double incomingX = vx, incomingY = vy;
+        if (begin(now, fromX, fromY, left, top, 16, 16, scaleX, scaleY)) {
+            transfer = new Transfer(reach, incomingX, incomingY, nextX, nextY);
+        }
+    }
+
+    void plan(long now, double fromX, double fromY, double left, double top, double width, double height,
+              double scaleX, double scaleY, boolean precise, double incomingVx, double incomingVy,
+              double nextX, double nextY) {
+        if (begin(now, fromX, fromY, left, top, width, height, scaleX, scaleY)) {
+            transfer = new Transfer(precise ? Reach.PRECISE : Reach.BRISK, incomingVx, incomingVy, nextX, nextY);
+        }
+    }
+
+    // Keep the fitted spread around the center while compressing the tails
+    // smoothly into the safe interior. Clamping would pile presses on an edge.
+    private static double insetOffset(double offset, double limit) {
+        double normalized = offset / limit;
+        return offset / Math.sqrt(Math.sqrt(1 + normalized * normalized * normalized * normalized));
+    }
+
+    /** One draw of a reach in GUI units and milliseconds. Fit timing against
+     * log2(1 + span / directional width), then fit the early and late errors
+     * along and across that movement. The correlations pair a slow reach with
+     * a later speed peak and carry its miss into the smaller correction.
+     * Sampling ends here. Render cadence never selects a different path. */
+    private final class Transfer {
+        private final boolean brisk;
+        private final double first, second, motion, contact, startSecond, startLast, lead;
         private final double reachX, reachY, adjustX, adjustY, launchX, launchY;
 
-        Transfer(SplittableRandom rng, double d, double dx, double dy, double vx, double vy) {
+        Transfer(Reach reach, double vx, double vy, double nextX, double nextY) {
+            boolean precise = reach == Reach.PRECISE;
+            brisk = precise || reach == Reach.BRISK;
+            boolean opening = reach == Reach.OPEN;
+            boolean quickMove = reach == Reach.QUICK_MOVE;
+            double cx = left + width * .5, cy = top + height * .5;
+            double dx = cx - fromX, dy = cy - fromY;
+            double span = Math.hypot(dx, dy), ux = dx / span, uy = dy / span;
+            double d = Math.min(3.4, Math.log1p(Math.max(Math.abs(dx) / width, Math.abs(dy) / height)) / LOG_2);
+            double nx = nextX - cx, ny = nextY - cy, out = Math.max(1, Math.hypot(nx, ny));
+            double turn = (ux * nx + uy * ny) / out, bend = (ux * ny - uy * nx) / out;
+
             double tempo = bounded(rng.nextGaussian(), 1.8);
-            // Bound extrapolation when a menu opens far from the cursor.
+            double rise = bounded(.54 * tempo + .84 * rng.nextGaussian(), 1.8);
+            double along = 4.55 * rng.nextGaussian() + .48 * tempo - 1.46 + .53 * d;
+            double across = 3.05 * rng.nextGaussian() - .38 * tempo + .38 * bend;
+            if (opening) {
+                along += 1.2;
+                across += .80;
+            }
+            if (brisk) along += .20;
+            double spread = precise ? .42 : 1;
+            landingX = cx + insetOffset((ux * along - uy * across) * spread, width * .5 - insetX);
+            landingY = cy + insetOffset((uy * along + ux * across) * spread, height * .5 - insetY);
+
+            dx = landingX - fromX;
+            dy = landingY - fromY;
             double distance = Math.hypot(dx, dy);
-            motion = Math.clamp((162 * d - 22) * (1 + tempo * .23), 102, 505);
-            double launch = (42 + 31 * d) * (1 + tempo * .1 + bounded(rng.nextGaussian(), 1.8) * .14);
-            first = Math.min(motion * .78, Math.max(Math.max(64, distance * .65), launch));
-            startSecond = first * rng.nextDouble(.54, .82);
-            second = Math.max(first + 16, motion * rng.nextDouble(.73, .86));
-            startLast = motion * rng.nextDouble(.54, .69);
-            contact = motion + Math.clamp(65 + 33 * rng.nextGaussian(), 24, 125);
-            // Signed errors along and across the line of travel. The final
-            // correction always ends at the original safe landing point.
-            double scale = Math.min(1, 150 / distance);
-            dx *= scale;
-            dy *= scale;
-            double forward = bounded(rng.nextGaussian(), 1.65), lateral = bounded(rng.nextGaussian(), 1.85);
-            double a = Math.clamp(-.36 + .08 * d + .24 * forward, -.46, .21);
-            double b = .138 * lateral;
-            double c = Math.clamp(-.24 + .08 * d + .05 * forward + .109 * rng.nextGaussian(), -.26, .13);
-            double e = .04 * lateral + .064 * bounded(rng.nextGaussian(), 1.9);
-            reachX = a * dx - b * dy;
-            reachY = a * dy + b * dx;
-            adjustX = c * dx - e * dy;
-            adjustY = c * dy + e * dx;
+            double cross = bounded(rng.nextGaussian(), 1.85);
+            if (brisk) {
+                // Keep the short deadline for recovery and guarded swaps.
+                motion = Math.clamp((103 + 26 * d) * (1 + .13 * tempo), 85, 210);
+                first = motion;
+                contact = motion * (precise ? .94 : .86);
+                lead = .05;
+                startSecond = second = startLast = 0;
+                double lateral = Math.max(.04, (3.4 * d - 1.71) / span) * cross;
+                reachX = -lateral * dy;
+                reachY = lateral * dx;
+                adjustX = adjustY = 0;
+            } else {
+                double alignment = Math.min(Math.abs(ux), Math.abs(uy)) < .2 ? -32 : 0;
+                double median = 34 + 148 * d + alignment - 6 * turn - 10 * ux + 10 * uy;
+                if (opening) median = 365 + 38 * d;
+                if (quickMove) median -= 42;
+                motion = Math.clamp(median + Math.min(102, median * .32) * tempo, 102, 560);
+                first = Math.min(motion * .78, Math.max(Math.max(66, distance * .65),
+                        (46 + 34 * d) * (1 + .21 * rise)));
+                lead = Math.clamp(.05 + .066 * d + .09 * rise, .05, .35);
+                startSecond = first * .92;
+                second = Math.max(first + 16, motion * .79);
+                startLast = motion * .58;
+                contact = motion + Math.clamp((quickMove ? 43 : 52) + 30 * rng.nextGaussian(), 12, 125);
+                // Bound extrapolation from large menu-opening distances.
+                double scale = Math.min(1, 150 / distance);
+                dx *= scale;
+                dy *= scale;
+                double forward = bounded(rng.nextGaussian(), 1.65);
+                double reachAlong = Math.clamp(-.32 + .07 * d + .04 * turn + .26 * forward - .07 * tempo, -.46, .24);
+                double reachAcross = (opening ? .24 : .138) * cross + .03 * bend - .04 * uy;
+                double correctionAlong = Math.clamp(-.24 + .08 * d + .054 * forward + .122 * rng.nextGaussian(), -.26, .14);
+                double correctionAcross = .046 * cross + .055 * bounded(rng.nextGaussian(), 1.9) + .02 * bend;
+                reachX = reachAlong * dx - reachAcross * dy;
+                reachY = reachAlong * dy + reachAcross * dx;
+                double fine = Math.clamp((motion - first) / 160, 0, 1);
+                adjustX = fine * (correctionAlong * dx - correctionAcross * dy);
+                adjustY = fine * (correctionAlong * dy + correctionAcross * dx);
+            }
             launchX = bounded(vx * first * .00035, 7);
             launchY = bounded(vy * first * .00035, 7);
         }
@@ -131,92 +185,36 @@ final class AgentGuiPointer {
             return t * t * (3 - 2 * t);
         }
 
-        void advance(AgentGuiPointer p, double elapsed) {
+        private static double smooth(double t) {
+            t = Math.clamp(t, 0, 1);
+            return t * t * t * (10 + t * (6 * t - 15));
+        }
+
+        void advance(double elapsed) {
+            crossed = elapsed >= contact;
             if (elapsed >= motion) {
-                p.x = p.landingX;
-                p.y = p.landingY;
-                p.settled = true;
-                p.crossed = elapsed >= contact;
+                x = landingX;
+                y = landingY;
+                settled = true;
                 return;
             }
             double t = Math.clamp(elapsed / first, 0, 1);
             double launch = t * (1 - t) * (1 - t);
-            double a = t * t * t * (10 + t * (6 * t - 15));
-            double b = ease((elapsed - startSecond) / (second - startSecond));
-            double c = ease((elapsed - startLast) / (motion - startLast));
-            p.x = p.fromX + (p.landingX - p.fromX) * a + reachX * (a - b) + adjustX * (b - c) + launchX * launch;
-            p.y = p.fromY + (p.landingY - p.fromY) * a + reachY * (a - b) + adjustY * (b - c) + launchY * launch;
+            double progress = .1 * ease(t * 2) + .9 * smooth((t - lead) / (1 - lead));
+            double primary, correction;
+            if (brisk) {
+                double remaining = Math.max(0, 1 - progress);
+                progress = 1 - remaining * Math.sqrt(remaining);
+                primary = 4 * progress * (1 - progress);
+                correction = 0;
+            } else {
+                double follow = smooth((elapsed - startSecond) / (second - startSecond));
+                primary = progress - follow;
+                correction = follow - ease((elapsed - startLast) / (motion - startLast));
+            }
+            x = fromX + (landingX - fromX) * progress + reachX * primary + adjustX * correction + launchX * launch;
+            y = fromY + (landingY - fromY) * progress + reachY * primary + adjustY * correction + launchY * launch;
         }
-    }
-
-    void plan(long now, double fromX, double fromY, double left, double top, double width, double height,
-              double scaleX, double scaleY, boolean precise, double incomingVx, double incomingVy,
-              double nextX, double nextY) {
-        if (!begin(now, fromX, fromY, left, top, width, height, scaleX, scaleY)) return;
-        double anchorX = left + width * .5, anchorY = top + height * .5;
-        double halfX = width * .5 - insetX, halfY = height * .5 - insetY;
-        // A linked movement can favor the next cell. Keep a wider safety
-        // margin on a discard or exchange. Choose the lane once per approach.
-        double nx = nextX - anchorX, ny = nextY - anchorY;
-        double out = Math.hypot(nx, ny);
-        double bias = out == 0 || precise ? 0 : .3 / out;
-        double spread = precise ? .35 : .65;
-        anchorX += halfX * bounded(nx * bias + (rng.nextDouble() - rng.nextDouble()) * spread, .72);
-        anchorY += halfY * bounded(ny * bias + (rng.nextDouble() - rng.nextDouble()) * spread, .72);
-        double dx = anchorX - fromX, dy = anchorY - fromY;
-        double distance = Math.hypot(dx, dy), ux = dx / distance, uy = dy / distance;
-        // The chord accounts for approach angle and rectangle aspect, unlike horizontal width.
-        double backward = chord(anchorX, anchorY, -ux, -uy);
-        double forward = chord(anchorX, anchorY, ux, uy);
-        boolean glide = Math.min(width, height) >= 12 && backward + forward >= 8;
-        double landing = glide ? Math.min(precise ? 3 : 7, forward) * rng.nextDouble(.55, .85) : 0;
-        double entry = glide ? -Math.min(7, backward) * rng.nextDouble(.65, .90) : 0;
-        // Press partway through braking, inside the inset rectangle. Carry
-        // momentum through a linked pass. Brake further on a turn or a
-        // costly action. Repeated taps already in the slot have no approach.
-        double carry = bounded((incomingVx * ux + incomingVy * uy) / 150, 1);
-        double turn = out == 0 ? 0 : (nx * ux + ny * uy) / out;
-        pressDepth = precise ? rng.nextDouble(.60, .82)
-                : rng.nextDouble(.28, .72) - .06 * carry - .05 * turn;
-        landingX = anchorX + ux * landing;
-        landingY = anchorY + uy * landing;
-        entryX = anchorX + ux * entry;
-        entryY = anchorY + uy * entry;
-
-        // Controlled human speed variability: triangular-ish effort spread from ~0.72x (deliberate) to ~1.44x (brisk flick)
-        double speedFactor = 0.72 + 0.36 * (rng.nextDouble() + rng.nextDouble());
-        // Occasional brisk flick (~15% chance) or slightly careful stroke (~12% chance)
-        double moodRoll = rng.nextDouble();
-        if (moodRoll < 0.15) speedFactor *= 1.16;
-        else if (moodRoll > 0.88) speedFactor *= 0.84;
-
-        double difficulty = Math.log1p(distance / (backward + forward)) / LOG_2;
-        double baseApproachMs = Math.min(215, 48 + 25 * difficulty);
-        long approach = (long) Math.max(42_000_000L, (baseApproachMs / speedFactor) * 1_000_000.0);
-        brakeNanos = (long) Math.max(65_000_000L, (BASE_BRAKE_NANOS * (0.78 + rng.nextDouble() * 0.48)) / Math.sqrt(speedFactor));
-        approachEnd = now + approach;
-        stop = approachEnd + (glide ? brakeNanos : 0);
-
-        // Match tangents at tail entry, carry release velocity, AND add subtle human wrist-arc curvature!
-        double launchSpeed = Math.hypot(incomingVx, incomingVy);
-        double launchFactor = launchSpeed == 0 ? 0 : Math.min(approach * (1e-9 / 3),
-                Math.min(4, distance * .15) / launchSpeed);
-        double perpX = -uy;
-        double perpY = ux;
-        double bowSign = rng.nextBoolean() ? 1.0 : -1.0;
-        double bowMag = distance > 18.0 ? Math.min(26.0, distance * (0.045 + rng.nextDouble() * 0.105)) * bowSign : 0.0;
-        double bowStartShare = 0.45 + rng.nextDouble() * 0.55;
-        double bowEndShare = 0.35 + rng.nextDouble() * 0.65;
-
-        startControlX = fromX + incomingVx * launchFactor + dx * (0.18 + rng.nextDouble() * 0.14) + perpX * bowMag * bowStartShare;
-        startControlY = fromY + incomingVy * launchFactor + dy * (0.18 + rng.nextDouble() * 0.14) + perpY * bowMag * bowStartShare;
-
-        double exitFactor = glide ? 2d * approach / (3 * brakeNanos) : 0;
-        // Occasional subtle human overshoot & settle (~24% on longer strokes > 48px)
-        double overshoot = (!precise && distance > 48.0 && rng.nextDouble() < 0.24)
-            ? (2.5 + rng.nextDouble() * 4.2) : 0.0;
-        endControlX = entryX - (landingX - entryX) * exitFactor + ux * overshoot + perpX * bowMag * bowEndShare;
-        endControlY = entryY - (landingY - entryY) * exitFactor + uy * overshoot + perpY * bowMag * bowEndShare;
     }
 
     Stroke stroke(long now, Slot[] slots) {
@@ -229,7 +227,7 @@ final class AgentGuiPointer {
         private final double[] px, py, tx, ty, time;
         private int leg;
         private long frame;
-        private double elapsed, until;
+        private double elapsed, until, frameX, frameY;
         double x, y;
 
         Stroke(long now, Slot[] slots, double startX, double startY, double left, double top,
@@ -243,34 +241,42 @@ final class AgentGuiPointer {
             time = new double[n];
             x = px[0] = startX;
             y = py[0] = startY;
-            // A correlated drift across the stroke, not independently jittered targets.
-            double angle = rng.nextDouble(Math.PI * 2), radius = rng.nextDouble(1.5, 3.5);
-            double dx = radius * Math.cos(angle), dy = radius * Math.sin(angle);
-            double bow = rng.nextDouble(1.0, 2.4) * (rng.nextBoolean() ? 1 : -1);
-            // Straight rows are a single swipe. Split the extra turning
-            // time across the two legs that meet at each elbow.
-            double pace = 1 + .26 * bounded(rng.nextGaussian(), 1.4);
+            // The first touch predicts the lane through the next cells.
+            // Measured releases often continue beyond the grid. Carry the
+            // direction but constrain the release to the intended last slot.
+            double ux = (slots[1].x - slots[0].x) / 18d;
+            double uy = (slots[1].y - slots[0].y) / 18d;
+            double startAlong = (x - left - 8) * ux + (y - top - 8) * uy;
+            double startSide = (y - top - 8) * ux - (x - left - 8) * uy;
+            double pace = 1 + .26 * bounded(rng.nextGaussian(), 1.4) / Math.sqrt(Math.max(1, n - 2));
+            int turns = 0;
+            for (int i = 1; i < n - 1; i++) if (corner(slots, i)) turns++;
+            double lead = Math.clamp(2.7 + 4.92 * (n - 1) - 9.89 * turns
+                    - .59 * startAlong - .29 * startSide, 1.5, 5.5);
+            double across = bounded(-1.11 + .33 * (n - 1) - .84 * turns + .58 * startSide, 4);
             for (int i = 1; i < n; i++) {
-                double arc = bow * Math.sin(Math.PI * i / (n - 1));
-                px[i] = left + slots[i].x - slots[0].x + 8 + dx - dy * arc / radius;
-                py[i] = top + slots[i].y - slots[0].y + 8 + dy + dx * arc / radius;
+                double along = i == n - 1 ? lead : 0;
+                double lateral = i == n - 1 ? across : startSide * .58;
+                double dx = (slots[i].x - slots[i - 1].x) / 18d;
+                double dy = (slots[i].y - slots[i - 1].y) / 18d;
+                px[i] = left + slots[i].x - slots[0].x + 8 + along * dx - lateral * dy;
+                py[i] = top + slots[i].y - slots[0].y + 8 + along * dy + lateral * dx;
                 double distance = Math.hypot(px[i] - px[i - 1], py[i] - py[i - 1]);
-                double before = i == 1 ? 35 : corner(slots, i - 1) ? 64 : 0;
-                double after = i == n - 1 ? 36 : corner(slots, i) ? 64 : 0;
-                time[i] = time[i - 1] + Math.max(distance / .28, (31 + before + after) * pace);
+                // Share the fitted turn cost between the legs of each elbow.
+                double before = i == 1 ? 32 - 2.91 * startAlong : corner(slots, i - 1) ? 60 : 0;
+                double after = i == n - 1 ? 31 : corner(slots, i) ? 60 : 0;
+                time[i] = time[i - 1] + Math.max(distance / .44, (33 + before + after) * pace);
             }
             for (int i = 1; i < n - 1; i++) {
-                double gain = (corner(slots, i) ? .76 : 1.06) / (time[i + 1] - time[i - 1]);
+                double gain = (corner(slots, i) ? .76 : 1.76) / (time[i + 1] - time[i - 1]);
                 tx[i] = (px[i + 1] - px[i - 1]) * gain;
                 ty[i] = (py[i + 1] - py[i - 1]) * gain;
             }
-            // Carry some incoming motion and ease out along the last leg. The
-            // transverse bow keeps even a short two-cell swipe visibly curved.
             for (int i = 0; i < n; i += n - 1) {
                 int a = i == 0 ? 0 : n - 2, b = a + 1;
                 double ax = px[b] - px[a], ay = py[b] - py[a];
-                double dt = time[b] - time[a], gain = i == 0 ? .55 : .32;
-                double bend = (i == 0 ? bow : -bow) * 2 / Math.hypot(ax, ay);
+                double dt = time[b] - time[a], gain = i == 0 ? 1.07 : .15;
+                double bend = (i == 0 ? 1 : -1) * (n == 2 ? 5 : 3) * Math.tanh(startSide) / Math.hypot(ax, ay);
                 tx[i] = (gain * ax - bend * ay) / dt;
                 ty[i] = (gain * ay + bend * ax) / dt;
             }
@@ -289,26 +295,32 @@ final class AgentGuiPointer {
         boolean sample(long now) {
             if (frame != now) {
                 until = Math.min(time[time.length - 1], elapsed + Math.min(42, (now - frame) * 1e-6));
+                frameX = x;
+                frameY = y;
                 frame = now;
             }
             if (elapsed >= until || finished()) return false;
             int i = leg, j = i + 1;
-            elapsed = Math.min(until, Math.min(time[j], elapsed + 9));
-            double dt = time[j] - time[i], t = (elapsed - time[i]) / dt, u = 1 - t;
+            // Register the originating cell even at its leading edge.
+            double next = Math.min(until, Math.min(time[j], elapsed + (elapsed == 0 ? 2 : 8)));
+            double dt = time[j] - time[i], t = (next - time[i]) / dt;
+            if (time.length == 2) t = .2 * t + .8 * t * t * (3 - 2 * t);
+            double u = 1 - t;
             double blend = t * t * (3 - 2 * t), a = dt * t * u * u, b = -dt * t * t * u;
-            x = px[i] + (px[j] - px[i]) * blend + a * tx[i] + b * tx[j];
-            y = py[i] + (py[j] - py[i]) * blend + a * ty[i] + b * ty[j];
+            double nx = px[i] + (px[j] - px[i]) * blend + a * tx[i] + b * tx[j];
+            double ny = py[i] + (py[j] - py[i]) * blend + a * ty[i] + b * ty[j];
+            // Leave any remaining travel for the next render. Every accepted
+            // substep is delivered to vanilla in order.
+            if (Math.hypot(nx - frameX, ny - frameY) >= 17) {
+                until = elapsed;
+                return false;
+            }
+            x = nx;
+            y = ny;
+            elapsed = next;
             if (elapsed >= time[j]) leg++;
             return true;
         }
-    }
-
-    private double chord(double x, double y, double ux, double uy) {
-        double horizontal = ux > 0 ? (left + width - insetX - x) / ux
-                : ux < 0 ? (left + insetX - x) / ux : Double.POSITIVE_INFINITY;
-        double vertical = uy > 0 ? (top + height - insetY - y) / uy
-                : uy < 0 ? (top + insetY - y) / uy : Double.POSITIVE_INFINITY;
-        return Math.min(horizontal, vertical);
     }
 
     private static double bounded(double value, double limit) {
@@ -316,30 +328,11 @@ final class AgentGuiPointer {
     }
 
     void advance(long now) {
-        if (!planned) return;
-        if (transfer != null) {
-            transfer.advance(this, (now - start) * 1e-6);
-        } else if (now >= stop) {
-            x = landingX;
-            y = landingY;
-            crossed = settled = true;
-        } else if (now >= approachEnd) {
-            double remaining = (double) (stop - now) / Math.max(1L, brakeNanos);
-            double depth = 1 - remaining * remaining;
-            if (!crossed && depth >= pressDepth) {
-                // Sample contact itself even if adjacent frames straddle it.
-                // A pending server result can continue through the rest of the glide.
-                depth = pressDepth;
-                crossed = true;
-            }
-            x = entryX + (landingX - entryX) * depth;
-            y = entryY + (landingY - entryY) * depth;
-        } else {
-            double t = (double) (now - start) / (approachEnd - start), u = 1 - t;
-            double a = u * u * u, b = 3 * u * u * t, c = 3 * u * t * t, d = t * t * t;
-            x = a * fromX + b * startControlX + c * endControlX + d * entryX;
-            y = a * fromY + b * startControlY + c * endControlY + d * entryY;
-        }
+        if (!planned || transfer == null || now <= frame) return;
+        double dt = (now - frame) * 1e-6;
+        frame = now;
+        elapsed += transfer.brisk ? dt : Math.min(42, dt);
+        transfer.advance(elapsed);
     }
 
     boolean inside(double x, double y) {

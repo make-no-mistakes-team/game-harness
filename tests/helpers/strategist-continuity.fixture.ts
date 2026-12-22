@@ -1,3 +1,4 @@
+import { submission } from "./strategy-fixture.ts";
 import { mock } from "bun:test";
 import { strict as assert } from "node:assert";
 import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
@@ -24,12 +25,12 @@ mock.module("../../src/auth/manager.ts", () => ({
       streamFn: (_model: unknown, context: { messages: { content: string }[] }) => ({
         async *[Symbol.asyncIterator]() {},
         result: async () => {
-          prompt = context.messages[0]!.content;
+          prompt = context.messages.at(-1)!.content;
           const args = await answer();
-          if (!args) return { stopReason: "error", errorStatus: 429, content: [] };
-          return { stopReason: "toolUse", content: [{ type: "toolCall", name: "submit_survival_plan", arguments: {
+          if (!args) return { stopReason: "error", errorStatus: 503, content: [] };
+          return { stopReason: "toolUse", content: [{ type: "toolCall", name: "submit_survival_plan", arguments: submission({
             rationale: "Plan next work", excavationMode: "safe_staircase", replaceQueue: false, tasks: [], ...args,
-          } }] };
+          }) }] };
         },
       }),
     }),

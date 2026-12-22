@@ -11,23 +11,6 @@ export interface FieldRule {
   count: number;
 }
 
-export const fieldWorkParameter = {
-  description: "Up to three one-shot alternatives. A list normally replaces the remaining permissions. Null keeps them on append or clears on replacement. [] clears. Submit if_partial alone to add one bounded search after a partial result.",
-  anyOf: [{
-    type: "array", maxItems: 3,
-    items: {
-      type: "object", additionalProperties: false,
-      required: ["when", "kind", "target", "count"],
-      properties: {
-        when: { type: "string", enum: ["nearby", "idle", "if_partial"] },
-        kind: { type: "string", enum: [...kinds] },
-        target: { type: "string" },
-        count: { type: "integer" },
-      },
-    },
-  }, { type: "null" }],
-};
-
 function validRule(r: FieldRule) {
   if (!r || !["nearby", "idle", "if_partial"].includes(r.when) || !kinds.includes(r.kind)
       || typeof r.target !== "string" || r.target.length > 85 || !Number.isSafeInteger(r.count)) return false;

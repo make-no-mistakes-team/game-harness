@@ -1,3 +1,4 @@
+import { submission } from "./strategy-fixture.ts";
 import { mock } from "bun:test";
 import { strict as assert } from "node:assert";
 import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
@@ -39,7 +40,7 @@ mock.module("../../src/auth/manager.ts", () => ({
     createInferenceSession: () => ({
       signal, model, getApiKey: () => "", sessionId: "test",
       streamFn: (_model: unknown, ctx: { messages: { content: string }[] }, options: { signal: AbortSignal }) => {
-        const call = prompts.push(ctx.messages[0]!.content);
+        const call = prompts.push(ctx.messages.at(-1)!.content);
         return {
           async *[Symbol.asyncIterator]() {
             if (call !== 7) return;
@@ -59,7 +60,8 @@ mock.module("../../src/auth/manager.ts", () => ({
             throw new Error("cancelled transport");
           },
           result: async () => {
-            if (call === 2 || call === 3) return { stopReason: "error", errorStatus: 429,
+            if (call === 3) return { stopReason: "stop", content: [] };
+            if (call === 2) return { stopReason: "error", errorStatus: 503,
               errorMessage: "do not log this payload", content: [] };
             if (call === 4) {
               state.visit += 2; // Left and returned through the same gate in this life.
@@ -71,16 +73,16 @@ mock.module("../../src/auth/manager.ts", () => ({
               // The work the model wanted to preserve ended during inference.
               state.tick += 10;
               await save();
-              return { stopReason: "toolUse", content: [{ type: "toolCall", name: "submit_survival_plan", arguments: {
+              return { stopReason: "toolUse", content: [{ type: "toolCall", name: "submit_survival_plan", arguments: submission({
                 rationale: "keep mining", replaceQueue: false, excavationMode: "safe_staircase", tasks: [],
-              } }] };
+              }) }] };
             }
-            return { stopReason: "toolUse", content: [{ type: "toolCall", name: "submit_survival_plan", arguments: {
+            return { stopReason: "toolUse", content: [{ type: "toolCall", name: "submit_survival_plan", arguments: submission({
               rationale: "gather", replaceQueue: true, excavationMode: "safe_staircase",
               memoryNotes: call === 4 ? "stale memory" : "",
               waitStyle: call === 4 ? "admire" : "still",
               tasks: [{ kind: "gather_wood", target: "logs", count: 4, x: null, y: null, z: null }],
-            } }] };
+            }) }] };
           },
         };
       },
@@ -118,9 +120,9 @@ try {
   await advance(3000); // First error uses the ordinary cooldown.
   assert.equal(prompts.length, 3);
   assert(prompts[2]!.includes("shouldInterruptProb"));
-  await advance(3500);
+  await advance(3000);
   assert.equal(prompts.length, 3);
-  await advance(4500); // Repeated provider error waited 8s. Visit changes during request 4.
+  await advance(500); // The reachable provider needs a correction. Visit changes during request 4.
   assert.equal(prompts.length, 4);
   assert.equal(strategist.outcome().plansPublished, 1);
   await advance(3500); // Valid transport reset backoff, even though its plan was stale.
@@ -161,8 +163,8 @@ try {
   const errors = events.filter(row => row.event === "plan_invalid");
   assert.equal(errors[0].systemOne.status, "pending");
   assert.equal(errors[1].systemOne.status, "included");
-  assert.equal(errors[1].httpStatus, 429);
-  assert.equal(errors[1].backoffMs, 8000);
+  assert.equal(errors[0].httpStatus, 503);
+  assert.equal(errors[1].category, "missing_tool");
   assert(events.some(row => row.event === "system1_decision" && row.decisionId === errors[1].systemOne.decisionId));
   assert(events.some(row => row.event === "plan_discarded" && row.request === 4));
   assert(events.some(row => row.event === "plan_discarded" && row.category === "work_changed" && row.request === 6));

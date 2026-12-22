@@ -27,7 +27,10 @@ interface Snapshot {
   activeTask?: Order | null;
   queuedTasks: Order[];
   modelOrders?: { workId: string }[];
-  fieldWork?: (FieldRule & { after?: string })[];
+  fieldWork?: (FieldRule & { after?: string; eligible?: boolean })[];
+  onEnd?: { job: string; when: string; eligible: boolean }[];
+  lastBranch?: { result: string; job: string; tick: number };
+  effort?: { owner: string; workTicks?: number; workStallTicks?: number };
   activeFurnace?: { remainingSec: number };
   recentReceipts?: { id: string; outcome: string }[];
   inventory: Record<string, number>;
@@ -132,6 +135,8 @@ export interface WorkBuffer {
   discovery?: { id: string; ore: string };
   handoff?: { id: string; reason: "partial" | "arrival" | "collection" };
   arrivalSlot?: boolean;
+  missingEnd?: "success" | "blind" | "blocked" | "partial";
+  checkAfterSec?: number;
   deferRefill?: boolean;
   routeRisk?: { id: string; reason: "probe" | "retreat" };
 }
@@ -222,10 +227,10 @@ export class PlanningWindow {
   inspect(snapshot: Snapshot): WorkBuffer {
     this.observeTravel(snapshot);
     const samples = [...this.samples].sort((a, b) => a - b);
-    const p80 = samples[Math.ceil(samples.length * .8) - 1] ?? 15_000;
-    const leadSec = Math.min(30, Math.max(5, Math.ceil(p80 / 1000) + 1));
+    const p90 = samples[Math.ceil(samples.length * .9) - 1] ?? 15_000;
+    const leadSec = Math.min(30, Math.max(5, Math.ceil(p90 / 1000) + 1));
     const orders = itinerary(snapshot);
-    const idleOptions = snapshot.fieldWork?.filter(rule => reserve(rule, snapshot, orders)).length ?? 0;
+    const idleOptions = snapshot.fieldWork?.filter(rule => rule.eligible !== false && reserve(rule, snapshot, orders)).length ?? 0;
     // A field detour borrows the foreground from a route. The resumed
     // route remains the head of the itinerary, not an extra follow-on.
     const route = orders[1];
@@ -252,7 +257,7 @@ export class PlanningWindow {
     const discovery = !cooking && !depositId && tail && tail.id !== this.askedDiscovery
       && Array.isArray(sites) && sites.some(site => site?.access === "here" || site?.access === "walk")
       ? { id: tail.id, ore: tail.target } : undefined;
-    const guarded = !!search && snapshot.fieldWork?.some(rule => rule.when === "if_partial" && rule.after === search.id);
+    const guarded = !!search && snapshot.fieldWork?.some(rule => rule.when === "if_partial" && rule.after === search.id && rule.eligible !== false);
     const state = cooking ? "cooking" : !orders.length ? "empty"
       : independent || idleOptions || (guarded && !depositId) ? "buffered" : "uncovered";
     // A contingency cannot fire after an ordinary distance receipt. Ask
@@ -285,10 +290,28 @@ export class PlanningWindow {
         && (!trip.targetBlocks || trip.targetBlocks > 2 * approachDistance(trip, leadSec)));
     const risk = state === "uncovered" && trip && active && !handoff && !lastStride && active.id !== this.askedRisk
       ? routeRisk(active, trip, snapshot.y, leadSec) : undefined;
-    return { state, leadSec, orders: orders.length, idleOptions, tailId: tail?.id, depositId, discovery, handoff,
+    // A branch only provides cover for the result to which it is bound.
+    // A stale alias or a safe option on a different exit cannot pay it.
+    const options = snapshot.onEnd?.filter(branch => branch.eligible && branch.job === tail?.id) ?? [];
+    const ending = risk?.reason === "probe" ? "blind" : risk ? "blocked"
+      : handoff?.reason === "partial" ? "partial" : handoff ? "success" : undefined;
+    const coveredEnd = ending && options.some(branch => branch.when === ending);
+    const checkAfterSec = left !== undefined && speed && left > 0 ? Math.floor(left / speed) : undefined;
+    return { state, leadSec, orders: orders.length, idleOptions, tailId: tail?.id, depositId, discovery, handoff: coveredEnd ? undefined : handoff,
+      missingEnd: !coveredEnd && !guarded ? ending : undefined, checkAfterSec,
       arrivalSlot: onlyPartial && handoff?.reason === "arrival" && (snapshot.fieldWork?.length ?? 0) < 3 ? true : undefined,
-      deferRefill: deferRefill || undefined, routeRisk: risk,
+      deferRefill: deferRefill || undefined, routeRisk: coveredEnd ? undefined : risk,
       searchId: !guarded && (snapshot.fieldWork?.length ?? 0) < 3 ? search?.id : undefined };
+  }
+
+  // Reads take an additional inference. Require useful physical work during
+  // both replies. The next control basis is always sampled again.
+  canInspect(b: WorkBuffer, state: Snapshot) {
+    if (b.discovery || b.handoff || b.routeRisk || state.tools?.stable === false ||
+        state.effort && (state.effort.owner !== "work" || (state.effort.workStallTicks ?? 0) > 40)) return false;
+    const need = 2 * b.leadSec + 2;
+    if (b.state === "cooking") return (state.activeFurnace?.remainingSec ?? 0) > need;
+    return b.orders > 0 && ((b.checkAfterSec ?? 0) > need || b.state === "buffered" && b.orders > 1);
   }
 
   // A dependent chain can disappear at a single failure. Ask once per
@@ -328,16 +351,17 @@ export function continuityPrompt(buffer: WorkBuffer) {
       ? "To keep the fallback you may submit tasks=[], replaceQueue=false and just one new idle fieldWork rule for a different result. This adds it after existing permissions. It could also run later after the fallback, so choose work useful either way. "
       : "";
     return "The search is approaching its end. The if_partial alternative cannot run after a normal arrival. " + option +
-      "A new task supersedes that alternative. Keep the queue unchanged if the next choice needs fresh evidence.";
+      "A new task supersedes that alternative. If the next step requires new evidence, request a watch.";
   }
   if (buffer.state !== "empty" && buffer.state !== "uncovered") return "";
   if (buffer.routeRisk) {
     const warning = buffer.routeRisk.reason === "probe"
       ? "The survey has cut through rock without finding an opening."
       : "The underground detour has lost ground after a failed approach.";
-    const reserve = buffer.searchId ? "You may authorize a bounded alternative with if_partial."
-      : "This journey has no if_partial slot. Use replaceQueue=false to append independent work or grant idle fieldWork only if it would help after either outcome.";
-    return `${warning} This leg may stop short. Consider a useful next step now while the player checks the route. ${reserve} If the choice needs new evidence, wait.`;
+    const reserve = `For this exact job (${buffer.tailId}) use onEnd with when=${buffer.routeRisk.reason === "probe" ? "blind" : "blocked"} to reach a known stance or survey a different approach. Check other outcomes too. `
+      + (buffer.searchId ? "A bounded if_partial survey alone is another option." : "A field survey can receive a new onEnd.");
+
+    return `${warning} Prepare the next useful step now, before the search ends. ${reserve} If the choice needs new evidence, wait.`;
   }
   const handoffs = {
     partial: "The current task may end with a partial result. Check which orders would still be possible with the supplies in hand.",

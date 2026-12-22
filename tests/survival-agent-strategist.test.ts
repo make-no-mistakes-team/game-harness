@@ -12,3 +12,15 @@ for (const mode of ["cli", "desktop"]) test(`${mode}: summary policy and applied
   expect(stdout).toContain("counted once");
   expect(stdout).toContain("summary, rationale and failed-call cleanup verified");
 });
+
+test("provider loss, recovery and opt-in references run through real strategy admission", async () => {
+  const child = Bun.spawn([process.execPath, new URL("./helpers/strategist-services.fixture.ts", import.meta.url).pathname], {
+    env: { ...process.env, GAMEHARNESS_GUI_TELEMETRY: "", TYPESAFE_API_KEY: "" },
+    stdout: "pipe", stderr: "pipe",
+  });
+  const [code, stdout, stderr] = await Promise.all([
+    child.exited, new Response(child.stdout).text(), new Response(child.stderr).text(),
+  ]);
+  expect({code,stderr}).toEqual({code:0,stderr:""});
+  expect(stdout).toContain("gated references passed");
+});

@@ -18,11 +18,12 @@ final class Deliberation {
     private final Set<String> ids = new HashSet<>();
     private final WorldMemory memory;
     private Cell direction;
+    final SearchCues cues;
     final Worksites sites=new Worksites();
     final Intentions intentions=new Intentions();
     final Smelting heat = new Smelting();
 
-    Deliberation(WorldMemory memory) { this.memory=memory; }
+    Deliberation(WorldMemory memory) { this.memory=memory;cues=new SearchCues(memory); }
     List<Option> ready() { return List.copyOf(ready); }
     List<String> rejected() { return List.copyOf(reasons); }
     Cell direction() { return direction; }
@@ -194,6 +195,7 @@ final class Deliberation {
         var targets=memory.nearest(s.feet(),v->source(subject,v.id()),32,32);
         if(targets.isEmpty())reasons.add("no observed "+subject);
         Cell lead=null;
+        boolean accessible=false;
         for (Cell site:targets) {
             if(site.equals(s.feet().down()))continue;
             var state=memory.read(site);
@@ -205,9 +207,18 @@ final class Deliberation {
                 if(lead==null)lead=site;
                 continue;
             }
+            accessible=true;
             double cost=contact ? 0 : approach.cost();
             add("mine",state.id(),site,-1,"obtain "+subject+" for "+item,
                 value+8*p.bias("mine")+(contact?5:0)-cost);
+        }
+        if(!accessible && p.permits("travel")) {
+            Cell clue=cues.woodland(s,subject);
+            if(clue!=null) {
+                if(direction==null || direction.horizontal(s.feet())>clue.horizontal(s.feet()))direction=clue;
+                add("inspect",subject,clue,-1,"check beneath observed foliage",
+                    value-4-clue.distance(s.feet())*.32);
+            }
         }
         // A group of sightings without any usable stance is one search
         // problem. Do not offer those blocks as actionable mining jobs.

@@ -56,6 +56,21 @@ class WorksitesTest {
         assertNull(Worksites.price(facts::get,AT,eye,target.plus(0,0,-1),0));
     }
 
+    @Test void lookUnderAFoliageClusterWithoutAssumingThatItHasATrunk() {
+        var facts=strip(9);
+        for(int i=1;i<=3;i++)facts.put(AT.plus(i,2,7),LEAVES);
+        try(var world=new WorldMemory();var actor=new Executive(world,"wooden_pickaxe",Set.of())) {
+            var first=actor.tick(view(facts,1));
+            assertEquals("inspect",first.choices().getFirst().verb());
+            assertEquals(Frame.Action.NONE,first.frame().action());
+            assertNotNull(first.frame().move());
+            facts.put(AT.plus(0,1,2),WOOD);
+            var contact=actor.tick(view(facts,6));
+            assertEquals(Frame.Action.MINE,contact.frame().action());
+            assertEquals(AT.plus(0,1,2),contact.frame().block());
+        }
+    }
+
     @Test void routeToAReachableFaceBeforeALeadAcrossAVoid() {
         var facts=strip(11);
         facts.put(AT.plus(0,1,11),WOOD);

@@ -125,7 +125,7 @@ public final class Executive implements AutoCloseable {
 
     private void resetScope(Scene s) {
         boolean changing=dimension!=null;
-        approaches.clear();descent.reset();divertUntil=0;
+        approaches.clear();planner.cues.reset();descent.reset();divertUntil=0;
         avoid.clear();viewed.clear();failures.clear();walked.clear();defense.reset();
         barter.reset();planner.heat.reset();planner.intentions.reset();
         current=advice="";clearRoute();last=null;previous=null;outsideMenu=null;evaluated=-100;
@@ -288,6 +288,22 @@ public final class Executive implements AutoCloseable {
                 || item.verb().equals("recover") || item.verb().equals("mine") || item.verb().equals("travel"))) {
             var lower=descend(s,item);
             if(lower!=null)return lower;
+        }
+        if(item.verb().equals("inspect") && planner.cues.active(p,item.subject())) {
+            if(!Worksites.foliage(memory.read(p))) {planner.cues.retire(p);return null;}
+            if(p.horizontal(s.feet())>3) {
+                var advance=approach(s,p,2.1);
+                if(advance!=null)return advance;
+                var survey=explore(s,p);
+                if(!survey.method().equals("blocked"))return survey;
+            } else {
+                if(nextScan==0)nextScan=s.tick()+18;
+                if(s.tick()<nextScan)
+                    return decision(Frame.look(p.base().plus(0,-.8,0)),"inspect",item.reason(),p,"",null);
+            }
+            planner.cues.retire(p);evaluated=-100;
+            blocked="checked canopy from here";
+            return null;
         }
         if(item.verb().equals("approach")) {
             if(lead==null)lead=p;

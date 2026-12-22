@@ -5520,6 +5520,31 @@ final class TaskRunner {
         return true;
     }
 
+    // A landmark can end a search for that landmark. The same sighting
+    // cannot satisfy a separate expedition, even if it is still in view.
+    boolean finishSurfaceSurvey(int tick, boolean landed, java.util.function.BooleanSupplier castableBank) {
+        if (ResourceExpedition.measured(active)) {
+            if (!expedition.reached() || !landed || route.isMidBridge() || route.isMidPillar() || passageCommitted())
+                return false;
+            String subject = ResourceExpedition.directed(active) ? active.target().substring(5) : active.target();
+            finishActive("completed", "requested distance reached: " + expedition.creditedBlocks()
+                + " net blocks; check observations for " + subject, tick);
+            return true;
+        }
+        if (TaskPolicy.lavaSurvey(active)) {
+            if (!castableBank.getAsBoolean()) return finishSurveyDistance(tick);
+            survey.poolFound(true);
+            finishActive("completed", "found a castable lava pool during the overland survey", tick);
+            return true;
+        }
+        if (FieldWork.observation(active) && "surface".equals(active.target()) && !survey.pending()
+                && !(resourceSearch() && expedition.needsWood()) && castableBank.getAsBoolean()) {
+            endObservation(tick);
+            return true;
+        }
+        return false;
+    }
+
     private boolean tickSurfaceTravel(ClientPlayerEntity player, ClientWorld world, int tick) {
         if (descent != null && descent.isActivelyDescending()) return false;
         if (active == outdatedDrop) {
@@ -5543,13 +5568,8 @@ final class TaskRunner {
                 surfaceMacroHeadingSet = true;
             }
             if (land && caves != null) caves.resumeSurfaceScout(tick);
-            if (perception.observedLava().size() >= MIN_PORTAL_LAVA_SOURCES && portal != null
-                    && tick >= portalRetryAfterTick && portal.hasObservedLavaPoolSite(player, world)) {
-                survey.poolFound(true);
-                finishActive("completed", "found a castable lava pool during the overland survey", tick);
-                return true;
-            }
-            if (finishSurveyDistance(tick)) return true;
+            if (finishSurfaceSurvey(tick, land, () -> perception.observedLava().size() >= MIN_PORTAL_LAVA_SOURCES
+                    && portal != null && tick >= portalRetryAfterTick && portal.hasObservedLavaPoolSite(player, world))) return true;
             if (inspectCoveredBank(player, world, tick)) return true;
             if (surveyLavaRim(player, tick, underground)) return true;
             if (inspectSurfaceLava(player, tick, land)) return true;
@@ -7108,26 +7128,17 @@ final class TaskRunner {
             climbToSurface(player, world, currentTick, "climbing out to surface to explore");
             return;
         }
-        if (ResourceExpedition.measured(active) && expedition.reached() && player.isOnGround() && !player.isTouchingWater()
-                && !route.isMidBridge() && !route.isMidPillar() && !passageCommitted()) {
-            finishActive("completed", "requested distance reached: " + expedition.creditedBlocks()
-                + " net blocks; check observations for " + (journey ? active.target().substring(5) : active.target()), currentTick);
-            return;
-        }
-        if (resourceSearch() && expedition.needsWood() && player.isOnGround() && !player.isTouchingWater()
+        if (!TaskPolicy.lavaSurvey(active) && finishSurfaceSurvey(currentTick,
+                player.isOnGround() && !player.isTouchingWater(),
+                () -> portal != null && currentTick >= portalRetryAfterTick && portal.hasObservedLavaPoolSite(player, world))) return;
+        if (FieldWork.observation(active) && resourceSearch() && expedition.needsWood()
+                && player.isOnGround() && !player.isTouchingWater()
                 && expedition.foundWood(findImmediateReachableLog(player, world))) {
             finishActive("completed", "found a reachable trunk while scouting", currentTick);
             return;
         }
         if (surfaceScout && caves != null && caves.mode() != CaveExplorer.Mode.SURFACE_SCOUT) {
             caves.resumeSurfaceScout(currentTick);
-        }
-        if (!journey && !survey.pending() && surfaceScout && !(resourceSearch() && expedition.needsWood())
-                && portal != null && currentTick >= portalRetryAfterTick
-                && portal.hasObservedLavaPoolSite(player, world)) {
-            if (FieldWork.observation(active)) endObservation(currentTick);
-            else finishActive("completed", "spotted castable surface lava pool while scouting", currentTick);
-            return;
         }
         if (!survey.pending() && surfaceScout && onIslandLikely && islandConfinedTicks >= 160 && SafeDescent.countBoats(player) == 0) {
             islandConfinedTicks = 0;
@@ -12709,7 +12720,7 @@ final class TaskRunner {
         }
         if (active != null) {
             boolean observing = FieldWork.observation(active);
-            if (observing && "surface".equals(active.target()) && client.player != null)
+            if (observing && "surface".equals(active.target()) && client != null && client.player != null)
                 observation.endScout(client.player.getBlockPos());
             if (active.kind() == TaskKind.EYE) eyes.reset();
             if (active.kind() == TaskKind.ENGAGE) ranged.reset();

@@ -58,12 +58,87 @@ final class LavaSurveyOrdersTest {
         var seeks = (SeekProgress) field("seeks").get(actor);
         var travel = (TravelProgress) field("travelProgress").get(actor);
         seeks.admit(task, at(x), false);
+        field("expedition").set(actor, seeks.surface());
         if (TaskPolicy.lavaSurvey(task)) actor.requestSurfaceSurvey(task, at(x));
         field("activeTicks").setInt(actor, seeks.begin(task, travel, BlockPos.ofFloored(at(x)), ++tick));
     }
 
     private void walk(int from, int to) {
         for (int x = from; x <= to; x++) actor.recordSurveyStep(at(x), ++tick, true, 0);
+    }
+
+    private void scout(int from, int to) throws Exception {
+        var trip = (ResourceExpedition) field("expedition").get(actor);
+        for (int x = from; x <= to; x++) trip.observe(at(x), "plains", ++tick);
+    }
+
+    @Test void aKnownPoolSettlesOnlyTheLavaOrderAndADelayedReissueKeepsTheUnfinishedSurvey() throws Exception {
+        var bank = lava("bank", 64);
+        var outcrops = new Task("outcrops", EXPLORE, "surface", 96, null, true, "model");
+        send(false, bank, outcrops);
+        int basis = tick;
+        begin(dispatch(), 0);
+        assertTrue(actor.finishSurfaceSurvey(++tick, true, () -> true));
+        assertEquals("pool_found", actor.surfaceSurvey().phase());
+        begin(dispatch(), 0);
+        scout(0, 0);
+        assertFalse(actor.finishSurfaceSurvey(tick, true, () -> true));
+        assertSame(outcrops, actor.activeTask());
+        assertEquals(List.of("bank"), actor.recentReceipts().stream().map(TaskRunner.TaskReceipt::id).toList());
+        var again = new Task("reissue", EXPLORE, "surface", 96, null, true, "model");
+        var reply = actor.applyModelPlan(List.of(again), true, null, null, basis, tick);
+        assertEquals(new OrderLedger.Disposition(again.id(), "retained", outcrops.id(), ""),
+            reply.dispositions().getFirst());
+        assertSame(outcrops, actor.activeTask());
+        assertTrue(actor.queuedTasks().isEmpty());
+        scout(1, 95);
+        assertFalse(actor.finishSurfaceSurvey(tick, true, () -> fail("no bank search")));
+        scout(96, 96);
+        assertFalse(actor.finishSurfaceSurvey(tick, false, () -> true), "wait for landing");
+        assertTrue(actor.finishSurfaceSurvey(++tick, true, () -> true));
+        assertEquals(2, actor.executionReceipts().size());
+        assertEquals("completed", actor.recentReceipts().getLast().outcome());
+        assertEquals(again.id(), actor.recentReceipts().getLast().id());
+        assertTrue(actor.recentReceipts().getLast().detail().contains("96 net blocks"));
+    }
+
+    @Test void fieldSurveyKeepsItsNearbyPermissionAndOnlyCreditsItsOwnTravel() throws Exception {
+        actor.fieldWork.accept("field", false, List.of(
+            new FieldWork.Rule(FieldWork.When.IDLE, EXPLORE, "surface", 12),
+            new FieldWork.Rule(FieldWork.When.NEARBY, MINE_STONE, "stone", 8)));
+        var trip = actor.fieldWork.choose(true, true, BlockPos.ORIGIN, ++tick, t -> false, t -> t);
+        begin(trip, 0);
+        scout(0, 7);
+        assertFalse(actor.finishSurfaceSurvey(tick, true, () -> true));
+        assertTrue(FieldWork.travel(trip));
+        var stop = actor.fieldWork.choose(false, true, BlockPos.ORIGIN, ++tick, t -> false, t -> t);
+        assertEquals(MINE_STONE, stop.kind());
+        actor.fieldWork.interrupted(trip, stop);
+        @SuppressWarnings("unchecked") var queue = (java.util.Deque<Task>) field("queue").get(actor);
+        queue.addFirst(trip);
+        finish("replaced");
+        begin(stop, 7);
+        finish("completed");
+        assertSame(trip, actor.queuedTasks().getFirst());
+        begin(dispatch(), 21);
+        scout(21, 25);
+        assertFalse(actor.finishSurfaceSurvey(tick, true, () -> true));
+        scout(26, 26);
+        assertTrue(actor.finishSurfaceSurvey(++tick, true, () -> true));
+        assertEquals(trip.id(), actor.recentReceipts().getLast().id());
+        assertTrue(actor.recentReceipts().getLast().detail().contains("12 net blocks"));
+    }
+
+    @Test void anOpenSurveyKeepsLookingButAnUnassignedScoutCanStopAtTheKnownBank() throws Exception {
+        send(false, new Task("open", EXPLORE, "surface", 0, null, true, "model"));
+        begin(dispatch(), 0);
+        scout(0, 64);
+        assertFalse(actor.finishSurfaceSurvey(tick, true, () -> true));
+        finish("partial");
+        begin(new Task("look", EXPLORE, "surface", 12, null, true, "local"), 64);
+        assertTrue(actor.finishSurfaceSurvey(++tick, true, () -> true));
+        assertNull(actor.activeTask());
+        assertEquals(1, actor.recentReceipts().size(), "an idle look gives no distance receipt");
     }
 
     private void finish(String outcome) throws Exception {

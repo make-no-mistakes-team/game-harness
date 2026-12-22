@@ -26,7 +26,7 @@ function exactInteger(part: string): boolean {
  * tokens too, comparing decoded keys at each depth, including escaped ones.
  * The gameplay protocol uses only bounded integers for numbers.
  */
-function strictRecord(text: unknown, argumentsOnly = false): JsonRecord {
+export function strictRecord(text: unknown, argumentsOnly = false): JsonRecord {
   requireValid(typeof text === "string" && Buffer.byteLength(text) <= (argumentsOnly ? MAX_ARGUMENT_BYTES : MAX_FRAME_BYTES));
   const parsed: unknown = JSON.parse(text);
   requireValid(isRecord(parsed));

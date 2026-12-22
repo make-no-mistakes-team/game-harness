@@ -1,7 +1,7 @@
 import { isDeepStrictEqual } from "node:util";
-import type { AssistantMessage, Context, ToolCall } from "@oh-my-pi/pi-ai";
+import type { AssistantMessage, Context, Message, ToolCall } from "@oh-my-pi/pi-ai";
 import { encodeResponsesToolResultOutput } from "@oh-my-pi/pi-ai/providers/openai-shared";
-import { getOpenAIResponsesHistoryPayload, normalizeSystemPrompts,
+import { createOpenAIResponsesHistoryPayload, getOpenAIResponsesHistoryPayload, normalizeSystemPrompts,
   sanitizeOpenAIResponsesAssistantHistoryItemsForReplay } from "@oh-my-pi/pi-ai/utils";
 import { isRecord } from "@oh-my-pi/pi-utils";
 import { z } from "zod";
@@ -17,10 +17,59 @@ const verified = new WeakMap<AssistantMessage, {
   call: NativeCall;
   fingerprint: number | bigint;
   at: number;
+  origin?: symbol;
 }>();
 
+// A compacted prefix is a private capability. The marker contains no
+// provider data. Its native item exists only in this session's volatile map.
+const prefixes = new WeakMap<Message, {
+  session: Session;
+  item: { type: "compaction"; encrypted_content: string };
+  instructions: string;
+  origin: symbol;
+  inherited: WeakMap<Message, number>;
+  ids: Set<string>;
+}>();
+
+function prefix(context: Context) {
+  return context.messages.length ? prefixes.get(context.messages[0]!) : undefined;
+}
+
+export function prefixEstimate(context: Context): number {
+  const first = prefix(context);
+  return first ? Buffer.byteLength(JSON.stringify(first.item)) : 0;
+}
+
+/** Materialize the native item only at the SDK boundary, after completeHistory. */
+export function transportContext(session: Session, context: Context): Context {
+  const first = prefix(context);
+  if (!first) return context;
+  if (first.session !== session || session.signal.aborted) throw new Error("Inactive conversation prefix");
+  return { ...context, messages: [{
+    role: "user", content: "", timestamp: context.messages[0]!.timestamp,
+    providerPayload: createOpenAIResponsesHistoryPayload(session.model.provider, [first.item]),
+  }, ...context.messages.slice(1)] };
+}
+
+/** Only rebase the already checked suffix. Keep the original chain valid
+ * until the host decides to switch, without widening any other message. */
+export function compactedMessages(
+  session: Session, context: Context, cut: number, encrypted: string,
+): Message[] {
+  const marker: Message = Object.freeze({ role: "user", content: "", timestamp: Date.now() });
+  const messages = [marker, ...context.messages.slice(cut)];
+  const inherited = new WeakMap<Message, number>();
+  messages.forEach((m, i) => { if (m.role === "assistant") inherited.set(m, i); });
+  prefixes.set(marker, {
+    session, item: { type: "compaction", encrypted_content: encrypted },
+    instructions: JSON.stringify(context.systemPrompt ?? []), origin: Symbol(), inherited,
+    ids: priorCallIds({ messages: context.messages.slice(0, cut) }),
+  });
+  return messages;
+}
+
 function priorCallIds(context: Context): Set<string> {
-  const ids = new Set<string>();
+  const ids = new Set(prefix(context)?.ids);
   for (const msg of context.messages) {
     if (msg.role !== "assistant") continue;
     const call = verified.get(msg)?.call;
@@ -52,16 +101,19 @@ export function authorizeCall(
   if (!parsed.success || !isDeepStrictEqual(parsed.data, call.arguments)) return;
   const replay = sanitizeOpenAIResponsesAssistantHistoryItemsForReplay(payload.items, { keepItemStatus: true });
   if (!replay || replay.length !== payload.items.length || !matchesNativeItem(call, replay[position], true)) return;
-  verified.set(message, { session, call, fingerprint: Bun.hash(JSON.stringify(message)), at: context.messages.length });
+  verified.set(message, { session, call, fingerprint: Bun.hash(JSON.stringify(message)),
+    at: context.messages.length, origin: prefix(context)?.origin });
   return block[0];
 }
 
 /** The SDK repairs orphan results, silently drops duplicates and can insert
  * interruption output. Refuse all of those before entering the converter. */
 export function completeHistory(session: Session, context: Context): boolean {
-  const ids = new Set<string>();
+  const first = prefix(context);
+  if (first && (first.session !== session || first.instructions !== JSON.stringify(context.systemPrompt ?? []))) return false;
+  const ids = new Set(first?.ids);
   if (!context.tools?.length || new Set(context.tools.map(t => t.name)).size !== context.tools.length) return false;
-  for (let i = 0; i < context.messages.length; ++i) {
+  for (let i = first ? 1 : 0; i < context.messages.length; ++i) {
     const msg = context.messages[i]!;
     if (msg.role === "user" || msg.role === "developer") {
       if ("providerPayload" in msg || typeof msg.content !== "string" || !msg.content.trim()) return false;
@@ -69,7 +121,8 @@ export function completeHistory(session: Session, context: Context): boolean {
     }
     if (msg.role !== "assistant") return false;
     const active = verified.get(msg);
-    if (!active || active.session !== session || i !== active.at || active.fingerprint !== Bun.hash(JSON.stringify(msg))) return false;
+    if (!active || active.session !== session || active.fingerprint !== Bun.hash(JSON.stringify(msg))) return false;
+    if (active.origin === first?.origin ? active.at !== i : first?.inherited.get(msg) !== i) return false;
     const { call } = active;
     const result = context.messages[++i];
     if (ids.has(call.callId) || result?.role !== "toolResult" || result.toolCallId !== call.id ||
@@ -81,10 +134,10 @@ export function completeHistory(session: Session, context: Context): boolean {
 }
 
 /** Check the final serialized input, including pairing after the SDK's ID transform. */
-export function validPayload(session: Session, context: Context, body: unknown): boolean {
+export function validPayload(session: Session, context: Context, body: unknown, compaction = false): boolean {
   if (!isRecord(body) || body.model !== (session.model.requestModelId ?? session.model.id) ||
       body.stream !== true || body.store !== false || body.previous_response_id !== undefined ||
-      body.prompt_cache_key !== undefined || body.tool_choice !== "required" ||
+      body.prompt_cache_key !== undefined || body.tool_choice !== (compaction ? undefined : "required") ||
       (isRecord(body.reasoning) ? body.reasoning.effort : undefined) !== session.thinkingLevel ||
       !Array.isArray(body.tools) || !Array.isArray(body.input) ||
       !isDeepStrictEqual(body.tools.map(t => t.type === "function" ? t.name : undefined), context.tools?.map(t => t.name))) return false;
@@ -100,7 +153,10 @@ export function validPayload(session: Session, context: Context, body: unknown):
   };
   if (developer.some(text => !textItem("developer", text))) return false;
   for (const msg of context.messages) {
-    if (msg.role === "assistant") {
+    const compact = prefixes.get(msg);
+    if (compact) {
+      if (compact.session !== session || !isDeepStrictEqual(input[i++], compact.item)) return false;
+    } else if (msg.role === "assistant") {
       const active = verified.get(msg);
       const payload = getOpenAIResponsesHistoryPayload(msg.providerPayload, session.model.provider);
       if (!active || !payload?.dt) return false;
@@ -115,5 +171,6 @@ export function validPayload(session: Session, context: Context, body: unknown):
           item.output !== encodeResponsesToolResultOutput(msg, session.model, false).output) return false;
     } else if (typeof msg.content !== "string" || !textItem(msg.role, msg.content)) return false;
   }
+  if (compaction && !isDeepStrictEqual(input[i++], { type: "compaction_trigger" })) return false;
   return i === input.length;
 }

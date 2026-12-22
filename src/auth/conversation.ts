@@ -6,7 +6,7 @@ import { Tokenizer } from "@oh-my-pi/pi-agent-core/tokenizer";
 import type { ContextLimits } from "../shared/auth-types.ts";
 import { CODEX_WIRE_VERSION } from "./catalog.ts";
 import { inspectResponse, type NativeResponse } from "./native-tools.ts";
-import { authorizeCall, completeHistory, validPayload } from "./replay.ts";
+import { authorizeCall, completeHistory, prefixEstimate, transportContext, validPayload } from "./replay.ts";
 import type { SelectedAccountInferenceSession } from "./session.ts";
 import { normalizeUsage, type InferenceUsage } from "./usage.ts";
 
@@ -50,7 +50,7 @@ export function conversationLimits(session: Session): ContextLimits {
 export function measureConversation(context: Context, session?: Session): number {
   const tokenizer = new Tokenizer(session?.model);
   const count = (value: unknown) => tokenizer.countTokens(JSON.stringify(value), "strict");
-  let tokens = 256 + count([context.systemPrompt, context.tools]);
+  let tokens = 256 + count([context.systemPrompt, context.tools]) + prefixEstimate(context);
   for (const msg of context.messages) {
     tokens += 32;
     if (msg.role !== "assistant") {
@@ -67,7 +67,8 @@ export function measureConversation(context: Context, session?: Session): number
   return Math.ceil(tokens * 1.1);
 }
 
-function accessFailure(message: AssistantMessage): InferenceMetadata["accessFailure"] {
+export function accessFailure(message: Pick<AssistantMessage, "errorStatus" | "errorClassificationMessage" | "errorMessage">):
+    InferenceMetadata["accessFailure"] {
   const status = message.errorStatus;
   const text = [message.errorClassificationMessage, message.errorMessage].filter(Boolean).join(" ");
   if (AIError.isUsageLimitOutcome(status, text)) return "quota";
@@ -129,7 +130,7 @@ export async function inferConversation(
   let thinking = false;
   let first = true;
   try {
-    const stream = await streamFn(model, context, {
+    const stream = await streamFn(model, transportContext(session, context), {
       apiKey: session.getApiKey(model), sessionId: session.sessionId, signal,
       reasoning: session.thinkingLevel, hideThinkingSummary: options.hideThinkingSummary,
       toolChoice: "required", cacheRetention: "none", fetch: native ? inspectFetch : undefined,

@@ -31,6 +31,7 @@ import {
 import type { AuthWorkerMessage } from "./protocol.ts";
 import { authWorkerEnvironment } from "./network.ts";
 import { discoverAccountModels, type AccountModel } from "./catalog.ts";
+import { bindCompaction } from "./compaction.ts";
 import { accountCodexStream, assertSingleDispatchEnvironment, singleDispatchCodexStream } from "./inference.ts";
 import { assertPrivateTransport } from "./privacy.ts";
 import type { InferenceSessionConsumer, SelectedAccountInferenceSession } from "./session.ts";
@@ -477,7 +478,7 @@ export class AuthManager {
         },
       });
     };
-    return Object.freeze({
+    const session: SelectedAccountInferenceSession = Object.freeze({
       sessionId,
       model: selectedModel,
       contextLimits: limits,
@@ -526,6 +527,9 @@ export class AuthManager {
       cancel: () => this.#cancelSession(scope),
       close: () => this.#closeSession(scope),
     });
+    if (accountId && this.#singleInferenceDispatch)
+      bindCompaction(session, model, accountId, () => assertCurrent(selectedModel), operation => this.#track(operation, scope));
+    return session;
   }
 
   async createAgent(options: {

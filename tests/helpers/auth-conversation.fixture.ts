@@ -8,6 +8,7 @@ import { isBunTestRuntime } from "@oh-my-pi/pi-utils";
 import { AuthManager } from "../../src/auth/manager.ts";
 import { CODEX_WIRE_VERSION } from "../../src/auth/catalog.ts";
 import { conversationLimits, inferConversation, measureConversation } from "../../src/auth/conversation.ts";
+import { compactConversation, rebaseCompaction, supportsNativeCompaction } from "../../src/auth/compaction.ts";
 
 // Run as a normal Bun process in the test's private directory. The SDK
 // suppresses its error dumps under bun:test, masking privacy regressions.
@@ -237,6 +238,167 @@ if (Bun.env.EXPECT_DEBUG === "1") {
     // Same call_id with a different item ID would collide on the next POST.
     next = () => new Response(encode(frames({ ...validCall, name: "submit", id: "fc_later" })));
     assert.equal((await inferConversation(wrapped, replay, { signal })).refusal, "invalid_tool");
+
+    assert.ok(supportsNativeCompaction(session));
+    assert.ok(!supportsNativeCompaction(wrapped));
+    assert.equal((await compactConversation(wrapped, replay, { signal })).refusal, "unsupported");
+    assert.equal((await compactConversation(session, context, { signal })).refusal, "invalid_history");
+    const sse = (values: unknown[]) => new Response(encode(values), { headers: { "content-type": "text/event-stream" } });
+    const opaque = { type: "compaction", id: "cmp_1", encrypted_content: "private-" + canary };
+    const compaction = [
+      { type: "response.created", response: { id: "resp_compact", status: "in_progress" } },
+      { type: "response.output_item.added", output_index: 0, item: { type: "compaction", id: opaque.id } },
+      { type: "response.output_item.done", output_index: 0, item: opaque },
+      { type: "response.completed", response: { id: "resp_compact", status: "completed", output: [opaque], usage } },
+    ];
+    const progress = { type: "response.compaction.compacting", output_index: 0 };
+    const streamed = [
+      { type: "response.created", response: { id: "resp_compact", status: "in_progress", model: modelId,
+        reasoning: { effort: "max" } } },
+      { type: "response.in_progress", response: { id: "resp_compact", status: "in_progress" } },
+      { type: "response.output_item.added", output_index: 0, item: { ...opaque, encrypted_content: "" } },
+      progress, { type: "response.metadata", headers: {} }, compaction[2]!,
+      { type: "response.completed", response: { id: "resp_compact", status: "completed", model: modelId,
+        reasoning: { effort: "max" }, output: [opaque], usage } },
+    ];
+    const exchange = async (input: Context, id: string): Promise<Context> => {
+      next = () => sse(frames({ ...validCall, id: "fc_" + id, call_id: "call_" + id }));
+      const step = await inferConversation(session, input, { signal });
+      assert.equal(step.refusal, undefined);
+      return { ...input, messages: [...input.messages, step.message, {
+        role: "toolResult", toolCallId: step.call.id, toolName: step.call.name,
+        content: [{ type: "text", text: "result " + id }], isError: false, timestamp: Date.now(),
+      }] };
+    };
+    const observe = (input: Context): Context => ({ ...input, messages: [...input.messages, {
+      role: "user", timestamp: Date.now(), content: "new evidence",
+    }] });
+    const snapshot = await exchange(context, "snapshot");
+    const gate = Promise.withResolvers<ReadableStreamDefaultController<Uint8Array>>();
+    next = () => new Response(new ReadableStream({ start(c) { gate.resolve(c); } }));
+    const compacting = compactConversation(session, snapshot, { signal });
+    const opened = await Promise.race([gate.promise, compacting.then(r => { throw new Error("Early refusal " + r.refusal); })]);
+    const request = bodies.at(-1)!;
+    assert.equal(request.model, modelId);
+    assert.equal(request.store, false);
+    assert.equal(request.stream, true);
+    assert.equal((request.reasoning as { effort: string }).effort, "max");
+    const old = request.input as Record<string, unknown>[];
+    assert.equal(old.at(-2)?.call_id, "call_snapshot");
+    assert.equal(old.at(-2)?.output, "result snapshot");
+    assert.deepEqual(old.at(-1), { type: "compaction_trigger" });
+
+    // Nothing in the model path waits for the optional stream.
+    const current = await exchange(observe(snapshot), "suffix");
+    const typed = streamed.map(event => "event: " + event.type + "\n" + encode([event])).join("");
+    opened.enqueue(new TextEncoder().encode(typed + "data: [DONE]\n\n"));
+    opened.close();
+    const compact = await compacting;
+    assert.equal(compact.refusal, undefined);
+    assert.equal(compact.dispatched, true);
+    assert.equal(compact.usage.total, 159);
+    assert.ok(!JSON.stringify(compact).includes(canary));
+    assert.ok(compact.prefixEstimate && compact.prefixEstimate > opaque.encrypted_content.length);
+    assert.equal(rebaseCompaction(session, { ...compact }, current), undefined);
+    assert.equal(rebaseCompaction(session, compact, { ...current, systemPrompt: ["changed"] }), undefined);
+    assert.equal(rebaseCompaction(session, compact, observe(current)), undefined);
+    const rebased = rebaseCompaction(session, compact, current);
+    assert.ok(rebased);
+    assert.equal(rebaseCompaction(session, compact, current), undefined);
+    assert.equal(rebased.length, 4);
+    assert.strictEqual(rebased[2], current.messages.at(-2));
+    assert.ok(!JSON.stringify(rebased[0]).includes(canary));
+    const after = await exchange(observe({ ...current, messages: rebased }), "after");
+    const replayInput = bodies.at(-1)?.input as Record<string, unknown>[];
+    assert.deepEqual(replayInput[1], { type: "compaction", encrypted_content: opaque.encrypted_content });
+    assert.equal(replayInput.some(item => item.call_id === "call_snapshot"), false);
+    assert.equal(replayInput[4]?.call_id, "call_suffix");
+    assert.equal(replayInput[5]?.output, "result suffix");
+    next = () => sse(compaction);
+    const again = await compactConversation(session, after, { signal });
+    assert.equal(again.refusal, undefined);
+    assert.equal(rebaseCompaction(session, again, after)?.length, 1);
+    assert.equal((await inferConversation(session, observe({ ...current, messages: rebased.slice(1) }), { signal })).refusal, "invalid_history");
+
+    for (const sequence of [
+      streamed.map(f => f === progress ? { ...progress, output_index: 1 } : f),
+      [progress, ...compaction], [...compaction, progress], streamed.slice(0, -1),
+      compaction.slice(0, -1), [...compaction, failed], [...compaction.slice(0, 3), incomplete],
+      [...compaction.slice(0, 3), ...compaction.slice(2)], [...compaction.slice(0, 2), ...frames().slice(3)],
+      compaction.map(f => f.type === "response.completed" ? { ...f, response: { ...f.response, status: "failed" } } : f),
+      compaction.map(f => f.type === "response.completed" ? { ...f, response: { ...f.response, model: "different" } } : f),
+      compaction.map(f => f.type === "response.completed" ? { ...f, response: { ...f.response, reasoning: { effort: "low" } } } : f),
+      compaction.map(f => f.type === "response.completed" ? { ...f, response: { ...f.response, output: [validCall] } } : f),
+      compaction.map(f => f.type === "response.output_item.done" ? { ...f, item: { ...opaque, encrypted_content: "" } } : f),
+    ]) {
+      const before: number = requests;
+      next = () => sse(sequence);
+      const refusal = await compactConversation(session, snapshot, { signal });
+      assert.equal(requests, before + 1);
+      assert.ok(refusal.refusal);
+      assert.equal(rebaseCompaction(session, refusal, current), undefined);
+      assert.ok(!JSON.stringify(refusal).includes(canary));
+    }
+
+    for (const status of [307, 400, 413, 401, 429, 503]) {
+      const before: number = requests;
+      next = () => Response.json({ error: {
+        code: status === 429 ? "usage_limit_reached" : "invalid_request", message: "private-error-" + canary,
+      } }, { status });
+      const refusal = await compactConversation(session, snapshot, { signal });
+      assert.equal(requests, before + 1);
+      assert.equal(refusal.httpStatus, status);
+      assert.equal(refusal.refusal, "provider");
+      assert.equal(refusal.accessFailure, status === 401 ? "authorization" : status === 429 ? "quota" : undefined);
+      assert.ok(!JSON.stringify(refusal).includes(canary));
+    }
+
+    const withheld = requests;
+    Bun.env.PI_REQ_DEBUG = "1";
+    try { assert.equal((await compactConversation(session, snapshot, { signal })).dispatched, false); }
+    finally { delete Bun.env.PI_REQ_DEBUG; }
+    assert.equal(requests, withheld);
+
+    const late = new AbortController();
+    const seen = Promise.withResolvers<void>();
+    let closed = false;
+    next = () => new Response(new ReadableStream({
+      start(controller) { controller.enqueue(new TextEncoder().encode(encode(compaction.slice(0, -1)))); },
+      cancel() { closed = true; },
+    }));
+    const waiting = compactConversation(session, snapshot, { signal: late.signal, onFirstEvent: () => seen.resolve() });
+    await seen.promise;
+    late.abort();
+    assert.equal((await waiting).refusal, "aborted");
+    assert.equal(closed, true);
+
+    // A snapshot can change while a response is in flight. A stale proof
+    // cannot become an authority to discard the original evidence.
+    const change = await exchange(context, "change");
+    const delayed = Promise.withResolvers<ReadableStreamDefaultController<Uint8Array>>();
+    next = () => new Response(new ReadableStream({ start(c) { delayed.resolve(c); } }));
+    const stale = compactConversation(session, change, { signal });
+    const body = await delayed.promise;
+    const last = change.messages.at(-1)!;
+    assert.ok(last.role === "toolResult");
+    last.content = [{ type: "text", text: "changed result" }];
+    body.enqueue(new TextEncoder().encode(encode(compaction)));
+    body.close();
+    assert.equal((await stale).refusal, "invalid_history");
+
+    const started = Promise.withResolvers<void>();
+    let drained = false;
+    next = () => new Response(new ReadableStream({
+      start(controller) { controller.enqueue(new TextEncoder().encode(encode(compaction.slice(0, -1)))); },
+      cancel() { drained = true; },
+    }));
+    const refreshing = compactConversation(session, snapshot, { signal, onFirstEvent: () => started.resolve() });
+    await started.promise;
+    await auth.refreshModels();
+    assert.equal(drained, true);
+    assert.equal((await refreshing).refusal, "aborted");
+    assert.equal(supportsNativeCompaction(session), false);
+    assert.equal(rebaseCompaction(session, compact, current), undefined);
 
     // Revocation drains a running provider and its independent SSE reader.
     for (const phase of ["headers", "stream"]) {

@@ -12,6 +12,7 @@ final class Worksites {
     record Access(Cell stance,Cell screen,Point aim,int obscured,double cost) {}
     private record Pair(Cell stance,Cell target) {}
     private final Map<Pair,Integer> failed=new HashMap<>();
+    private final Map<Cell,Integer> deferred=new HashMap<>();
     private final Map<Cell,Access> quoted=new HashMap<>();
     private List<Cell> stands;
     private Scene scene;
@@ -20,7 +21,10 @@ final class Worksites {
 
     void begin(Scene s,Function<Cell,Scene.Voxel> read,ToDoubleFunction<Cell> danger) {
         if(scene!=null && (scene.life()!=s.life() || scene.visit()!=s.visit()
-                || !scene.dimension().equals(s.dimension())))failed.clear();
+                || !scene.dimension().equals(s.dimension()))) {
+            failed.clear();deferred.clear();
+        }
+        deferred.values().removeIf(t->t<=s.tick());
         scene=s;
         failed.values().removeIf(t->t<=s.tick());
         this.read=read;
@@ -32,6 +36,15 @@ final class Worksites {
     void reject(Cell stance, Cell target) {
         failed.put(new Pair(stance,target),scene.tick()+140);
         quoted.remove(target);
+    }
+
+    void defer(Cell at,int tick) {
+        if(at!=null)deferred.put(at,tick+320);
+    }
+
+    boolean investigate(Cell target) {
+        for(var p:deferred.keySet())if(p.distance(target)<=4)return false;
+        return true;
     }
 
     Access get(Cell target) { return quoted.get(target); }
@@ -73,6 +86,13 @@ final class Worksites {
         };
     }
 
+    static boolean canClearFor(Scene.Voxel target,Scene.Voxel screen) {
+        if(removableScreen(screen))return true;
+        if(target==null || screen==null || !Outcrops.rock(target.id()))return false;
+        if(GroundCheck.soil(screen))return true;
+        return target.id().endsWith("_ore") && Deliberation.source("stone",screen.id());
+    }
+
     static Access price(Function<Cell,Scene.Voxel> read,Cell feet,Point eye,Cell target,double walk) {
         if(feet.down().equals(target))return null;
         // Test a near interior point first. A player can reach a face
@@ -100,7 +120,7 @@ final class Worksites {
                 var block=read.apply(cell);
                 if(block==null) {missing++;return true;}
                 if(block.surface()==Scene.Surface.AIR || block.id().equals("contact_air"))return true;
-                if(!removableScreen(block) || cell.equals(feet.down()) || ++cuts>2)return false;
+                if(!canClearFor(read.apply(target),block) || cell.equals(feet.down()) || ++cuts>2)return false;
                 if(first==null)first=cell;
                 return true;
             }

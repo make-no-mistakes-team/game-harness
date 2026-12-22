@@ -85,6 +85,24 @@ class WorksitesTest {
         }
     }
 
+    @Test void aDeclinedApproachDoesNotRetireANewlyReachableFaceOrDemandATunnel() {
+        var scene=view(strip(4),1);
+        var sites=new Worksites();
+        var facts=strip(4);
+        var target=AT.plus(0,1,3);
+        facts.put(target,STONE);
+        sites.begin(scene,facts::get,p->0);
+        sites.defer(target,1);
+        assertFalse(sites.investigate(target));
+        assertFalse(sites.investigate(target.up()));
+        assertTrue(sites.investigate(target.plus(10,0,0)));
+        assertNotNull(sites.quote(target,true));
+        assertTrue(Worksites.canClearFor(STONE,new Scene.Voxel("dirt",Scene.Surface.SOLID,1)));
+        assertFalse(Worksites.canClearFor(STONE,STONE));
+        assertTrue(Worksites.canClearFor(new Scene.Voxel("iron_ore",Scene.Surface.SOLID,1),STONE));
+        assertFalse(Worksites.canClearFor(WOOD,STONE));
+    }
+
     @Test void routeToAReachableFaceBeforeALeadAcrossAVoid() {
         var facts=strip(11);
         facts.put(AT.plus(0,1,11),WOOD);

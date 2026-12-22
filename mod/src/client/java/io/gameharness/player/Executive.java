@@ -301,6 +301,7 @@ public final class Executive implements AutoCloseable {
     }
 
     private void refuse(Scene s,Deliberation.Option item,String reason) {
+        if(item.verb().equals("approach"))planner.sites.defer(lead!=null ? lead:item.at(),s.tick());
         rejected.add(item.verb()+" "+reason);
         failures.put(item.id(),new Failure(s.tick()+40,reason));
         current="";clearRoute();
@@ -455,9 +456,11 @@ public final class Executive implements AutoCloseable {
                             evaluated=-100;blocked="no clear ray from stance";return null;
                         }
                         if(live.screen()!=null) {
-                            if(!policy.permits("mine") || !safeToCut(face,s) || !Worksites.removableScreen(memory.geometry(face)))
+                            var screen=memory.geometry(face);
+                            if(!policy.permits("mine") || !safeToCut(face,s) || !Worksites.canClearFor(block,screen))
                                 return null;
-                            return decision(new Frame(null,false,false,brace,face.center(),INTERACT,MINE,null,face,-1),
+                            var implement=Deliberation.source("stone",screen.id()) ? Deliberation.pick(s,screen.id()):null;
+                            return decision(new Frame(null,false,false,brace,face.center(),INTERACT,MINE,implement,face,-1),
                                 "clear","open sight to "+item.subject(),face,"",null);
                         }
                     }

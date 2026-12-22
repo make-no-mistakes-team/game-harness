@@ -251,20 +251,27 @@ final class Deliberation {
             if(site.equals(s.feet().down()))continue;
             var state=memory.read(site);
             if(state==null)continue;
-            if(direction==null) direction=site;
             var approach=memory.lastSeen(site)<0 ? null : sites.quote(site,p.permits("travel"));
             boolean contact=site.equals(s.hit());
             if(!contact && approach==null) {
-                if(lead==null)lead=site;
+                if(lead==null && sites.investigate(site))lead=site;
                 continue;
             }
             accessible=true;
             double cost=contact ? 0 : approach.cost();
+            // The nearest cut is often over a hollow or a flowing stream.
+            // Prefer a drop inside pickup reach on our current terrace.
+            var floor=memory.geometry(site.down());
+            if(floor!=null && (floor.clear() || floor.surface()==Scene.Surface.WATER))cost+=4;
+            if(site.y()<s.feet().y()-1)cost+=4;
+            if(!contact && approach.stance().horizontal(site)>2.25)cost+=4;
+            if(direction==null)direction=site;
             add("mine",state.id(),site,-1,"obtain "+subject+" for "+item,
                 value+8*p.bias("mine")+(contact?5:0)-cost);
         }
+        if(lead!=null && direction==null)direction=lead;
         if(lead==null && !accessible && p.permits("travel") && switch(subject) {
-                case "raw_iron","raw_gold","coal","diamond" -> true;
+                case "raw_iron","raw_gold","coal","diamond","stone","cobblestone" -> true;
                 default -> false;
             }) {
             var outcrop=rock.choose(s,memory,subject);
@@ -273,7 +280,8 @@ final class Deliberation {
                 add("inspect",subject,outcrop,-1,"inspect the exposed rock around an opening",value-9);
             }
         }
-        if(!accessible && (subject.equals("stone") || subject.equals("cobblestone"))) {
+        if(!accessible && (lead==null || lead.horizontal(s.feet())>28) &&
+                (subject.equals("stone") || subject.equals("cobblestone"))) {
             var edge=ground.offer(s,p,memory::geometry);
             if(edge!=null && ids.add("inspect-stone-soil"))ready.add(new Option(
                 "inspect-stone-soil","inspect","stone",edge,-1,"sample a shallow bank for rock",value-3));

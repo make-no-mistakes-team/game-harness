@@ -47,7 +47,7 @@ final class RouteExecutor {
     private int blocksBrokenCount;
     private Motor.PlacementHit bridgeHit;
     private Pathfinder.Step checkedBuild;
-    private boolean optionalCrossing;
+    private Iterable<TaskRunner.Task> crossingOrders;
 
     RouteExecutor(MinecraftClient client, Motor motor, Perception perception) {
         this.client = client;
@@ -107,7 +107,7 @@ final class RouteExecutor {
     }
 
     void setPlan(Pathfinder.Plan newPlan) {
-        optionalCrossing = false;
+        crossingOrders = null;
         updateCutProgress();
         lighting.release();
         pendingCut = null;
@@ -121,8 +121,17 @@ final class RouteExecutor {
     }
 
     void setSurfacePlan(Pathfinder.Plan path, boolean emergency) {
+        setSurfacePlan(path, emergency, List.of());
+    }
+
+    void setSurfacePlan(Pathfinder.Plan path, boolean emergency, Iterable<TaskRunner.Task> pending) {
         setPlan(path);
-        optionalCrossing = !emergency;
+        crossingOrders = emergency ? null : pending;
+    }
+
+    // Work can be appended or completed while we walk toward the first placement.
+    SurfaceCrossing.Supply crossingSupply(net.minecraft.inventory.Inventory pack) {
+        return crossingOrders == null ? null : SurfaceCrossing.supply(pack, false, crossingOrders);
     }
 
     // Give the planner one chance to skirt newly witnessed danger. The
@@ -136,6 +145,7 @@ final class RouteExecutor {
     }
 
     void clear() {
+        crossingOrders = null;
         lighting.release();
         pendingCut = null;
         bridgeHit = null;
@@ -417,7 +427,7 @@ final class RouteExecutor {
                     }
                     continue;
                 }
-                var stock = optionalCrossing ? SurfaceCrossing.supply(player.getInventory(), false) : null;
+                var stock = crossingSupply(player.getInventory());
                 if (stock != null && (stock.equipped() < remainingPlacements()
                         || !SurfaceCrossing.fundedRoute(plan, perception))) {
                     clear();

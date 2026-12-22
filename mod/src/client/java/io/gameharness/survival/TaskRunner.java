@@ -216,7 +216,7 @@ final class TaskRunner {
     private Pathfinder.Plan passagePlan;
     private BlockPos rimProbe;
     private boolean rimAbove;
-    private int nextRimProbe, nextPassageTick, nextBlockSwap;
+    private int nextRimProbe, nextPassageTick, nextBlockSwap, nextCanopyCheck;
     private final TravelProgress travelProgress = new TravelProgress();
     private HuntPursuit hunt = new HuntPursuit();
     private Identifier preyDimension;
@@ -4747,8 +4747,7 @@ final class TaskRunner {
                     }
                 }
             } else if (player.getHealth() > 6 || Math.abs(pos.getY() - player.getBlockY()) <= 2) {
-                var st = navigateToward(player, Pathfinder.Goal.interactReach(pos, 3.0),
-                    Pathfinder.Options.travel(scaffoldCount(player), player.getHealth() > 10f), tick);
+                var st = approachSupply(player, world, Pathfinder.Goal.interactReach(pos, 3.0), tick, false);
                 statusText = "approaching ripe food";
                 if (st == RouteExecutor.Status.RUNNING || st == RouteExecutor.Status.COMPLETE
                         && handleOccludedTargetComplete(player, world, pos, false, "clearing view to ripe food")) return true;
@@ -6682,8 +6681,7 @@ final class TaskRunner {
                 }
                 return;
             }
-            Pathfinder.Options opts = Pathfinder.Options.mining(scaffoldCount(player), player.getHealth() > 10f, true);
-            RouteExecutor.Status st = navigateToward(player, Pathfinder.Goal.interactReach(activeTargetBlock, 3.3), opts, currentTick);
+            var st = approachSupply(player, world, Pathfinder.Goal.interactReach(activeTargetBlock, 3.3), currentTick, true);
             statusText = "approaching gravel for flint";
             if (st == RouteExecutor.Status.COMPLETE) {
                 if (!handleOccludedTargetComplete(player, world, activeTargetBlock, true, "clearing view to gravel")) {
@@ -9925,6 +9923,19 @@ final class TaskRunner {
         return true;
     }
 
+    private RouteExecutor.Status approachSupply(ClientPlayerEntity player, ClientWorld world, Pathfinder.Goal goal,
+                                               int tick, boolean gravel) {
+        var feet = player.getBlockPos();
+        boolean healthy = player.getHealth() > 10;
+        if (world.getRegistryKey() != World.OVERWORLD || CaveExplorer.isInsideNaturalCave(feet.getY(),
+                world.getLightLevel(net.minecraft.world.LightType.SKY, feet), hasRockRoofAbove(world, feet))) {
+            return navigateToward(player, goal, gravel ? Pathfinder.Options.mining(scaffoldCount(player), healthy, true)
+                : Pathfinder.Options.travel(scaffoldCount(player), healthy), tick);
+        }
+        int blocks = route.hasPlan() ? 0 : SurfaceCrossing.supply(player.getInventory(), false, queue).equipped();
+        return navigateToward(player, goal, Pathfinder.Options.travel(blocks, healthy), tick, null, true);
+    }
+
     private RouteExecutor.Status navigateToward(ClientPlayerEntity player, Pathfinder.Goal navGoal,
                                                 Pathfinder.Options opts, int currentTick) {
         return navigateToward(player, navGoal, opts, currentTick, null);
@@ -9932,13 +9943,21 @@ final class TaskRunner {
 
     private RouteExecutor.Status navigateToward(ClientPlayerEntity player, Pathfinder.Goal navGoal,
                                                Pathfinder.Options opts, int currentTick, WaypointTools tools) {
+        return navigateToward(player, navGoal, opts, currentTick, tools, false);
+    }
+
+    private RouteExecutor.Status navigateToward(ClientPlayerEntity player, Pathfinder.Goal navGoal,
+                                               Pathfinder.Options opts, int currentTick, WaypointTools tools,
+                                               boolean surfaceSupply) {
         if (!route.hasPlan()) {
             if (replanCooldown > 0) return RouteExecutor.Status.RUNNING;
             Pathfinder.Options effectiveOpts = opts.allowTerrainDigging() && opts.preferStairDx() == 0 && opts.preferStairDz() == 0
                 ? opts.withStairHint(route.stairHintDx(currentTick), route.stairHintDz(currentTick))
                 : opts;
             var feet = travelFeet(player);
-            Pathfinder.Plan plan = pathfinder.search(perception, player, feet, navGoal, effectiveOpts);
+            Pathfinder.Plan plan = surfaceSupply
+                ? ForestTravel.approach(pathfinder, perception, player, feet, navGoal, effectiveOpts)
+                : pathfinder.search(perception, player, feet, navGoal, effectiveOpts);
             if (plan.isEmpty()) {
                 if (plan.complete()) return RouteExecutor.Status.COMPLETE;
                 if (tools != null && effectiveOpts.allowHypotheses() && !effectiveOpts.allowBareHandedRock()
@@ -9954,7 +9973,8 @@ final class TaskRunner {
             }
             replanCooldown = 6;
             consecutivePlanFailures = 0;
-            route.setPlan(plan);
+            if (surfaceSupply) route.setSurfacePlan(plan, false, queue);
+            else route.setPlan(plan);
         }
         RouteExecutor.Status st = route.tick(currentTick, true, tools);
         if (st == RouteExecutor.Status.INVALIDATED) {
@@ -10097,13 +10117,13 @@ final class TaskRunner {
     static int passageDeficit(Pathfinder paths, Perception sight, ClientPlayerEntity player, BlockPos feet,
                               BlockPos site, boolean tree, int supply, net.minecraft.inventory.Inventory inventory,
                               boolean directed, double axis) {
-        return passageDeficit(paths, sight, player, feet, site, tree, supply, inventory, directed, axis, false);
+        return passageDeficit(paths, sight, player, feet, site, tree, supply,
+            SurfaceCrossing.supply(inventory, false).extra(), directed, axis, false);
     }
 
     private static int passageDeficit(Pathfinder paths, Perception sight, ClientPlayerEntity player, BlockPos feet,
-                                      BlockPos site, boolean tree, int supply, net.minecraft.inventory.Inventory inventory,
+                                      BlockPos site, boolean tree, int supply, int extra,
                                       boolean directed, double axis, boolean emergency) {
-        int extra = SurfaceCrossing.supply(inventory, emergency).extra();
         if (extra == 0) return 0;
         var quote = paths.search(sight, player, feet,
             tree ? Pathfinder.Goal.interactReach(site, 3.1) : Pathfinder.Goal.near(site, 0),
@@ -10162,7 +10182,8 @@ final class TaskRunner {
         double heading = trunk == null ? surfaceBearing(player)
             : Math.atan2(trunk.getZ() + .5 - player.getZ(), trunk.getX() + .5 - player.getX());
         if (tryChannelSwim(player, tick, heading)) return true;
-        int supply = SurfaceCrossing.supply(player.getInventory(), climbing).equipped();
+        var available = SurfaceCrossing.supply(player.getInventory(), climbing, queue);
+        int supply = available.equipped();
         double axis = heading;
         Pathfinder.Plan path = directed && !climbing ? onwardPassage(pathfinder, perception, player, passage, course,
             this::shoreCell, feet, axis, supply, tick) : null;
@@ -10181,7 +10202,7 @@ final class TaskRunner {
             build = step;
             break;
         }
-        if (build != null || !path.complete()) {
+        if (build != null || !path.complete() || !climbing && ForestTravel.canopyWork(path, perception)) {
             var walk = groundInstead(player, path.complete() ? path.bestNode() : site, build, climbing, directed, axis, tick);
             if (walk == null && build != null && !climbing) walk = SurfaceCrossing.walkToBank(path, build, this::swimCell);
             if (walk != null) {
@@ -10200,7 +10221,7 @@ final class TaskRunner {
         if (!path.complete() || path.isEmpty()) {
             int missing = !path.complete() && tick >= nextBlockSwap
                 ? passageDeficit(pathfinder, perception, player, feet, site, trunk != null, supply,
-                    player.getInventory(), directed, axis, climbing) : 0;
+                    available.extra(), directed, axis, climbing) : 0;
             if (missing > 0 && stagePassageBlocks(player, tick, missing)) {
                 nextPassageTick = tick + 1;
                 return true;
@@ -10223,7 +10244,7 @@ final class TaskRunner {
         sideStepUntil = replanCooldown = 0;
         exploreClimbingOut = false;
         passage.begin(feet, path.bestNode(), tick);
-        route.setSurfacePlan(path, climbing);
+        route.setSurfacePlan(path, climbing, queue);
         passagePlan = path;
         if (tracer != null) {
             int placed = 0, broken = 0;
@@ -10281,14 +10302,14 @@ final class TaskRunner {
         if (result == RouteExecutor.Status.INVALIDATED && !passage.leavingCover()
                 && player.isOnGround() && passage.retryEdge()) {
             boolean climbing = belowSurfaceRim(player);
-            var stock = SurfaceCrossing.supply(player.getInventory(), climbing);
+            var stock = SurfaceCrossing.supply(player.getInventory(), climbing, queue);
             Pathfinder.Plan alternate = pathfinder.search(perception, player, player.getBlockPos(),
                 Pathfinder.Goal.near(site, 0), Pathfinder.Options.passage(stock.equipped()));
             if (alternate.complete() && !alternate.isEmpty() && (climbing || SurfaceCrossing.fundedRoute(alternate, perception))
                     && (!directedSurfaceLeg()
                     || TerrainPassage.useful(alternate, player.getBlockPos(), surfaceBearing(player)))) {
                 passagePlan = alternate;
-                route.setSurfacePlan(alternate, climbing);
+                route.setSurfacePlan(alternate, climbing, queue);
                 return true;
             }
         }
@@ -10591,8 +10612,8 @@ final class TaskRunner {
                 int x = (int) Math.floor(curPos.x + Math.cos(bearing) * 9);
                 int z = (int) Math.floor(curPos.z + Math.sin(bearing) * 9);
                 route.clear();
-                Pathfinder.Plan detour = pathfinder.search(perception, player, feet, Pathfinder.Goal.nearXZ(x, z, 2),
-                    Pathfinder.Options.travel(0, player.getHealth() > 10));
+                var detour = ForestTravel.approach(pathfinder, perception, player, feet,
+                    Pathfinder.Goal.nearXZ(x, z, 2), Pathfinder.Options.travel(0, player.getHealth() > 10));
                 double gain = (detour.bestNode().getX() - feet.getX()) * Math.cos(bearing)
                     + (detour.bestNode().getZ() - feet.getZ()) * Math.sin(bearing);
                 if (!detour.isEmpty() && (gain >= 3 || gain >= 1 && detour.bestNode().getY() > feet.getY())
@@ -11096,12 +11117,26 @@ final class TaskRunner {
         }
         Vec3d target = player.getPos().add(dx * 10.0, 0, dz * 10.0);
 
-        // If a low tree leaf block right over a 1-block grass step is blocking headroom, clear it cleanly in 1 swing!
-        BlockPos obstructingLeaf = findLowStepLeafBlocker(player, world, dx, dz);
-        if (obstructingLeaf != null) {
-            motor.mineBlock(obstructingLeaf, true, false);
-            motor.moveToward(target, false, false, false, false);
-            return;
+        // A collision against a trunk or shoulder says nothing about the
+        // ceiling. Let a witnessed route own any cut and its following step.
+        var feet = player.getBlockPos();
+        boolean tree = ForestTravel.obstructed(perception, feet, new BlockPos(nx, feet.getY(), nz));
+        if (tree && currentTick >= nextCanopyCheck && player.isOnGround() && !route.hasPlan()
+                && !motor.isMining() && !player.isUsingItem() && !changingPlan && !committedOreWork()
+                && (terrainTask() || active != null && active.kind() == TaskKind.GATHER_FLINT)
+                && !reflexes.flood.near(feet) && !perception.hasIncomingArrow()
+                && perception.visibleHostiles().isEmpty() && (escapeHeading == null || currentTick - escapedAt >= 100)) {
+            nextCanopyCheck = currentTick + 8;
+            var walk = ForestTravel.through(pathfinder, perception, player, feet, headingRad, course, currentTick);
+            if (walk != null && !behindRetreat(feet, walk.bestNode())) {
+                route.setPlan(walk);
+                if (route.tick(currentTick, false) == RouteExecutor.Status.RUNNING) {
+                    sideStepPlan = walk;
+                    sideStepUntil = currentTick + 90;
+                    return;
+                }
+                route.clear();
+            }
         }
 
         // Crisp 3-point shoulder-width proactive jump over 1-block ledges (never jump uselessly into 2-high walls or 1.5-tall fences/walls!)
@@ -11113,8 +11148,8 @@ final class TaskRunner {
         if (unjumpableAhead && player.horizontalCollision) {
             exploreStuckTicks += 4; // sidestep in ~0.25s instead of rubbing against an unjumpable wall/fence!
         }
-        boolean stepUpAhead = headroomClear && !unjumpableAhead && shouldStepUpAlongHeading(player, world, headingRad);
-        boolean jump = stepUpAhead || (!unjumpableAhead && player.horizontalCollision && headroomClear) || player.isTouchingWater();
+        boolean stepUpAhead = !tree && headroomClear && !unjumpableAhead && shouldStepUpAlongHeading(player, world, headingRad);
+        boolean jump = stepUpAhead || (!tree && !unjumpableAhead && player.horizontalCollision && headroomClear) || player.isTouchingWater();
 
         // Read the next rise in the direction of travel. A new course or
         // actual change of vantage can move the look while marching.
@@ -11165,24 +11200,6 @@ final class TaskRunner {
             }
         }
         return false;
-    }
-
-    /** Detects low tree leaves directly above a 1-block step-up that would cause head-bonking under a canopy. */
-    private BlockPos findLowStepLeafBlocker(ClientPlayerEntity player, ClientWorld world, double dx, double dz) {
-        int by = player.getBlockY();
-        BlockPos selfTop = player.getBlockPos().up(2);
-        if (player.horizontalCollision && world.getBlockState(selfTop).getBlock() instanceof LeavesBlock) {
-            return selfTop;
-        }
-        BlockPos ahead = BlockPos.ofFloored(player.getX() + dx * 0.95, by, player.getZ() + dz * 0.95);
-        if (Perception.isSolidSupport(world.getBlockState(ahead)) && Perception.isPassable(world.getBlockState(ahead.up()))) {
-            BlockPos leaf = ahead.up(2);
-            if (world.getBlockState(leaf).getBlock() instanceof LeavesBlock
-                    && player.getEyePos().squaredDistanceTo(Vec3d.ofCenter(leaf)) <= Motor.REACH_SQ) {
-                return leaf;
-            }
-        }
-        return null;
     }
 
     /** A dry detour cannot spend a turn's cooldown sprinting into the very pond it is avoiding. */

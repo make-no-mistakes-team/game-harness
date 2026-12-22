@@ -1,5 +1,6 @@
 package io.gameharness.survival;
 
+import java.util.EnumMap;
 import java.util.List;
 import net.minecraft.inventory.Inventory;
 import net.minecraft.item.Items;
@@ -13,9 +14,36 @@ final class SurfaceCrossing {
 
     record Supply(int equipped, int extra, int slot) {}
 
+    // Craft counts are stock targets. A retained request cannot charge
+    // the same furnace twice, and a carried result needs no more stone.
+    private static int stoneReserve(Inventory pack, Iterable<TaskRunner.Task> pending) {
+        var targets = new EnumMap<GuiHands.RecipeId, Integer>(GuiHands.RecipeId.class);
+        for (var order : pending) {
+            if (order.kind() != TaskRunner.TaskKind.CRAFT) continue;
+            var recipe = TaskRunner.parseRecipe(order.target());
+            if (recipe != null && TaskPolicy.ingredientCount(recipe.rows, 'r') > 0)
+                targets.merge(recipe, Math.max(1, order.count()), Math::max);
+        }
+        long owed = 0;
+        for (var entry : targets.entrySet()) {
+            var recipe = entry.getKey();
+            int missing = entry.getValue();
+            for (int i = 0; i < Math.min(36, pack.size()) && missing > 0; i++) {
+                var stack = pack.getStack(i);
+                if (stack.isOf(recipe.output)) missing -= stack.getCount();
+            }
+            if (missing > 0) owed += (long) Math.ceilDiv(missing, recipe.batch) * TaskPolicy.ingredientCount(recipe.rows, 'r');
+        }
+        return (int) Math.clamp(owed, 3, Integer.MAX_VALUE);
+    }
+
     /** Leave one pick or axe even before the next crafting decision. A
      * backpack stack is only a quote, never permission to place from it. */
     static Supply supply(Inventory pack, boolean emergency) {
+        return supply(pack, emergency, List.of());
+    }
+
+    static Supply supply(Inventory pack, boolean emergency, Iterable<TaskRunner.Task> pending) {
         int stone = 0;
         for (int i = 0; !emergency && i < Math.min(36, pack.size()); i++) {
             var stack = pack.getStack(i);
@@ -23,7 +51,7 @@ final class SurfaceCrossing {
                     || stack.isOf(Items.BLACKSTONE)) stone += stack.getCount();
         }
         int bar = 0, pocket = 0, slot = -1, best = Integer.MAX_VALUE;
-        int spare = Math.max(0, stone - 3);
+        int spare = stone <= 3 ? 0 : Math.max(0, stone - stoneReserve(pack, pending));
         for (int i = 0; i < Math.min(36, pack.size()); i++) {
             var stack = pack.getStack(i);
             if (stack.isEmpty()) continue;

@@ -340,6 +340,7 @@ final class FootingGuard {
         // stale sighting or unobserved cell grants no such exception.
         if (portal(at)) return portal(seen.apply(feet)) ? feet : null;
         if (water(at)) return feet;
+        if (Doorway.open(at)) return Perception.isSolidSupport(local.apply(feet.down())) ? feet : null;
         if (Perception.isSolidSupport(at)) return feet.up();
         if (!Perception.isPassable(at)) return null;
         BlockState floor = local.apply(feet.down());

@@ -79,7 +79,7 @@ final class LavaBreach {
                     && Pathfinder.surface(body, here) < body.getY() + 1) continue;
             // Wading through water at boot level does not shield the head.
             if (dy == 0 && here != null && here.getFluidState().isIn(FluidTags.WATER)) continue;
-            if (!open(here)) break;
+            if (!open(here) && !Doorway.open(here)) break;
             for (Direction direction : Direction.Type.HORIZONTAL) {
                 BlockPos side = body.offset(direction);
                 BlockState below = sight.apply(side.down());
@@ -163,9 +163,17 @@ final class LavaBreach {
 
     private static boolean reachable(BlockPos feet, BlockPos next, Function<BlockPos, BlockState> sight) {
         int dy = feet.getY() - next.getY();
+        var here = sight.apply(feet);
+        if (Doorway.panel(here) && !feet.equals(next)
+                && (!Doorway.open(here) || dy != 0
+                    || !Doorway.along(here, next.getX() - feet.getX(), next.getZ() - feet.getZ()))) return false;
+        // Never stop to use a control in an emergency. An already open
+        // doorway can lead to a second, sheltered square on the same level.
+        boolean crossing = Doorway.open(sight.apply(next)) && (feet.equals(next)
+            || Doorway.check(feet, next, sight, false) == Doorway.Action.CROSS);
         if (Math.abs(next.getX() - feet.getX()) + Math.abs(next.getZ() - feet.getZ()) > 1 || dy < 0 || dy > 1
                 || !Perception.isSolidSupport(sight.apply(next.down()))
-                || !Pathfinder.dry(sight.apply(next)) || !Pathfinder.dry(sight.apply(next.up()))
+                || !crossing && (!Pathfinder.dry(sight.apply(next)) || !Pathfinder.dry(sight.apply(next.up())))
                 || dy == 1 && !Pathfinder.dry(sight.apply(next.up(2)))) return false;
         for (int y = 2; y <= HEIGHT; y++) {
             BlockState st = sight.apply(next.up(y));

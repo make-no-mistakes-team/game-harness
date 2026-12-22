@@ -37,8 +37,8 @@ final class Locomotion {
         }
     }
 
-    record Stride(Mode mode, Keys keys, BlockPos landing, boolean committed, boolean close) {
-        static final Stride IDLE = new Stride(Mode.IDLE, Keys.NONE, null, false, false);
+    record Stride(Mode mode, Keys keys, BlockPos landing, boolean committed, boolean close, float course) {
+        static final Stride IDLE = new Stride(Mode.IDLE, Keys.NONE, null, false, false, Float.NaN);
         boolean runway() { return mode == Mode.ROUTE && keys.sprint(); }
     }
 
@@ -91,7 +91,7 @@ final class Locomotion {
     FootingGuard.Action guard() { return guard; }
     String pace() { return pace; }
 
-    private void replace(Mode mode, Keys keys, boolean close, BlockPos landing) {
+    private void replace(Mode mode, Keys keys, boolean close, BlockPos landing, float course) {
         if (!accepting()) return;
         // A shielded sidestep can ask for its brace before its direction,
         // just as a swimmer can ask for a stroke before setting a target.
@@ -101,7 +101,7 @@ final class Locomotion {
             if (requested.keys.sneak) keys = keys.sneak(true);
             if (requested.keys.jump) keys = keys.jump(true);
         }
-        requested = new Stride(mode, keys, landing, false, close);
+        requested = new Stride(mode, keys, landing, false, close, course);
         pace = null;
     }
 
@@ -109,12 +109,14 @@ final class Locomotion {
                 boolean jump, boolean sneak, BlockPos landing) {
         if (!accepting()) return;
         var walk = distance < .05 ? new Motor.WalkKeys(0, 0) : Motor.walkKeys(desiredYaw, yaw);
-        replace(mode, new Keys(walk.forward(), walk.right(), jump, sprint, sneak), distance < 3.25, landing);
+        boolean steer = distance >= .85 && (mode == Mode.ROUTE || mode == Mode.WALK && sprint);
+        replace(mode, new Keys(walk.forward(), walk.right(), jump, sprint, sneak), distance < 3.25,
+            landing, steer ? desiredYaw : Float.NaN);
         if (mode == Mode.ROUTE) pace = !sprint ? "walk" : requested.runway() ? "runway" : "turn";
     }
 
     void relative(double x, double z, float yaw, boolean sprint, boolean jump) {
-        replace(Mode.RELATIVE, relativeKeys(x, z, yaw, sprint, jump, false), false, null);
+        replace(Mode.RELATIVE, relativeKeys(x, z, yaw, sprint, jump, false), false, null, Float.NaN);
     }
 
     private static Keys relativeKeys(double x, double z, float yaw, boolean sprint, boolean jump, boolean sneak) {
@@ -128,7 +130,7 @@ final class Locomotion {
 
     void boat(boolean forward, boolean back, boolean left, boolean right) {
         replace(Mode.BOAT, new Keys(Boolean.compare(forward, back), Boolean.compare(right, left),
-            false, false, false), false, null);
+            false, false, false), false, null, Float.NaN);
     }
 
     void jump() { modify(requested.keys.jump(true), requested.committed); }
@@ -137,7 +139,7 @@ final class Locomotion {
 
     private void modify(Keys keys, boolean committed) {
         if (!accepting()) return;
-        requested = new Stride(requested.mode, keys, requested.landing, committed, requested.close);
+        requested = new Stride(requested.mode, keys, requested.landing, committed, requested.close, requested.course);
     }
 
     private Keys recover(Body body, Keys keys) {
@@ -159,6 +161,11 @@ final class Locomotion {
             keys = recover(body, keys);
         } else {
             var d = keys.direction(body.yaw);
+            if (state == State.ACCEPTING && body.grounded && !body.wet && !working && !onPad
+                    && !keys.jump && Float.isFinite(requested.course)) {
+                keys = StridePassage.guide(sight, body, requested.course, keys, d);
+                if (keys != requested.keys) d = keys.direction(body.yaw);
+            }
             if (atWork) keys = keys.sneak(stance.hold(footing, body.pos, body.velocity, d.x, d.z, keys.sneak, onPad));
             guard = footing.check(body.pos, body.velocity, d.x, d.z, body.wet, keys.jump,
                 requested.landing, body.grounded, body.health);

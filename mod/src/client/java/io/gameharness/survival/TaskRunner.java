@@ -649,9 +649,24 @@ final class TaskRunner {
             && !t.occluded() && !t.firingLine() && !t.rangedDrawing() && !t.primed() && !t.tridentRisk());
     }
 
+    // Loss of sight is not an approach. For a short reversible walk
+    // charge the full uncertainty in a remembered contact's position to
+    // the stand-off, even when its last velocity was directed away.
+    static boolean distantMemory(List<Perception.RememberedHostile> missing, Vec3d here, int tick) {
+        for (var contact : missing) {
+            int age = tick - contact.lastSeenTick();
+            if (age < 0 || contact.lastCreeperSwelling() || contact.lastRangedDrawing()
+                    || contact.lastCreeperFuse() > 0) return false;
+            double uncertainty = age * Math.max(.5, contact.lastVel().length());
+            double closest = contact.lastPos().distanceTo(here) - uncertainty;
+            if (!Double.isFinite(closest) || closest <= 40) return false;
+        }
+        return true;
+    }
+
     private boolean quietFooting(ClientPlayerEntity player, int tick) {
         return !perception.isCombatFlowActive() && !perception.hasIncomingArrow()
-            && perception.occludedHostiles().isEmpty() && perception.canSurvey(player)
+            && distantMemory(perception.occludedHostiles(), player.getPos(), tick) && perception.canSurvey(player)
             && distantOnly(perception.activeThreats(player)) && safeForFood(player, tick)
             && tick - perception.lastHurtTick() >= 40;
     }
@@ -660,7 +675,7 @@ final class TaskRunner {
         if (!continuationOpening || !awaitingOpening(tick) || client == null || client.world == null
                 || client.world.getRegistryKey() != World.NETHER) return false;
         var player = client.player;
-        return ActorObservations.settledLanding(player, this, perception)
+        return ActorObservations.stableBody(player, this, perception)
             && player.getHealth() >= 14 && player.getHungerManager().getFoodLevel() >= 10
             && quietFooting(player, tick) && portalStep(player) == null && exitRoute(player, 12) != null;
     }
@@ -742,21 +757,32 @@ final class TaskRunner {
         return awaitingOpening(tick) && !leavingPortal() && (openingView < 0 ? tick - openingStart <= 24 : tick - openingView < 12);
     }
 
-    boolean permitsOpening(StrategistBridge.IncomingPlan plan, int tick) {
+    String openingRefusal(StrategistBridge.IncomingPlan plan, int tick) {
         var work = plan.tasks().getFirst();
         boolean footing = work.kind() == TaskKind.EXPLORE && LocalObservation.FOOTING.equals(work.target());
-        if (!(footing ? footingOffered(tick) : openingOffered(tick)) || continuationOpening != (plan.openingStock() != null)
-                || plan.basisTick() < openingStart || plan.basisVisit() != (openingStart == 0 ? 1 : 2)) return false;
+        if (continuationOpening != (plan.openingStock() != null) || plan.basisTick() < openingStart
+                || plan.basisVisit() != (openingStart == 0 ? 1 : 2)) return "opening scope changed";
+        if (footing) {
+            if (openingView < 0 || !continuationOpening || !awaitingOpening(tick) || client == null
+                    || client.world == null || client.world.getRegistryKey() != World.NETHER)
+                return "opening walk expired or another job started";
+            var body = client.player;
+            if (!ActorObservations.stableBody(body, this, perception)
+                    || body.getHealth() < 14 || body.getHungerManager().getFoodLevel() < 10)
+                return "opening walk needs stable inventory and dry healthy footing";
+            if (!quietFooting(body, tick)) return "opening walk lost its safety margin";
+            if (portalStep(body) != null) return "a portal is in the opening path";
+        } else if (!openingOffered(tick)) return "opening no longer matches the live spawn";
         var player = client.player;
         if (continuationOpening) {
             var stock = plan.openingStock();
-            if (stock.armor() != player.getArmor() || stock.meals() != GuiHands.countEdibleFood(player, false)) return false;
-            if (footing) return exitRoute(player, work.count()) != null;
-            if (work.kind() == TaskKind.INTERACT_BLOCK) return openingStart == 0 && portalStep(player) != null;
-            if (work.kind() == TaskKind.SLEEP) return portableRest(player);
+            if (stock.armor() != player.getArmor() || stock.meals() != GuiHands.countEdibleFood(player, false)) return "opening supplies changed";
+            if (footing) return exitRoute(player, work.count()) != null ? "" : "no reversible opening route within budget";
+            if (work.kind() == TaskKind.INTERACT_BLOCK) return openingStart == 0 && portalStep(player) != null ? "" : "lost portal step";
+            if (work.kind() == TaskKind.SLEEP) return portableRest(player) ? "" : "bed site changed";
             if (work.kind() == TaskKind.EXPLORE && LocalObservation.EXITS.equals(work.target()))
-                return exitRoute(player, work.count()) != null;
-            if (client.world.getRegistryKey() == World.NETHER) return openPassage(player);
+                return exitRoute(player, work.count()) != null ? "" : "no opening exit in range";
+            if (client.world.getRegistryKey() == World.NETHER) return openPassage(player) ? "" : "lost opening passage";
         }
         BlockPos feet = player.getBlockPos();
         // Every directly reachable log comes from this same observed set.
@@ -764,7 +790,7 @@ final class TaskRunner {
         boolean logLead = perception.nearestObserved(perception.observedLogs(), feet, 96, null) != null;
         boolean surface = (continuationOpening || !logLead) && client.world.getLightLevel(net.minecraft.world.LightType.SKY, feet) >= 12
             && client.world.isSkyVisible(feet.up()) && !belowSurfaceRim(player);
-        return plan.matchesOpening(logLead, surface, GuiHands.countLogs(player));
+        return plan.matchesOpening(logLead, surface, GuiHands.countLogs(player)) ? "" : "opening no longer matches the live spawn";
     }
 
     List<Task> queuedTasks() { return new ArrayList<>(queue); }

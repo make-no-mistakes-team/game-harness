@@ -138,6 +138,19 @@ final class OpeningPlanTest {
             assertFalse(TaskRunner.distantOnly(List.of(far, risk)));
     }
 
+    @Test void aDistantContactTurningOutOfViewDoesNotVetoAnApprovedWalkUntilTheMarginCloses() {
+        var here = net.minecraft.util.math.Vec3d.ZERO;
+        var last = new net.minecraft.util.math.Vec3d(53.6,0,0);
+        var far = new Perception.RememberedHostile(1, CombatPlanner.ThreatKind.SKELETON, last,here,24,0,false,false,0);
+        var shot = new Perception.RememberedHostile(1, CombatPlanner.ThreatKind.SKELETON,last,here,24,0,false,true,0);
+        var moving = new Perception.RememberedHostile(2, CombatPlanner.ThreatKind.BLAZE,last,last.multiply(.03),24,0,false,false,0);
+        assertTrue(TaskRunner.distantMemory(List.of(far),here,25));
+        assertFalse(TaskRunner.distantMemory(List.of(far,shot),here,25));
+        assertFalse(TaskRunner.distantMemory(List.of(far),here,52));
+        assertFalse(TaskRunner.distantMemory(List.of(far),here.add(14,0,0),25));
+        assertFalse(TaskRunner.distantMemory(List.of(moving),here,33));
+    }
+
     private static CombatPlanner.ThreatInfo sighting(double distance, boolean drawing, boolean occluded) {
         return new CombatPlanner.ThreatInfo(1, CombatPlanner.ThreatKind.BLAZE, 0, 0, distance,
             0, 0, 0, distance, 0, false, drawing, occluded, 0);

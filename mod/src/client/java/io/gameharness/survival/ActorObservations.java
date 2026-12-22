@@ -210,11 +210,14 @@ final class ActorObservations {
     }
 
     static boolean settledLanding(ClientPlayerEntity player, TaskRunner runner, Perception sight) {
+        return stableBody(player, runner, sight) && sight.occludedHostiles().isEmpty();
+    }
+
+    static boolean stableBody(ClientPlayerEntity player, TaskRunner runner, Perception sight) {
         return player != null && player.isAlive() && !player.isRemoved() && player.isOnGround()
             && !player.hasVehicle() && !player.isSleeping() && !player.isUsingItem() && player.hurtTime == 0
             && !player.isOnFire() && !player.isInLava() && !player.isTouchingWater() && !player.isSubmergedInWater()
-            && stable(player, runner) && !sight.isCombatFlowActive() && !sight.hasIncomingArrow()
-            && sight.occludedHostiles().isEmpty();
+            && stable(player, runner) && !sight.isCombatFlowActive() && !sight.hasIncomingArrow();
     }
 
     private boolean inventory(ClientPlayerEntity player, TaskRunner runner) {

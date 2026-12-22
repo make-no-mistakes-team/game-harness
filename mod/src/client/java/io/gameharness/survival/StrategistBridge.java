@@ -98,8 +98,7 @@ final class StrategistBridge {
                 refusal = "the observation no longer matches this visit";
             }
             if (refusal.isEmpty() && !actor.authorizeSubmission(this)) refusal = "order outside the selected launch";
-            if (refusal.isEmpty() && opening && !actor.permitsOpening(this, tick))
-                refusal = "opening no longer matches the live spawn";
+            if (refusal.isEmpty() && opening) refusal = actor.openingRefusal(this, tick);
             // The alternative can start between the host's final observation
             // and admission. An idle-only grant also changes the new branch.
             if (refusal.isEmpty() && actor.fieldWork.switchedSince(basisTick)) {

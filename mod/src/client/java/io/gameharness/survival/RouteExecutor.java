@@ -637,7 +637,13 @@ final class RouteExecutor {
                     || step.kind() == Pathfinder.MoveKind.STAIR_DOWN)) {
             if (through) motor.followRoute(Vec3d.ofBottomCenter(plan.steps().get(stepIndex + 3).to()),
                 player.isSprinting(), false, false, false);
-            else motor.moveToward(flightTarget(step, player.getVelocity()), false, false, false, false);
+            else {
+                var next = stepIndex + 1 < plan.steps().size() ? plan.steps().get(stepIndex + 1) : null;
+                if (nearLavaDrop || cliff || next != null && (nearLavaEdge(next.to())
+                        || flood != null && flood.blocks(next))) next = null;
+                motor.moveToward(descentTarget(step, next, player.getPos(), player.getVelocity(),
+                    perception::getObserved), false, false, false, false);
+            }
             return Status.RUNNING;
         }
 
@@ -828,6 +834,37 @@ final class RouteExecutor {
 
     static Vec3d flightTarget(Pathfinder.Step step, Vec3d velocity) {
         return Vec3d.ofBottomCenter(step.to()).add(-3 * velocity.x, 0, -3 * velocity.z);
+    }
+
+    // On a protected staircase, air drag alone often lands the boots
+    // inside this tread. Avoid alternating forward/back on every riser.
+    // Keep the ordinary brake for the final landing, turns and drift.
+    static Vec3d descentTarget(Pathfinder.Step step, Pathfinder.Step next, Vec3d pos, Vec3d velocity,
+                               Function<BlockPos, BlockState> seen) {
+        Vec3d brake = flightTarget(step, velocity);
+        if (next == null || step.kind() != Pathfinder.MoveKind.DROP || next.kind() != Pathfinder.MoveKind.DROP
+                || !step.to().equals(next.from()) || velocity.y >= 0) return brake;
+        var to = step.to();
+        int dx = to.getX() - step.from().getX(), dz = to.getZ() - step.from().getZ();
+        if (Math.abs(dx) + Math.abs(dz) != 1 || to.getY() != step.from().getY() - 1
+                || !next.to().equals(to.add(dx, -1, dz))) return brake;
+        for (var p : List.of(to, next.to())) {
+            if (!dryTread(p, seen) || !Pathfinder.dry(seen.apply(p.up(2)))
+                    || !seen.apply(p.down()).isFullCube(net.minecraft.world.EmptyBlockView.INSTANCE, p.down())
+                    || !protectedEnd(p.add(-dz, 0, dx), seen) || !protectedEnd(p.add(dz, 0, -dx), seen))
+                return brake;
+        }
+        double y = pos.y, vy = velocity.y, coast = 0, drag = 1;
+        for (int tick = 0; y > to.getY() && tick < 6; tick++) {
+            y += vy;
+            vy = (vy - .08) * .98;
+            coast += drag;
+            drag *= .91;
+        }
+        double x = pos.x + coast * velocity.x - to.getX() - .5;
+        double z = pos.z + coast * velocity.z - to.getZ() - .5;
+        return y <= to.getY() && Math.abs(x * dz - z * dx) <= .14 && x * x + z * z <= .38 * .38
+            ? pos : brake;
     }
 
     // Follow the step axis. Aiming the movement at the landing center

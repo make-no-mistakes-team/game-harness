@@ -1403,7 +1403,12 @@ final class GuiHands {
         }
         if (!checkJob() || !(menu instanceof HandledScreen<?> screen)) return;
         long now = System.nanoTime();
-        if (now < waitUntilNs) return;
+        // Only preview a verified exchange leg. The existing click deadline
+        // and all live slot checks still apply after the pointer arrives.
+        GuiAction upcoming = activeAction != null ? activeAction : actions.peek();
+        boolean exchange = swap != null && !waterRescue && !activeEquipOffhandJob && recoveryScreen == null
+            && swapAllowed == null && upcoming != null && upcoming.kind() == ClickKind.LEFT;
+        if (now < waitUntilNs && (!exchange || !upcoming.ready(screen.getScreenHandler()))) return;
         if (selectingOffer) {
             renderOffer((MerchantScreen) screen, now);
             return;
@@ -1454,6 +1459,7 @@ final class GuiHands {
             if (precise || waterRescue || swap != null || recoveryScreen != null) {
                 pointer.plan(now, x, y, slotLeft, slotTop, 16, 16, scaleX, scaleY,
                     precise, pointer.vx * .35, pointer.vy * .35, nextX, nextY);
+                if (exchange) pointer.prepareSwap(waitUntilNs);
             } else {
                 var reach = openingReach ? AgentGuiPointer.Reach.OPEN
                     : activeAction.kind() == ClickKind.SHIFT_RESULT ? AgentGuiPointer.Reach.QUICK_MOVE
@@ -1463,11 +1469,11 @@ final class GuiHands {
             openingReach = false;
         }
         GuiAction action = activeAction;
-        pointer.advance(now);
+        pointer.advance(now, win.getScaledWidth(), win.getScaledHeight());
         pointer.observe(now, pointer.x, pointer.y);
         movePointerTo(pointer.x, pointer.y);
 
-        if (pointer.ready()) {
+        if (now >= waitUntilNs && pointer.ready()) {
             if (!authorized || action != activeAction || !checkJob()) return;
             ScreenHandler handler = screen.getScreenHandler();
             if (acc.agent$cursorDragging() || !sameLayout(acc, action)

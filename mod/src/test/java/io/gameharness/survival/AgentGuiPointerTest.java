@@ -7,6 +7,64 @@ import org.junit.jupiter.api.Test;
 import static org.junit.jupiter.api.Assertions.*;
 
 final class AgentGuiPointerTest {
+    @Test void aLongExchangeCanMoveDuringConfirmationWithoutMovingTheClickDeadline() {
+        for (int[] cadence : new int[][]{{50}, {16}, {7}, {50, 3, 28, 5, 50, 5, 35, 22, 44, 5}}) {
+            var linked = new AgentGuiPointer(new SplittableRandom(33));
+            var isolated = new AgentGuiPointer(new SplittableRandom(33));
+            linked.plan(0, 7, 8, 126, 54, 16, 16, 2, 2, false, 0, 0, 8, 8);
+            long start = 132_000_000;
+            linked.prepareSwap(start);
+            long now = 0;
+            int frame = 0;
+            boolean moving = false;
+            while (!linked.ready() && now < 700_000_000) {
+                long last = now;
+                now += cadence[frame++ % cadence.length] * 1_000_000L;
+                if (now >= start && last < start)
+                    isolated.plan(now, 7, 8, 126, 54, 16, 16, 2, 2, false, 0, 0, 8, 8);
+                linked.advance(now, 320, 240);
+                isolated.advance(now, 320, 240);
+                if (now < start && linked.x > 10) moving = true;
+                assertEquals(isolated.ready(), linked.ready());
+            }
+            assertTrue(moving);
+            assertTrue(linked.ready());
+            assertTrue(linked.inside(linked.x, linked.y));
+        }
+    }
+
+    @Test void aPreparedExchangeCanBeInterruptedEvenIfItNeededNoMotion() {
+        var pointer = new AgentGuiPointer(new SplittableRandom(11));
+        pointer.plan(0, 8, 8, 0, 0, 16, 16, 2, 2, false, 0, 0, 8, 8);
+        pointer.prepareSwap(120_000_000);
+        pointer.advance(100_000_000);
+        assertFalse(pointer.ready());
+        pointer.advance(120_000_000);
+        assertTrue(pointer.ready());
+        pointer.plan(130_000_000, 8, 8, 126, 54, 16, 16, 2, 2, false, 0, 0, 8, 8);
+        pointer.prepareSwap(250_000_000);
+        pointer.advance(180_000_000);
+        pointer.interrupt();
+        double at = pointer.x;
+        pointer.advance(800_000_000);
+        assertEquals(at, pointer.x);
+        assertFalse(pointer.ready());
+    }
+
+    @Test void anOpeningArcCannotLeaveTheWindowOrChangeItsLanding() {
+        for (int seed = 0; seed < 100; seed++) {
+            var pointer = new AgentGuiPointer(new SplittableRandom(seed));
+            pointer.planTransfer(0, 160, 119, 72, 17, 2, 2, 220, 220, AgentGuiPointer.Reach.OPEN);
+            for (long now = 12_000_000; !pointer.ready() && now < 800_000_000; now += 12_000_000) {
+                pointer.advance(now, 320, 240);
+                assertTrue(pointer.x >= 0 && pointer.x < 320 && pointer.y >= 0 && pointer.y < 240);
+            }
+            assertTrue(pointer.ready());
+            assertEquals(pointer.landingX, pointer.x);
+            assertEquals(pointer.landingY, pointer.y);
+        }
+    }
+
     @Test void aHitchCannotTeleportAQuickSwapOrAuthorizeItsClick() {
         for (var reach : AgentGuiPointer.Reach.values()) {
             var pointer = new AgentGuiPointer(new SplittableRandom(81));

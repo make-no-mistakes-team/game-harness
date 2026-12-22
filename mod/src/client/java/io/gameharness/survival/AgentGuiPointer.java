@@ -17,8 +17,8 @@ final class AgentGuiPointer {
     private double left, top, width, height, insetX, insetY;
     private double scaleX, scaleY;
     private double fromX, fromY;
-    private long frame, sampleAt;
-    private double elapsed;
+    private long frame, sampleAt, start;
+    private double elapsed, preview;
     private double sampleX, sampleY;
     private boolean planned, crossed;
     private Transfer transfer;
@@ -52,8 +52,8 @@ final class AgentGuiPointer {
         insetY = Math.min(height * .23, Math.max(scaleY, height * .125));
         this.fromX = x = sampleX = fromX;
         this.fromY = y = sampleY = fromY;
-        sampleAt = frame = now;
-        elapsed = 0;
+        start = sampleAt = frame = now;
+        preview = elapsed = 0;
         vx = vy = 0;
         planned = true;
         transfer = null;
@@ -69,6 +69,13 @@ final class AgentGuiPointer {
     }
 
     enum Reach { NORMAL, OPEN, QUICK_MOVE, BRISK, PRECISE }
+
+    // During a multi-click exchange, let the hand start crossing the
+    // inventory while the previous click settles. Keep the full contact
+    // interval after the original start frame, even across a render hitch.
+    void prepareSwap(long notBefore) {
+        start = Math.max(frame, notBefore);
+    }
 
     void planTransfer(long now, double fromX, double fromY, double left, double top,
                       double scaleX, double scaleY, double nextX, double nextY) {
@@ -190,7 +197,7 @@ final class AgentGuiPointer {
             return t * t * t * (10 + t * (6 * t - 15));
         }
 
-        void advance(double elapsed) {
+        void advance(double elapsed, double screenWidth, double screenHeight) {
             crossed = elapsed >= contact;
             if (elapsed >= motion) {
                 x = landingX;
@@ -198,7 +205,10 @@ final class AgentGuiPointer {
                 settled = true;
                 return;
             }
-            double t = Math.clamp(elapsed / first, 0, 1);
+            // Stretch just the visible path over the additional frames.
+            double pathTime = preview > 0 && elapsed < contact
+                ? (elapsed + preview) * contact / (contact + preview) : elapsed;
+            double t = Math.clamp(pathTime / first, 0, 1);
             double launch = t * (1 - t) * (1 - t);
             double progress = .1 * ease(t * 2) + .9 * smooth((t - lead) / (1 - lead));
             double primary, correction;
@@ -212,8 +222,10 @@ final class AgentGuiPointer {
                 primary = progress - follow;
                 correction = follow - ease((elapsed - startLast) / (motion - startLast));
             }
-            x = fromX + (landingX - fromX) * progress + reachX * primary + adjustX * correction + launchX * launch;
-            y = fromY + (landingY - fromY) * progress + reachY * primary + adjustY * correction + launchY * launch;
+            x = boundedPath(fromX + (landingX - fromX) * progress,
+                reachX * primary + adjustX * correction + launchX * launch, screenWidth);
+            y = boundedPath(fromY + (landingY - fromY) * progress,
+                reachY * primary + adjustY * correction + launchY * launch, screenHeight);
         }
     }
 
@@ -327,14 +339,36 @@ final class AgentGuiPointer {
         return Math.max(-limit, Math.min(limit, value));
     }
 
+    // Reduce curvature near the window edge without sliding along it.
+    // A reachable endpoint remains unchanged, including noncentral clicks.
+    private static double boundedPath(double direct, double offset, double size) {
+        if (!Double.isFinite(size)) return direct + offset;
+        double room = Math.max(0, (offset < 0 ? direct : size - direct) - .5);
+        if (Math.abs(offset) <= .6 * room) return direct + offset;
+        if (room == 0) return direct;
+        double excess = Math.abs(offset) / room - .6;
+        return direct + Math.copySign(room * (.6 + .4 * Math.tanh(excess / .4)), offset);
+    }
+
     void advance(long now) {
-        if (!planned || transfer == null || now <= frame) return;
-        double dt = (now - frame) * 1e-6;
-        frame = now;
+        advance(now, Double.POSITIVE_INFINITY, Double.POSITIVE_INFINITY);
+    }
+
+    void advance(long now, double screenWidth, double screenHeight) {
+        if (!planned || now <= frame) return;
+        if (transfer == null) {
+            frame = now;
+            return;
+        }
         // Rescue swaps still use their shorter reach, but a render stall
         // cannot turn the entire transfer into one unseen click.
-        elapsed += Math.min(42, dt);
-        transfer.advance(elapsed);
+        double dt = Math.min(42, (now - frame) * 1e-6);
+        if (frame < start) {
+            double span = Math.hypot(landingX - fromX, landingY - fromY);
+            preview += dt * Math.clamp((span - 25) / 55, 0, 1);
+        } else elapsed += dt;
+        frame = now;
+        transfer.advance(elapsed, screenWidth, screenHeight);
     }
 
     boolean inside(double x, double y) {
@@ -354,6 +388,6 @@ final class AgentGuiPointer {
     }
 
     boolean ready() {
-        return planned && crossed && inside(x, y);
+        return planned && frame >= start && crossed && inside(x, y);
     }
 }

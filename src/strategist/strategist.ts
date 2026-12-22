@@ -698,7 +698,14 @@ export function composeMacroStrategist(options: StrategistOptions,
       "A necessary return or a new lead can justify the cost. If the same tactic has failed repeatedly, " +
       "change how you search or what evidence you seek. Consider nearby shelter, a productive depth or a known route.\n" +
       JSON.stringify(travel));
-    if (options.goal === "beat_game") parts.push("Objective: Kill the Ender Dragon and enter the End exit portal. Visiting the Nether or reaching the End is not completion. Do not report goalComplete.");
+    if (options.goal === "beat_game") {
+      parts.push("Objective: Kill the Ender Dragon and enter the End exit portal. Visiting the Nether or reaching the End is not completion. Do not report goalComplete.");
+      if (st.dimension === "minecraft:the_nether") {
+        parts.push("Think in expeditions. Keep a usable route to the gate. While looking for a fortress, mark a warped forest for later and consider a nearby enderman hunt grant alongside travel. Take safe opportunities for food and pearls. " +
+          "For distant searches, compare open sightlines near bridge height with the cost of tunneling high in the roof or getting trapped near lava level. A well-funded passage at a consistent height can bypass a whole obstruction. " +
+          "Count rods and pearls by what you actually bring back, including any converted to powder or Eyes. Budget for losses during the search for the stronghold. A separate trip for the remaining supply may be worthwhile.");
+      }
+    }
     if (options.goal === "custom") parts.push("Only when the objective is achieved, send goalComplete=true with tasks=[] and a concise public report of observed evidence in rationale.");
     if (st.macroLoopAlert?.active) {
       parts.push(

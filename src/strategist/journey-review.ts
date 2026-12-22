@@ -40,7 +40,7 @@ interface TrailSample extends TravelSightings {
 }
 
 const travel = new Set(["explore", "explore_cave", "navigate", "gather_food", "gather_wood", "descend_drop"]);
-const quarry = ["blaze", "enderman"];
+const quarry = ["blaze", "enderman", "hoglin"];
 function sighted(state: TrailSample, kind: string, radius: number) {
   if (state.targets?.some(t => t.target === kind && t.distance <= radius)) return true;
   const calm = state.environment?.calmEnderman;
@@ -230,6 +230,9 @@ export class JourneyReview {
     if (trader(state) && state.activeTask?.kind !== "barter")
       found.push({ kind: "barter", x, y, z, visible: true, near: true, tick });
     for (const kind of quarry) {
+      if (kind === "hoglin" && (state.dimension !== "minecraft:the_nether" || state.activeTask?.kind === "hunt_entity"
+          || (state.combat?.foodCount ?? Infinity) + (state.combat?.rawMeat ?? 0) > 5
+          || !sighted(state, kind, 28))) continue;
       const visible = sighted(state, kind, 56);
       // Match the player's local pursuit radius. The live actor still
       // checks visibility, safety and the approach before closing.

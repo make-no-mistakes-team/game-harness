@@ -151,6 +151,18 @@ test("calm sightings and equipped bartering get one review each without a ranged
   expect(report(82, 10, true)).toEqual(["barter", "enderman"]);
 });
 
+test("a local hoglin matters to a short-stocked expedition but cannot keep renewing the decision", () => {
+  const review = new JourneyReview();
+  const here = { ...route(0, 0), dimension: "minecraft:the_nether", targets: [{ target: "hoglin", distance: 18 }] };
+  review.observe(here);
+  expect(review.discoveries({ ...here, combat: { foodCount: 6, rawMeat: 1 } })).toHaveLength(0);
+  expect(review.discoveries({ ...here, targets: [{ target: "hoglin", distance: 33 }] })).toHaveLength(0);
+  const found = review.discoveries(here);
+  expect(found.map(f => f.kind)).toEqual(["hoglin"]);
+  review.reportedDiscoveries(found);
+  expect(review.discoveries({ ...here, tick: 40 })).toHaveLength(0);
+});
+
 test("a new span above a known support can change the approach without polling each brick", () => {
   const review = new JourneyReview();
   function report(t: number, y: number, age = 1) {

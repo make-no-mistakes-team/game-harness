@@ -44,6 +44,18 @@ public final class Executive implements AutoCloseable {
     private final Progress movement=new Progress();
     Progress.Result movement() {return movement.result();}
     private int divertUntil;
+    private Cell pressedAt;
+    private double pressedHeight;
+    private int pressedSince;
+    // Collision against climbable terrain can suspend the body just
+    // above the floor indefinitely. Compare actual height, not keys.
+    private boolean suspended(Scene s) {
+        if(s.grounded() || !s.collision() || s.wet()) {pressedAt=null;return false;}
+        if(!s.feet().equals(pressedAt) || Math.abs(s.position().y()-pressedHeight)>.045) {
+            pressedAt=s.feet();pressedHeight=s.position().y();pressedSince=s.tick();
+        }
+        return s.tick()-pressedSince>=8;
+    }
     private Cell lead, embark;
     private int sailingAt;
     private final SurfaceCrossing crossing=new SurfaceCrossing();
@@ -137,7 +149,7 @@ public final class Executive implements AutoCloseable {
 
     private void resetScope(Scene s) {
         boolean changing=dimension!=null;
-        approaches.clear();planner.cues.reset();planner.ground.reset();descent.reset();divertUntil=0;
+        pressedAt=null;approaches.clear();planner.cues.reset();planner.ground.reset();descent.reset();divertUntil=0;
         avoid.clear();viewed.clear();failures.clear();walked.clear();defense.reset();
         barter.reset();planner.heat.reset();planner.intentions.reset();
         current=advice="";clearRoute();last=null;previous=null;outsideMenu=null;evaluated=-100;
@@ -244,6 +256,11 @@ public final class Executive implements AutoCloseable {
         // cell, including the tick an item enters the inventory.
         boolean overLip=expected!=null && expected.y()<s.position().y()-.25
             && expected.horizontal(s.feet())==0 && !Navigation.safe(memory::geometry,s.feet());
+        if(suspended(s)) {
+            if(expected!=null && !expected.equals(s.feet()))avoid.put(expected,s.tick()+90);
+            clearRoute();current="";evaluated=-100;
+            return decision(Frame.release(),"land","release sustained climbing contact",null,"",null);
+        }
         if(!s.grounded() || overLip) {
             evaluated=-100;
             if(expected!=null && last!=null && last.frame().move()!=null && policy.permits("travel")

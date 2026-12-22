@@ -23,6 +23,28 @@ final class ExecutiveTest {
         return new Policy(revision,List.of(new Policy.Goal(Policy.Want.STOCK,item,count,null,90)),Set.of(),Map.of(),Map.of());
     }
 
+    @Test void releaseAnAirborneCollisionWhileStillSteeringThroughAnActualFall() {
+        var facts=new ArrayList<Scene.Seen>();
+        for(int i=0;i<6;i++)tread(facts,START.plus(0,0,i));
+        facts.add(new Scene.Seen(START.plus(0,1,5),LOG));
+        try(var world=new WorldMemory();var actor=new Executive(world,"wooden_pickaxe",Set.of())) {
+            var walk=actor.tick(sample(1,START.base(),facts,Map.of()));
+            assertNotNull(walk.frame().move());
+            for(int i=2;i<=16;i++) {
+                var point=START.base().plus(0,i<=6 ? 1.4-i*.2 : .2,0);
+                var scene=new Scene(i,1,1,"minecraft:overworld",point,point.plus(0,1.62,0),
+                    point.cell(),0,0,false,true,false,false,false,false,false,20,20,
+                    Map.of(),List.of(),null,-1,List.of());
+                var next=actor.tick(scene);
+                if(i==6)assertNotNull(next.frame().move());
+                if(i>=14) {
+                    assertNull(next.frame().move());
+                    assertEquals("release sustained climbing contact",next.reason());
+                }
+            }
+        }
+    }
+
     @Test void retainingAnObjectiveKeepsTheCounterAndGridAcrossARevision() {
         var first=stock(1,"wooden_pickaxe",1);
         assertTrue(first.sameCommitment(stock(2,"wooden_pickaxe",1)));

@@ -83,6 +83,8 @@ final class SurvivalReflexes {
     private final RangedSkill huntBow;
     private boolean usingHuntBow;
     private TaskRunner.Task huntOrder;
+    private LootOrder blazeClaim;
+    private BooleanSupplier blazePermit;
     private Encounter encounter;
     private final RangedCover cover = new RangedCover();
     private final ShieldRetreat breakout = new ShieldRetreat();
@@ -138,6 +140,8 @@ final class SurvivalReflexes {
         shelterWarrantedAt = -1;
         enderman = null;
         huntOrder = null;
+        blazeClaim = null;
+        blazePermit = null;
         encounter = null;
         flood.reset();
         breach.reset();
@@ -267,6 +271,13 @@ final class SurvivalReflexes {
         if (next != huntOrder) huntBow.reset();
         huntOrder = next;
         encounter = grant;
+        blazeClaim = null;
+        blazePermit = null;
+    }
+
+    void followBlaze(LootOrder claim, BooleanSupplier permit) {
+        blazeClaim = claim;
+        blazePermit = permit;
     }
 
     /**
@@ -443,8 +454,10 @@ final class SurvivalReflexes {
         boolean openOutdoors = world.getLightLevel(net.minecraft.world.LightType.SKY, player.getBlockPos()) >= 10
             && player.getBlockY() >= 55;
         boolean recentlyHurt = currentTick - perception.lastAttackTick() <= 60;
+        boolean seekingBlaze = blazeClaim != null && !blazeClaim.blaze.exhausted(currentTick)
+            && (blazeClaim.recent(currentTick) == null || blazeClaim.recent(currentTick).tick() != currentTick);
         var contacts = combatContacts(threats, player.getBlockX(), player.getBlockY(), player.getBlockZ(),
-            openOutdoors, recentlyHurt, player.getHealth(), coverProbe(), BlazeVolley.hunting(order),
+            openOutdoors, recentlyHurt, player.getHealth(), coverProbe(), seekingBlaze,
             encounter == null ? -1 : encounter.entity());
         var primary = pursuit.focus(contacts, currentTick);
         meleeGuard.observe(currentTick, primary, contacts, incomingArrow,
@@ -533,6 +546,7 @@ final class SurvivalReflexes {
                 && holdEndermanCover(player, primary, currentTick)) return true;
 
         if (hasNearbyThreat && !blast && !incomingArrow && retreat.tridentSource() == null && !combatSwap
+                && (!BlazeVolley.hunting(order) || seekingBlaze)
                 && canContinueAttack(player, order, contacts, currentTick, fleeLatched)) {
             if (fleeLatched) retreat.counter(currentTick);
             if (BlazeVolley.hunting(order)) {
@@ -548,6 +562,9 @@ final class SurvivalReflexes {
                 return false;
             }
         }
+
+        if (blazeClaim != null && !blast && retreat.tridentSource() == null && !combatSwap
+                && pursueBlaze(player, threats, incomingArrow, currentTick)) return true;
 
         if (hurtLookTicks > 0) {
             closeScreenIfOpen();
@@ -954,6 +971,81 @@ final class SurvivalReflexes {
         } else EndermanHunt.faceBody(motor, mob);
         if (encounter != null) encounter.acting(tick);
         activeStatus = "fighting enderman from low cover";
+        return true;
+    }
+
+    /** Elective progress against Blazes is tied to the live physical order,
+     * not to a danger bearing or a generic permission to counterattack. */
+    private boolean pursueBlaze(ClientPlayerEntity player, List<CombatPlanner.ThreatInfo> hazards,
+                                boolean incoming, int tick) {
+        var claim = blazeClaim;
+        if (claim == null || !blazePermit.getAsBoolean() || claim.owner != huntOrder || claim.blaze.exhausted(tick)
+                || !player.isOnGround() || player.isTouchingWater() || player.isOnFire() || player.isInLava()
+                || player.hasVehicle() || client.currentScreen != null || gui.isBusy() || tick - perception.lastAttackTick() <= 8
+                || player.isUsingItem() && !player.getActiveItem().isOf(Items.SHIELD)
+                || !BlazeHunt.equipped(combatStance, player.getHealth(), player.getHungerManager().getFoodLevel(),
+                    Motor.bestHotbarWeaponScore(player), Motor.isShieldReady(player))) return false;
+        var seen = claim.recent(tick);
+        var drop = seen != null && seen.tick() == tick ? seen.position() : null;
+        var quarry = hazards.stream().filter(t -> t.kind() == CombatPlanner.ThreatKind.BLAZE && !t.occluded()
+            && claim.pursuit.accepts(t.entityId(), tick) && (encounter == null || encounter.allows(huntOrder, t.entityId(), tick)))
+            .findFirst().orElse(null);
+        if (quarry == null && drop == null) return false;
+        LivingEntity mob = quarry == null ? null : perception.findVisibleHostileById(quarry.entityId());
+        if (drop == null && (mob == null || !mob.isAlive() || !mob.canHit()
+                || encounter != null && !encounter.permits(huntOrder, mob, player, perception, tick))) return false;
+        BlockPos feet = player.getBlockPos();
+        if (!Encounter.exit(perception, feet, BlockPos.ofFloored(drop != null ? drop : mob.getPos()))) return false;
+        var move = claim.blaze.choose(tick, player.getPos(), player.getYaw(), quarry,
+            mob == null ? 0 : mob.getHealth(), mob == null ? Double.POSITIVE_INFINITY
+                : Motor.distanceToBox(player.getEyePos(), mob.getBoundingBox()),
+            drop, hazards, incoming || pursuit.blaze.bearing(tick) != null, player.isBlocking(),
+            perception.combatFlowProbe(), at -> !flood.near(at) && Encounter.dry(perception, at)
+                && (encounter == null || encounter.acceptsDrop(Vec3d.ofBottomCenter(at))),
+            at -> isSolidWall(perception.getObserved(at)));
+        if (move == null) return false;
+        if (encounter != null) encounter.acting(tick);
+        retreat.counter(tick);
+        if (drop == null) claim.seeQuarry(mob.getId(), mob.getPos(), tick);
+        lastAction = CombatPlanner.TacticalAction.SHIELD_HOLD;
+        if (move.action() == BlazeHunt.Action.STRIKE) {
+            claim.pursuit.contact(tick);
+            boolean sweep = sweepRisk(player, mob);
+            int slot = sweep ? BlazeVolley.singleTargetSlot(player.getInventory()) : -1;
+            boolean ready = (!sweep || slot >= 0) && player.getAttackCooldownProgress(.5f) >= .96f
+                && player.canInteractWithEntityIn(mob.getBoundingBox(), 0)
+                && client.crosshairTarget instanceof EntityHitResult hit && hit.getEntity() == mob;
+            if (ready && client.interactionManager != null) {
+                if (player.isUsingItem()) RangedSkill.interruptUse(player, client.interactionManager);
+                if (slot >= 0) player.getInventory().selectedSlot = slot;
+                else motor.selectBestWeapon();
+                if (motor.attackEntity(mob, .96f, false, () -> blazePermit.getAsBoolean() && !perception.hasIncomingArrow()
+                        && perception.findVisibleHostileById(mob.getId()) == mob && claim.owner == huntOrder
+                        && (encounter == null || encounter.permits(huntOrder, mob, player, perception, tick)))) {
+                    if (encounter != null) encounter.struck();
+                    lastAction = CombatPlanner.TacticalAction.FIGHT;
+                    activeStatus = "striking a blaze between volleys";
+                    return true;
+                }
+            }
+            raiseShield(player, mob.getEyePos());
+            motor.aimAtEntity(mob, false);
+            activeStatus = "lining up a guarded blaze strike";
+            return true;
+        }
+        if (move.action() == BlazeHunt.Action.ADVANCE) {
+            motor.aimAtEntity(mob, false);
+            lastAction = CombatPlanner.TacticalAction.RUSH;
+            activeStatus = "closing on a blaze between volleys";
+        } else {
+            var shooter = CombatPlanner.firingThreat(hazards);
+            if (shooter == null) return false;
+            raiseShield(player, RetreatCourse.shieldAim(player.getPos(), shooter, hazards, incoming ? firingLine() : null));
+            if (move.step() != null) lastAction = CombatPlanner.TacticalAction.SHIELD_ADVANCE;
+            activeStatus = drop != null ? "guarding a blaze rod pickup"
+                : move.step() == null ? "blocking the blaze volley" : "approaching a blaze behind the shield";
+        }
+        if (move.step() != null) motor.moveRelativeToYaw(move.step().dx(), move.step().dz(), false, false);
         return true;
     }
 

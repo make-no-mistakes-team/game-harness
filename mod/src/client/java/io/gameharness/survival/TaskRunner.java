@@ -669,7 +669,7 @@ final class TaskRunner {
      * still owns movement on landing. Keep all normal commitment checks. */
     Task beforeReflexes(int tick) {
         if (changingPlan && !dispatchStopped && !queue.isEmpty() && (queue.getFirst().kind() == TaskKind.BUILD_SHELTER
-                || encounters.follows(queue.getFirst())))
+                || BlazeVolley.hunting(queue.getFirst()) || encounters.follows(queue.getFirst())))
             yieldToPlan(tick);
         // A pickup can release the next order. Give that order its own
         // baseline before the same tick's defensive movement.
@@ -682,6 +682,20 @@ final class TaskRunner {
         var scoped = encounters.owns(work);
         if (!scoped) releaseEncounterAim();
         reflexes.followHunt(work, scoped ? encounters : null);
+        var claim = blazeWork();
+        if (claim != null && client != null && client.player != null && inventorySettled()
+                && !fieldWork.beyondReach(work, client.player.getBlockPos(), tick)
+                && !mustFinishAction(tick) && !motor.isMining() && canPickUp(client.player, claim.item().getDefaultStack())) {
+            if (!scoped) {
+                for (var drop : perception.visibleDrops()) {
+                    if (!drop.isAlive() || !drop.getStack().isOf(claim.item()) || ignoredDrops.contains(drop.getId())
+                            || gui.discarded.near(claim.item(), drop.getBlockPos(), client.player.age)) continue;
+                    claim.sight(claim.item(), drop.getId(), drop.getPos(), tick, item -> GuiHands.countItem(client.player, item));
+                    break;
+                }
+            }
+            reflexes.followBlaze(claim, () -> blazeWork() == claim);
+        }
         reflexes.enderman = scoped ? encounters.claim().enderman
             : loot != null && loot.owner == work ? loot.enderman : null;
         return work;
@@ -710,6 +724,16 @@ final class TaskRunner {
     }
 
     Task combatOrder() { return encounters.order(physicalOrder()); }
+
+    /** The head must have its own pickup baseline before elective movement.
+     * A paused encounter returns its travel parent, never a new hunt. */
+    LootOrder blazeWork() {
+        var order = combatOrder();
+        if (!BlazeVolley.hunting(order)) return null;
+        if (encounters.owns(order)) return encounters.claim();
+        return loot != null && loot.owner == order && ("model".equals(order.source()) || "field".equals(order.source()))
+            ? loot : null;
+    }
 
     private Task physicalOrder() {
         // A pending landing or paid transfer can keep the old task alive
@@ -1445,7 +1469,7 @@ final class TaskRunner {
             }
         }
         boolean gathering = loot != null && loot.owner == active
-            && (loot.pursuit.committed(tick) || loot.recent(tick) != null);
+            && (loot.pursuit.committed(tick) || loot.recent(tick) != null || loot.blaze != null && loot.blaze.watching(tick));
         boolean travelling = !safetyActive && !tendingWater && !gathering && active != null && !gui.isBusy() && client.currentScreen == null
             && !(FieldWork.observation(active) && "inspect".equals(active.target()))
             && !shoreExit.active()
@@ -8768,6 +8792,42 @@ final class TaskRunner {
         return true;
     }
 
+    private boolean returnToSpawner(ClientPlayerEntity player, ClientWorld world, int tick) {
+        var hunt = loot.blaze;
+        var site = active.pos();
+        var feet = player.getBlockPos();
+        if (hunt == null || site == null || world.getRegistryKey() != World.NETHER
+                || behindRetreat(feet, site) || player.isOnFire() || player.isTouchingWater()
+                || player.hasVehicle() || perception.hasIncomingArrow() || reflexes.flood.near(site)
+                || !BlazeHunt.equipped(reflexes.combatStance(), player.getHealth(), player.getHungerManager().getFoodLevel(),
+                    Motor.bestHotbarWeaponScore(player), Motor.isShieldReady(player))) return false;
+        boolean walking = hunt.approach != null && route.currentPlan() == hunt.approach;
+        if (player.isOnGround()) {
+            if (!BlazeHunt.site(perception, feet, site)) return false;
+            if (BlazeHunt.lookout(perception, feet, site)) {
+                if (!hunt.watch(tick)) return false;
+                route.clear();
+                hunt.approach = null;
+                motor.lookAtPoint(Vec3d.ofCenter(site), Motor.LookMode.NORMAL);
+                statusText = "watching the observed spawner for blazes";
+                return true;
+            }
+            if (!walking) {
+                hunt.approach = BlazeHunt.walk(pathfinder, perception, feet, site);
+                if (hunt.approach == null) return false;
+                route.setPlan(hunt.approach);
+            }
+        } else if (!walking) return false;
+        var walkingStatus = route.tick(tick, false);
+        if (walkingStatus == RouteExecutor.Status.INVALIDATED || walkingStatus == RouteExecutor.Status.STUCK) {
+            route.clear();
+            finishActive("partial", loot.report() + ", spawner approach blocked", tick);
+            return true;
+        }
+        statusText = "approaching a lookout near the observed spawner";
+        return true;
+    }
+
     /** Hunt or engage ANY visible living entity matching active.target() (cow, sheep, blaze, enderman, spider, etc.). */
     private void tickHuntEntity(ClientPlayerEntity player, ClientWorld world, int currentTick) {
         String target = FoodRecovery.target(active);
@@ -8824,6 +8884,8 @@ final class TaskRunner {
         }
         var pursuit = loot.pursuit;
         if (quarry == null) {
+            if (loot.blaze != null && !pursuit.committed(currentTick) && loot.recent(currentTick) == null
+                    && !loot.checkingQuarry(currentTick) && returnToSpawner(player, world, currentTick)) return;
             route.clear();
             pursuitGoal = null;
             if (loot.enderman != null && finishEndermanPanel(player, currentTick)) return;
@@ -8846,6 +8908,12 @@ final class TaskRunner {
             // Check that bearing briefly without walking to an unseen hostile.
             checkLootBearing(player, currentTick);
             statusText = "checking for " + target;
+            return;
+        }
+        // The Blaze controller or the bow owns all pursuit and strikes. A
+        // refusal must not fall through to generic pursuit of a flying mob.
+        if (loot.blaze != null) {
+            finishActive("partial", loot.report() + ", no safe opening to approach the blaze", currentTick);
             return;
         }
         BlockPos here = player.getBlockPos();
@@ -8999,6 +9067,7 @@ final class TaskRunner {
     private LivingEntity observeQuarry(ClientPlayerEntity player, int tick) {
         var pursuit = loot.pursuit;
         if (pursuit.tracking() && !pursuit.committed(tick) && !loot.checkingQuarry(tick)
+                && !(loot.blaze != null && loot.blaze.pursuing(tick))
                 && !(loot.enderman != null && loot.enderman.waiting(tick))) {
             pursuit.retire(tick);
             pursuitGoal = null;

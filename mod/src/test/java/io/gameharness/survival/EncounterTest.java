@@ -100,6 +100,7 @@ final class EncounterTest {
         rods = 4;
         var hunt = see(travel, 14, FIRST);
         assertTrue(BlazeVolley.hunting(hunt));
+        assertSame(scope.claim(), actor.blazeWork());
         assertEquals(4, actor.encounterState(14).get("baseline").getAsInt());
         assertNull(actor.activeTask());
         assertEquals(List.of(travel), actor.queuedTasks());
@@ -149,6 +150,7 @@ final class EncounterTest {
         var old = see(travel, 12, FIRST);
         assertTrue(scope.canShoot(old, 12, 12, arrows));
         assertTrue(plan("withdraw", 12, false, "[]", REVOKE).admit(actor, 2, DIM, 4, 13).accepted());
+        assertNull(actor.blazeWork(), "withdrawal removes melee as well as ranged pursuit");
         assertFalse(shoot(old, 12, 12, true), "an earlier approval is not a release capability");
         assertSame(travel, see(travel, 13, FIRST));
         assertTrue(plan("again", 13, false, "[]", BLAZE).admit(actor, 2, DIM, 4, 14).accepted());
@@ -359,5 +361,70 @@ final class EncounterTest {
         sight.recordObserved(pos.down(), Blocks.NETHER_BRICKS.getDefaultState(), false);
         sight.recordObserved(pos, Blocks.AIR.getDefaultState(), false);
         sight.recordObserved(pos.up(), Blocks.AIR.getDefaultState(), false);
+    }
+
+    @Test void directBlazeOrderOwnsOnePhysicalBaselineThroughDefenseAndReplacement() {
+        var request = TRAVEL.replace("explore", "hunt_entity").replace("seek:ridge", "blaze").replace("180", "1");
+        assertTrue(plan("trip", 10, false, request, "null").admit(actor, 2, DIM, 4, 11).accepted());
+        var head = actor.beforeReflexes(12);
+        assertNull(actor.blazeWork(), "missing inventory cannot authorize pursuit");
+        assertFalse(actor.settleLoot(head, this::stock, 12));
+        var old = actor.blazeWork();
+        assertSame(head, old.owner);
+        assertNotNull(old.blaze);
+        old.seeQuarry(14, HERE.add(0, 0, 8), 13);
+        old.defense(13);
+        assertSame(head, actor.beforeReflexes(14));
+        assertTrue(plan("next", 14, true, request.replace("count\":1", "count\":2"), "null").admit(actor, 2, DIM, 4, 15).accepted());
+        assertNull(actor.blazeWork());
+        var replacement = actor.beforeReflexes(16);
+        assertFalse(actor.settleLoot(replacement, this::stock, 16));
+        var live = actor.blazeWork();
+        assertNotSame(old, live);
+        assertNotSame(old.blaze, live.blaze);
+        live.seeQuarry(14, HERE.add(0, 0, 2), 16);
+        live.attacked(14, 16);
+        live.observeDeath(17, id -> id == 14);
+        assertFalse(live.pursuit.tracking(), "a defeated target no longer blocks the next sighting");
+        assertFalse(actor.settleLoot(replacement, this::stock, 17), "a kill is not a rod");
+        live.sight(Items.BLAZE_ROD, 91, HERE.add(0, 0, 1), 17, this::stock);
+        assertFalse(actor.settleLoot(replacement, this::stock, 17));
+        rods += 2;
+        assertFalse(actor.settleLoot(head, this::stock, 18));
+        assertTrue(actor.settleLoot(replacement, this::stock, 18));
+        assertNull(actor.blazeWork());
+    }
+
+    @Test void onlyAnObservedSpawnerWithAReversibleWalkCanAnchorAnotherRodAttempt() {
+        var request = TRAVEL.replace("explore", "hunt_entity").replace("seek:ridge", "blaze")
+            .replace("180", "2").replace("null", "0").replace("y\":0", "y\":65").replace("z\":0", "z\":12");
+        assertTrue(plan("trip", 10, false, request, "null").admit(actor, 2, DIM, 4, 11).accepted());
+        var head = actor.beforeReflexes(12);
+        var feet = BlockPos.ofFloored(HERE);
+        assertEquals(feet.south(12), head.pos());
+        assertFalse(actor.settleLoot(head, this::stock, 12));
+        var work = actor.blazeWork().blaze;
+        var sight = new Perception(null, false);
+        var paths = new Pathfinder();
+        for (int n = -1; n < 12; n++) tread(sight, feet.south(n));
+        assertNull(BlazeHunt.walk(paths, sight, feet, head.pos()));
+        sight.recordObserved(head.pos(), Blocks.SPAWNER.getDefaultState(), false);
+        var walk = BlazeHunt.walk(paths, sight, feet, head.pos());
+        assertNotNull(walk);
+        assertTrue(walk.steps().stream().allMatch(s -> s.toBreak().isEmpty() && s.toPlace().isEmpty()));
+        assertTrue(BlazeHunt.lookout(sight, walk.bestNode(), head.pos()));
+        assertTrue(work.watch(42));
+        assertTrue(work.watch(850));
+        assertFalse(work.watch(862), "a repeated arrival is not a new spawn cycle");
+        rods++;
+        assertFalse(actor.settleLoot(head, this::stock, 863));
+        assertTrue(work.watch(864));
+        sight.recordObserved(feet.south(3).down(), Blocks.LAVA.getDefaultState(), false);
+        assertNull(BlazeHunt.walk(paths, sight, feet, head.pos()));
+        sight.recordObserved(head.pos(), Blocks.AIR.getDefaultState(), false);
+        assertFalse(BlazeHunt.site(sight, feet, head.pos()));
+        rods++;
+        assertTrue(actor.settleLoot(head, this::stock, 990));
+        assertNull(actor.blazeWork());
     }
 }

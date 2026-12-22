@@ -51,6 +51,7 @@ final class LootOrder {
     final Task owner;
     final HuntPursuit pursuit = new HuntPursuit();
     final EndermanHunt enderman;
+    final BlazeHunt blaze;
     private final boolean any;
     private Item item;
     private int before, gained;
@@ -77,6 +78,7 @@ final class LootOrder {
 
     LootOrder(Task task, ToIntFunction<Item> count, int tick) {
         owner = task;
+        blaze = BlazeVolley.hunting(task) ? new BlazeHunt() : null;
         enderman = EndermanHunt.ordered(task) ? new EndermanHunt() : null;
         item = task.kind() == TaskKind.COLLECT_DROPS
             ? TaskRunner.requestedDrop(task) : material(FoodRecovery.target(task));
@@ -94,7 +96,7 @@ final class LootOrder {
     /** Unmapped species have a defeat quota. A defensive swing at a different
      * mob and the disappearance of a target cannot satisfy that quota. */
     void attacked(int id, int tick) {
-        if (item != null || owner.kind() != TaskKind.HUNT_ENTITY || id == -1
+        if (item != null && blaze == null || owner.kind() != TaskKind.HUNT_ENTITY || id == -1
                 || !pursuit.tracking() || !pursuit.accepts(id, tick)) return;
         victim = id;
         attackedAt = tick;
@@ -104,7 +106,10 @@ final class LootOrder {
         if (victim == -1) return;
         if (tick - attackedAt <= 16) {
             if (!confirmedDead.test(victim)) return;
-            deaths++;
+            // Release a confirmed fallen Blaze for the next close target.
+            // Only a pickup can satisfy the material order.
+            if (blaze == null) deaths++;
+            else blaze.defeated(tick);
             pursuit.retire(tick);
         }
         victim = -1;
@@ -118,6 +123,10 @@ final class LootOrder {
         int now = count.applyAsInt(item) - before;
         if (now > gained) {
             gained = now;
+            if (blaze != null) {
+                blaze.collected();
+                pursuit.forgetQuarry();
+            }
             forgetDrop();
             checkUntil = tick + 20;
         }

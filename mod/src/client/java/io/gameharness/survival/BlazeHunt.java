@@ -1,0 +1,199 @@
+package io.gameharness.survival;
+
+import static io.gameharness.survival.CombatPlanner.*;
+
+import java.util.List;
+import java.util.function.Predicate;
+import net.minecraft.block.Blocks;
+import net.minecraft.util.math.BlockPos;
+import net.minecraft.util.math.Vec3d;
+
+/** A physical hunt can spend a lull closing along a corridor. No shot timer
+ * is inferred from a pack. Every visible firing lane has to agree. */
+final class BlazeHunt {
+    enum Action { GUARD, ADVANCE, FLANK, STRIKE, COLLECT }
+    record Move(Action action, Approach step) {}
+
+    private int started = -1, progress, lastHot = -100, target = -1;
+    private double bestRange;
+    private float lowestHealth;
+    private int watchStart = -1, watchingAt = -1, lastContact = -100;
+    Pathfinder.Plan approach;
+
+    boolean watching(int tick) { return tick == watchingAt; }
+
+    void defeated(int tick) {
+        progress = tick;
+        target = -1;
+    }
+
+    void collected() {
+        started = watchStart = target = -1;
+        approach = null;
+    }
+
+    /** Give a quiet, observed spawner a bounded watch. Losing sight or
+     * returning from a retreat does not restart the waiting budget. */
+    boolean watch(int tick) {
+        if (watchStart < 0) watchStart = tick;
+        if (tick - watchStart >= 820) return false;
+        watchingAt = tick;
+        if (tick - lastContact > 40) started = target = -1;
+        return true;
+    }
+
+    static boolean site(Perception sight, BlockPos feet, BlockPos at) {
+        if (at == null || feet.getSquaredDistance(at) > 24 * 24) return false;
+        var block = sight.getObserved(at);
+        return block != null && block.isOf(Blocks.SPAWNER) && Encounter.exit(sight, feet, at);
+    }
+
+    static boolean lookout(Perception sight, BlockPos feet, BlockPos at) {
+        if (feet.getSquaredDistance(at) > 36 || Math.abs(feet.getY() - at.getY()) > 2
+                || !Encounter.exit(sight, feet, at)) return false;
+        var eye = Vec3d.ofBottomCenter(feet).add(0, 1.6, 0);
+        var ray = Vec3d.ofCenter(at).subtract(eye);
+        int n = (int) Math.ceil(ray.length() * 3);
+        for (int i = 1; i < n; i++) {
+            var p = BlockPos.ofFloored(eye.add(ray.multiply((double) i / n)));
+            if (!p.equals(at) && !Pathfinder.dry(sight.getObserved(p))) return false;
+        }
+        return true;
+    }
+
+    /** Position denotes an observed block, never an unseen entity. No
+     * excavation, bridge, speculative landing or breaking the spawner. */
+    static Pathfinder.Plan walk(Pathfinder paths, Perception sight, BlockPos feet, BlockPos at) {
+        if (!site(sight, feet, at)) return null;
+        var goal = new Pathfinder.Goal() {
+            public boolean isSatisfied(int x, int y, int z) {
+                return lookout(sight, new BlockPos(x, y, z), at);
+            }
+            public double heuristic(int x, int y, int z) {
+                return Pathfinder.ticksEstimate(x, y, z, at.getX(), at.getY(), at.getZ());
+            }
+            public boolean allowsStep(Pathfinder.Step step) {
+                return step.toBreak().isEmpty() && step.toPlace().isEmpty() && !step.to().equals(at.up())
+                    && step.to().getSquaredDistance(at) <= 24 * 24 && Encounter.dry(sight, step.to());
+            }
+            public boolean acceptsPartial(int x, int y, int z) { return false; }
+        };
+        var route = paths.search(sight, null, feet, goal, HuntPursuit.incidentalPath());
+        return route.complete() && route.steps().size() <= 32 ? route : null;
+    }
+
+    boolean pursuing(int tick) { return started >= 0 && !exhausted(tick); }
+
+    boolean exhausted(int tick) {
+        return started >= 0 && (tick - started >= 260 || tick - progress >= 75);
+    }
+
+    private boolean progress(int tick, int id, double reach, float health) {
+        if (exhausted(tick)) return false;
+        if (started < 0) started = progress = tick;
+        if (target != id) {
+            target = id;
+            bestRange = reach;
+            lowestHealth = health;
+        } else if (reach < bestRange - .55 || health < lowestHealth - .1f) {
+            progress = tick;
+            bestRange = reach;
+            lowestHealth = Math.min(lowestHealth, health);
+        }
+        return true;
+    }
+
+    static boolean equipped(CombatStance stance, float health, int food, double weapon, boolean shield) {
+        return stance != CombatStance.FLEE && stance != CombatStance.SHELTER
+            && health >= 14 && food > 6 && weapon >= 6.5 && shield;
+    }
+
+    /** A witnessed drop takes precedence. The caller must renew the sighting
+     * and permission on every tick, including the tick of the actual swing. */
+    Move choose(int tick, Vec3d pos, float yaw, ThreatInfo quarry, float health, double reach,
+                Vec3d drop, List<ThreatInfo> hazards, boolean flight, boolean blocking,
+                CellProbe probe, Predicate<BlockPos> safe, Predicate<BlockPos> wall) {
+        if (drop == null && (quarry == null || quarry.occluded()
+                || quarry.kind() != ThreatKind.BLAZE || quarry.dist() > 16)) return null;
+        var feet = BlockPos.ofFloored(pos);
+        if (!safe.test(feet)) return null;
+        Vec3d goal = drop != null ? drop : new Vec3d(quarry.x(), quarry.y(), quarry.z());
+        if (drop != null && (pos.distanceTo(drop) > 7 || !safe.test(BlockPos.ofFloored(drop)))) return null;
+        int attackers = 0;
+        boolean hot = false, focus = false;
+        for (var t : hazards) {
+            if (t.occluded()) {
+                if (t.memoryAgeTicks() <= 16 && (t.rangedDrawing() || t.dist() < 5)
+                        && !ShieldRetreat.screened(pos, t, wall)) return null;
+                continue;
+            }
+            if (t.kind() != ThreatKind.BLAZE) {
+                if (t.firingLine() || t.dist() < 10 || t.blastRisk()) return null;
+                continue;
+            }
+            if (!t.firingLine()) continue;
+            if (++attackers > 3) return null;
+            boolean selected = drop == null && t.entityId() == quarry.entityId();
+            if (selected) focus = true;
+            if (!selected && t.dist() < 3.8) return null;
+            // A Blaze can stay lit in point-blank melee. An actual flight
+            // still takes priority over an otherwise ready swing.
+            if (t.rangedDrawing() && (!selected || t.dist() >= 2)) hot = true;
+        }
+        if (attackers == 0 || drop == null && !focus || !commonArc(pos, hazards)) return null;
+        lastContact = tick;
+        approach = null;
+        if (hot || flight) lastHot = tick;
+        if (!progress(tick, drop == null ? quarry.entityId() : -2,
+                drop == null ? reach : pos.distanceTo(drop), health)) return null;
+        boolean guard = flight || hot || tick - lastHot <= 16;
+        if (flight || guard && !blocking) return new Move(Action.GUARD, null);
+        if (drop == null && reach <= 2.92) return new Move(guard ? Action.GUARD : Action.STRIKE, null);
+        if (drop != null && pos.distanceTo(drop) <= .65) return new Move(Action.GUARD, null);
+        if (Math.abs(goal.y - pos.y) > 2.75) return null;
+        // Never spend a lull by closing on two melee threats together. A
+        // side tread behind a jamb can remove a second line from view.
+        Approach best = null;
+        double score = Double.NEGATIVE_INFINITY;
+        boolean flank = false;
+        for (int i = 0; i < 8; i++) {
+            double angle = Math.toRadians(yaw + 45 * i);
+            double dx = -Math.sin(angle), dz = Math.cos(angle);
+            Vec3d end = pos.add(dx, 0, dz);
+            BlockPos to = BlockPos.ofFloored(end);
+            if (feet.equals(to) || !safe.test(to)
+                    || dryStep(probe, feet.getX(), feet.getY(), feet.getZ(), to.getX(), to.getZ()) != feet.getY()
+                    || !commonArc(end, hazards)) continue;
+            double gain = pos.distanceTo(goal) - end.distanceTo(goal);
+            boolean screened = false, exposed = false;
+            for (var t : hazards) {
+                if (t.occluded() || t.kind() != ThreatKind.BLAZE || !t.firingLine()
+                        || drop == null && t.entityId() == quarry.entityId()) continue;
+                if (ShieldRetreat.screened(end, t, wall)) screened = true;
+                else if (Math.hypot(end.x - t.x(), end.z - t.z()) < 4) exposed = true;
+            }
+            if (exposed || gain < (screened ? -.15 : .35)) continue;
+            double quality = gain + (screened ? .65 : 0);
+            if (quality > score) {
+                score = quality;
+                best = new Approach(dx, dz, false, false);
+                flank = screened;
+            }
+        }
+        if (best == null) return guard ? new Move(Action.GUARD, null) : null;
+        return new Move(drop != null ? Action.COLLECT : guard || flank ? Action.FLANK : Action.ADVANCE, best);
+    }
+
+    private static boolean commonArc(Vec3d pos, List<ThreatInfo> hazards) {
+        for (var first : hazards) {
+            if (first.occluded() || !first.firingLine()) continue;
+            double dx = first.x() - pos.x, dz = first.z() - pos.z;
+            for (var other : hazards) {
+                if (other == first || other.occluded() || !other.firingLine()) continue;
+                double x = other.x() - pos.x, z = other.z() - pos.z;
+                if (dx * x + dz * z < .5 * Math.hypot(dx, dz) * Math.hypot(x, z)) return false;
+            }
+        }
+        return true;
+    }
+}

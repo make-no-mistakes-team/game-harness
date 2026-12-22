@@ -39,6 +39,26 @@ class SurfaceCrossingTest {
         assertFalse(action.active());
     }
 
+    @Test void emergeOnARaisedSandBankWithoutCyclingBackIntoTheChannel() {
+        var facts=river();
+        var action=new SurfaceCrossing();
+        for(int i=6;i<=9;i++) {
+            var shore=FROM.plus(0,0,i);
+            facts.put(shore,SAND);
+            facts.put(shore.up().up(),AIR);
+        }
+        assertTrue(action.begin(see(0,1),facts::get,FROM.plus(0,4,36)));
+        for(int i=0;i<6;i++) {
+            var move=action.tick(see(i,1+i*8),facts::get,true);
+            assertEquals(i+1,move.move().cell().z());
+            if(i==5) {
+                assertEquals(64,move.move().cell().y());
+                assertTrue(move.jump());
+            }
+        }
+        assertNull(action.tick(ExecutiveTest.sample(49,FROM.plus(0,1,6).base(),List.of(),Map.of()),facts::get,true));
+    }
+
     @Test void neverEnterAnUnknownOrRoofedChannelOrRetainARevokedCrossing() {
         var facts=river();
         var action=new SurfaceCrossing();

@@ -43,6 +43,14 @@ final class SurfaceCrossing {
             }
         }
         if(found==null)return false;
+        // A visible dry step that is at least as useful avoids repeated
+        // bank entries along a diagonal course.
+        for(var d:DIR) {
+            var adjacent=s.feet().plus(d[0],0,d[1]);
+            if(adjacent.horizontal(target)>found.horizontal(target)+.5)continue;
+            if(Navigation.passable(read,s.feet(),adjacent) || Navigation.passable(read,s.feet(),adjacent.down()))
+                return false;
+        }
         entry=s.feet();goal=target;water=found;advanced=s.tick();
         best=distance(goal,s.position());returning=false;landing=null;
         return true;
@@ -86,9 +94,10 @@ final class SurfaceCrossing {
         for(var d:DIR) {
             var tile=center.plus(d[0],0,d[1]);
             double gap=tile.horizontal(aim);
-            if(exit(read,tile.up()) && gap<nearest && (fromBank>2 || returning)
-                    && (returning || tile.up().horizontal(entry)>2)) {
-                bank=tile.up();nearest=gap;
+            Cell shore=exit(read,tile.up())?tile.up():exit(read,tile.up().up())?tile.up().up():null;
+            if(shore!=null && gap<nearest && (fromBank>2 || returning || gap+.2<remaining)
+                    && (returning || !shore.equals(entry))) {
+                bank=shore;nearest=gap;
             } else if(surface(read,tile) && gap<shortest) {
                 next=tile;shortest=gap;
             } else if((read.apply(tile)==null || read.apply(tile.up())==null || read.apply(tile.up().up())==null) && gap<unseen){unknown=tile;unseen=gap;}

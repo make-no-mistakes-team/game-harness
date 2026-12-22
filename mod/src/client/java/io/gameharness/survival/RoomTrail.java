@@ -142,6 +142,29 @@ final class RoomTrail {
         return false;
     }
 
+    // A landing in plain rock can be several bends from the brickwork.
+    // Follow only a complete witnessed connection. Never probe a dead end
+    // simply because it points at a clue on the other side of a wall.
+    private Choice approach(BlockPos feet, Perception sight) {
+        var seen = new HashSet<BlockPos>();
+        var paths = new ArrayDeque<Node>();
+        seen.add(feet);
+        paths.add(new Node(feet, null, null, 0, 0));
+        while (!paths.isEmpty() && seen.size() <= 512) {
+            var n = paths.removeFirst();
+            if (n.distance >= 24) break;
+            for (var d : Direction.Type.HORIZONTAL) {
+                var step = edge(n.at, d, sight::remembered);
+                if (step == null || step.action != Action.WALK || door(sight.remembered(step.at))
+                        || refused.contains(new Edge(n.at, step.at)) || !seen.add(step.at)) continue;
+                var first = n.first == null ? step : n.first;
+                if (passage(step.at, sight::remembered)) return new Choice(first, step.at, true);
+                paths.addLast(new Node(step.at, first, d, n.distance + 1, 0));
+            }
+        }
+        return null;
+    }
+
     // Distance through known passage wins over distance through walls. Prefer
     // continuing the current corridor to checking both margins of each row.
     Choice choose(BlockPos feet, Direction heading, Perception sight, BlockPos frame) {
@@ -149,6 +172,7 @@ final class RoomTrail {
             var live = sight.remembered(p);
             return live != null || sight.getObserved(p) != null ? live : corridor.get(p);
         };
+        if (frame == null && !passage(feet, read)) return approach(feet, sight);
         var found = new HashSet<BlockPos>();
         found.add(feet);
         var queue = new ArrayDeque<Node>();

@@ -18,6 +18,7 @@ final class StrongholdRooms {
     private RoomTrail trail = new RoomTrail();
     private TaskRunner.Task owner;
     private BlockPos entrance, from;
+    private boolean mayOpen;
     private RoomTrail.Choice choice;
     private Direction heading;
     private int started, clicked, baseline, sinceNew, lastTick;
@@ -108,7 +109,8 @@ final class StrongholdRooms {
         BlockPos frame = nearbyFrame(sight, feet, tick);
         if (frame != null) return stop("completed", "observed End portal frame at " + frame.toShortString());
         if (owner != task) {
-            if (sight.findNearestObservedBlocks(RoomTrail::clue, feet, 6, 1, null).isEmpty())
+            if (sight.findNearestObservedBlocks(RoomTrail::clue, feet, 24, 1, null).isEmpty()
+                    && sight.nearestObserved(sight.observedEndFrames(), feet, 24, null) == null)
                 return stop("blocked", "approach observed stronghold masonry first");
             owner = task;
             from = feet;
@@ -118,10 +120,22 @@ final class StrongholdRooms {
             sinceNew = 0;
             lastMiss = "";
             choice = null;
-            entrance = "portal_room:entrance".equals(task.target()) ? entrance(feet, heading, sight, permitted) : null;
+            entrance = null;
+            mayOpen = "portal_room:entrance".equals(task.target());
         }
         if (!RoomTrail.floor(sight.remembered(feet.down())))
             return stop("blocked", "need a supported landing beside the masonry");
+        // The authorized doorway may be at the end of the approach.
+        // Never start a second opening or cut after entering the corridor.
+        if (mayOpen) {
+            if (RoomTrail.clue(sight.remembered(feet.down()))) mayOpen = false;
+            else if ((entrance = entrance(feet, heading, sight, permitted)) != null) {
+                from = feet;
+                choice = null;
+                started = tick;
+                mayOpen = false;
+            }
+        }
         if (entrance != null) {
             var cut = Pathfinder.dry(sight.remembered(entrance.up())) ? entrance : entrance.up();
             if (!Pathfinder.dry(sight.remembered(cut))) {

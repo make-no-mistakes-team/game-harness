@@ -189,6 +189,40 @@ final class StrongholdRoomsTest {
         assertTrue(trail.positions() < 65, "do not pace around a known hallway");
     }
 
+    @Test void resumeThroughASeenDoglegWithoutPacingTheApproachOrCuttingThroughIt() {
+        sight.enterDimension(World.OVERWORLD);
+        for (int i = 0; i <= 12; i++) {
+            var p = start.east(Math.min(i, 7)).north(Math.max(0, i - 7));
+            tread(p);
+            if (i < 12) cells.put(p.down(), Blocks.STONE.getDefaultState());
+        }
+        cells.forEach((p, state) -> sight.recordObserved(p, state, false));
+        var feet = start;
+        for (int i = 1; i <= 12; i++) {
+            trail.observe(feet, sight);
+            var choice = trail.choose(feet, Direction.WEST, sight, null);
+            assertNotNull(choice, "stranded at " + feet);
+            assertEquals(RoomTrail.Action.WALK, choice.step().action());
+            feet = choice.step().at();
+            assertEquals(start.east(Math.min(i, 7)).north(Math.max(0, i - 7)), feet);
+        }
+        trail.observe(feet, sight);
+        assertNull(trail.choose(feet, Direction.NORTH, sight, null));
+        var bridge = start.east(4);
+        for (var obstacle : new Block[]{Blocks.LAVA, Blocks.NETHER_PORTAL}) {
+            sight.recordObserved(bridge, obstacle.getDefaultState(), false);
+            assertNull(trail.choose(start, Direction.EAST, sight, null));
+        }
+        sight.recordObserved(bridge, Blocks.STONE.getDefaultState(), false);
+        assertNotNull(trail.choose(start, Direction.EAST, sight, null), "one step up with clear headroom");
+        sight.recordObserved(bridge.up(), Blocks.STONE.getDefaultState(), false);
+        assertNull(trail.choose(start, Direction.EAST, sight, null), "sealed passage");
+        sight.recordObserved(bridge.up(), Blocks.AIR.getDefaultState(), false);
+        sight.recordObserved(bridge, Blocks.AIR.getDefaultState(), false);
+        sight.recordObserved(feet.down(), Blocks.STONE.getDefaultState(), false);
+        assertNull(trail.choose(start, Direction.EAST, sight, null));
+    }
+
     @Test void entranceNeedsTwoSafeBricksAndAConfirmedFloor() {
         tread(start);
         cells.put(start.down(), Blocks.STONE.getDefaultState());

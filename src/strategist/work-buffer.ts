@@ -27,12 +27,13 @@ interface Snapshot {
   activeTask?: Order | null;
   queuedTasks: Order[];
   modelOrders?: { workId: string }[];
-  fieldWork?: (FieldRule & { after?: string; eligible?: boolean })[];
+  fieldWork?: (FieldRule & { id?: string; after?: string; eligible?: boolean; ready?: boolean })[];
   onEnd?: { job: string; when: string; eligible: boolean }[];
   lastBranch?: { result: string; job: string; tick: number };
   effort?: { owner: string; workTicks?: number; workStallTicks?: number };
   activeFurnace?: { remainingSec: number };
-  recentReceipts?: { id: string; outcome: string }[];
+  effects?: { furnace?: { phase?: string; outstanding?: { phase?: string }[] } };
+  recentReceipts?: { id: string; outcome: string; kind?: string; target?: string }[];
   inventory: Record<string, number>;
   tools?: { stable: boolean };
   tick?: number;
@@ -136,10 +137,47 @@ export interface WorkBuffer {
   discovery?: { id: string; ore: string };
   handoff?: { id: string; reason: "partial" | "arrival" | "collection" };
   arrivalSlot?: boolean;
+  production?: { kind: "smelt" | "craft"; nextRecipe?: string; idleSlot?: boolean };
   missingEnd?: "success" | "blind" | "blocked" | "partial";
   checkAfterSec?: number;
   deferRefill?: boolean;
   routeRisk?: { id: string; reason: "probe" | "retreat" };
+}
+
+// This only predicts when a new physical job will invalidate a request.
+// The actor still checks the ingredients, the site and the actual pickup.
+function productionTransfer(st: Snapshot, buffer: WorkBuffer) {
+  const active = st.activeTask;
+  const idle = st.fieldWork?.find(r => r.when === "idle" && (r.kind === "smelt" || r.kind === "craft"));
+  const furnace = st.effects?.furnace;
+  const single = buffer.orders === 1 && active?.id === buffer.tailId;
+  const recent = st.recentReceipts?.at(-1);
+  const input = active?.kind === "smelt" ? active.target
+    : idle?.kind === "smelt" ? idle.target
+    : recent?.kind === "smelt" && recent.outcome === "completed" ? recent.target : undefined;
+  const stock = input ? [input, stockKey({ kind: "smelt", target: input, count: 1 })?.slice("smelt:".length)] : [];
+  // Waiting for the workstation to return is not open-ended coverage.
+  if (!buffer.orders && idle?.id && idle.ready && idle.eligible)
+    return { key: "ready:" + idle.id, stock, maxMs: 2500 };
+  if (!single || !active) return;
+  if (active.kind === "smelt") {
+    if (idle?.id && idle.kind === "craft" && furnace?.phase === "collecting")
+      return { key: "collect:" + idle.id, stock, maxMs: 1500 };
+    // Let a larger authorized batch reach its confirmed clock. If the
+    // load stalls or is smaller than requested, promptly expose the tail.
+    if (active.source === "field" && !st.activeFurnace && !furnace?.outstanding?.some(site => site.phase !== "unconfirmed")
+        && ["idle", "placing", "checking"].includes(furnace?.phase ?? "")
+        && (active.count - (carried(active, st) ?? 0)) * 10 > buffer.leadSec && (st.effort?.workTicks ?? 0) <= 200)
+      return { key: "load:" + active.id, stock, maxMs: 10_000 };
+    if (buffer.state === "cooking" && st.activeFurnace)
+      return { key: "cook:" + active.id, stock, maxMs: (st.activeFurnace.remainingSec - buffer.leadSec + 1) * 1000 };
+  }
+  // The last few adjacent pickups can fund a previously granted batch.
+  // A stalled approach, missing ingredients or a large deficit cannot.
+  if (active.kind === "mine_ore" && idle?.id && idle.kind === "smelt" && idle.eligible
+      && stockKey(active) === idle.target && st.tools?.stable && st.effort?.owner === "work"
+      && (st.effort.workStallTicks ?? Infinity) < 60 && active.count - (carried(active, st) ?? 0) <= 3)
+    return { key: "gather:" + idle.id, stock, maxMs: Math.min(10_000, buffer.leadSec * 1000) };
 }
 
 function approachDistance(trip: Expedition, leadSec: number) {
@@ -216,10 +254,21 @@ export class PlanningWindow {
   private askedDiscovery?: string;
   private askedHandoff?: string;
   private askedRisk?: string;
+  private transfer?: { key: string; until: number };
 
   recordOrders(elapsedMs: number) {
     this.samples.push(elapsedMs);
     if (this.samples.length > 8) this.samples.shift();
+  }
+
+  // Never acknowledge a watch here. It stays pending for the next basis.
+  coalesce(st: Snapshot, buffer: WorkBuffer, now: number,
+      notices: () => readonly { when: string; subject: string }[]) {
+    const next = productionTransfer(st, buffer);
+    if (!next) return false;
+    if (next.key !== this.transfer?.key) this.transfer = { key: next.key, until: now + next.maxMs };
+    return now < this.transfer.until
+      && notices().every(n => n.when === "stock_changed" && next.stock.includes(n.subject));
   }
 
   // Measure progress toward this order, not path length. A walked
@@ -310,11 +359,19 @@ export class PlanningWindow {
     const ending = risk?.reason === "probe" ? "blind" : risk ? "blocked"
       : handoff?.reason === "partial" ? "partial" : handoff ? "success" : undefined;
     const coveredEnd = ending && options.some(branch => branch.when === ending);
+    const production = state === "uncovered" && orders.length === 1 && active && active.id === tail?.id
+      && (active.source === "field" || !!snapshot.activeFurnace) && (active.kind === "smelt" || active.kind === "craft")
+      ? active.kind : undefined;
+    const planned = production && options.some(o => o.when === "success");
+    const recipe = production === "smelt"
+      ? snapshot.fieldWork?.find(rule => rule.when === "idle" && rule.kind === "craft") : undefined;
     const checkAfterSec = left !== undefined && speed && left > 0 ? Math.floor(left / speed) : undefined;
     return { state, leadSec, orders: orders.length, idleOptions, tailId: tail?.id, depositId, discovery, handoff: coveredEnd ? undefined : handoff,
+      production: production && !planned ? { kind: production, nextRecipe: recipe?.target,
+        idleSlot: recipe && (snapshot.fieldWork?.length ?? 0) < 3 || undefined } : undefined,
       missingEnd: !coveredEnd && !guarded ? ending : undefined, checkAfterSec,
       arrivalSlot: onlyPartial && handoff?.reason === "arrival" && (snapshot.fieldWork?.length ?? 0) < 3 ? true : undefined,
-      deferRefill: deferRefill || undefined, routeRisk: coveredEnd ? undefined : risk,
+      deferRefill: planned || deferRefill || undefined, routeRisk: coveredEnd ? undefined : risk,
       searchId: !guarded && (snapshot.fieldWork?.length ?? 0) < 3 ? search?.id : undefined };
   }
 
@@ -352,6 +409,7 @@ export class PlanningWindow {
 
   reset() {
     this.distances = [];
+    this.transfer = undefined;
     this.askedTail = this.askedDeposit = this.askedDiscovery = this.askedHandoff = this.askedRisk = undefined;
   }
 }
@@ -368,6 +426,17 @@ export function continuityPrompt(buffer: WorkBuffer) {
       "A new task supersedes that alternative. If the next step requires new evidence, request a watch.";
   }
   if (buffer.state !== "empty" && buffer.state !== "uncovered") return "";
+  if (buffer.production) {
+    const { kind, nextRecipe, idleSlot } = buffer.production;
+    const stage = nextRecipe
+      ? `The furnace may fund the pending ${nextRecipe} craft. A direct order runs before that permission. Plan beyond the craft now.`
+      : kind === "smelt" ? "Protect this batch through collection. If granting a short recipe, consider another useful idle step in this decision, such as a separate funded batch from remaining inputs."
+      : "The craft may finish before you reply. A keep supplies no successor. If a route depends on the result, use onEnd for this craft with success and a useful alternative for blocked or partial.";
+    const reserve = idleSlot
+      ? "To add work after the short recipe, send replaceQueue=false, tasks=[], null onEnd and encounter, and just one new idle fieldWork rule for a distinct result. This appends without changing controls. It must also be useful if the recipe cannot run."
+      : "When useful, grant distinct idle options in order, even after a short recipe. Only funded work can run.";
+    return `${stage} ${reserve} Nearby permissions need an actual lead. Never pay twice, spend uncollected output or invent chores.`;
+  }
   if (buffer.routeRisk) {
     const warning = buffer.routeRisk.reason === "probe"
       ? "The survey has cut through rock without finding an opening."

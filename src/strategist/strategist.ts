@@ -77,7 +77,7 @@ interface LiveState extends TravelSightings {
   fastOptions?: unknown;
   facts?: { actor: string; through: number; failed: boolean; criticalLost: number };
   effort?: { owner: string; workId?: string; workTicks?: number; workStallTicks?: number; regionStallTicks?: number };
-  effects?: { meal?: { needsProcurement?: boolean } };
+  effects?: { meal?: { needsProcurement?: boolean }; furnace?: { phase?: string; outstanding?: { phase?: string }[] } };
   onEnd?: { job: string; when: string; next: Order; eligible: boolean; ready: boolean; reason: string }[];
   lastBranch?: { job: string; id: string; result: string; reason: string; tick: number };
   inventory: Record<string, number>;
@@ -694,9 +694,9 @@ export function composeMacroStrategist(options: StrategistOptions,
     const specific = parsed.onEnd !== null || parsed.encounter !== null;
     if (preparingTail && (parsed.replaceQueue || parsed.goalComplete || specific || parsed.fieldWork?.some(rule => rule.when !== "idle")))
       return discard("descent_in_progress");
-    const arrivalIdle = !specific && !!buffer.arrivalSlot && !parsed.replaceQueue && !parsed.tasks.length
+    const additiveIdle = !specific && !!(buffer.arrivalSlot || buffer.production?.idleSlot) && !parsed.replaceQueue && !parsed.tasks.length
       && parsed.fieldWork?.length === 1 && !!idleGrant;
-    const appendIdle = arrivalIdle || preparingTail && !!idleGrant;
+    const appendIdle = additiveIdle || preparingTail && !!idleGrant;
     const appendOnly = appendIdle || !!partial || !parsed.replaceQueue && parsed.tasks.length > 0 && parsed.fieldWork === null && !specific;
     const keepOnly = !parsed.goalComplete && !parsed.tasks.length && !idleGrant && !partial && !specific;
     if (partial && (!buffer.searchId || !itinerary(current).some(t => t.id === buffer.searchId)
@@ -719,7 +719,7 @@ export function composeMacroStrategist(options: StrategistOptions,
       invalidOrder = conditional;
       return discard("unknown_job");
     }
-    const controls = preparingTail || partial || arrivalIdle ? {} : {
+    const controls = preparingTail || partial || additiveIdle ? {} : {
       excavationMode: parsed.excavationMode, combatStance: parsed.combatStance,
       descentMethod: parsed.descentMethod, waitStyle: parsed.waitStyle,
     };
@@ -1043,15 +1043,15 @@ export function composeMacroStrategist(options: StrategistOptions,
         const travel = journey.due(st.tick) ? journey.assess(st) : undefined;
         const urgent = criticalCombat || freshFailure || freshHostileOnset || freshStall || freshMacroLoop || freshDeath || freshMeal;
         const fast = (memory.pending() || guide?.pending() || firstCriticalCombat || freshHostileOnset || freshStall || freshMacroLoop || freshDeath || freshMeal
-          || onLocalIdle || reconsiderFallback || !!buffer.handoff || !!buffer.routeRisk
+          || onLocalIdle || reconsiderFallback || !!buffer.handoff || !!buffer.routeRisk || !!buffer.production
           || discoveries.length > 0 || newSignal && price === "funded");
         const cooldownMs = fast ? MIN_COOLDOWN_MS
           : criticalCombat ? 16_000 : freshFailure || newSignal || travel || invalidOrder ? 8_000
           : schedule.cooldownMs;
-        // A temporary empty slot during a recipe can make a quota or
-        // reserve look uncovered. Don't price routine work on that view.
+        // Avoid pricing ordinary reserves against transient GUI contents.
+        // A final authorized field recipe needs a successor even mid-craft.
         const replenish = schedule.replenish && (st.tools?.stable !== false || !!buffer.discovery || !!buffer.handoff
-          || !!buffer.depositId || requests === 0);
+          || !!buffer.depositId || !!buffer.production || requests === 0);
         const prefetch = midDescent && !urgent && replenish;
         // An unchanged queue or continuing journey alone is not a reason
         // to poll. Retain the review if a verified climb stops or reverses.
@@ -1070,7 +1070,15 @@ export function composeMacroStrategist(options: StrategistOptions,
         // transfer. Never overwrite the actor's single mailbox.
         const awaitingAck = lastPlanId !== seenDecision;
         const crossingComplete = options.goal === "nether_portal" && st.dimension === "minecraft:the_nether";
-        if (eligible && waitMs <= 0 && !awaitingAck && !crossingComplete) {
+        // A paid batch or ready recipe can change the physical basis
+        // before a routine stock review could arrive. Keep genuine alerts,
+        // corrections, retries and all other watch notifications live.
+        const hold = eligible && waitMs <= 0 && !awaitingAck && requests > 0
+          && !urgent && !newSignal && !travel && !discoveries.length && !buffer.discovery
+          && !inspectionPending && !transportFailures && !invalidOrder && !guide?.pending()
+          && !st.stallAlert?.active && !st.macroLoopAlert?.active && st.effort?.owner !== "safety"
+          && planning.coalesce(st, buffer, now, () => memory.pending() ? memory.view().notices : []);
+        if (eligible && waitMs <= 0 && !awaitingAck && !crossingComplete && !hold) {
           lastRequestAt = now;
           if (visibleHostiles > 0) lastHostileRequestAt = now;
           const before = plansPublished;

@@ -94,6 +94,111 @@ async function scenario(name: string, initial: Data,
 try {
   await mkdir(join(root, "auth"));
   await writeFile(join(root, "auth/gameharness.sqlite"), "");
+  const tools = { stable: true, pickaxes: 1, pickUses: 90, woodPlanks: 10 };
+  const work = { owner: "work", workTicks: 70, workStallTicks: 4 };
+  const batch = { id: "batch", kind: "smelt", target: "raw_iron", count: 1, source: "field" };
+  const craft = { id: "recipe", kind: "craft", target: "bucket", count: 1, source: "field" };
+  const grant = { ...craft, when: "idle", eligible: false, ready: false };
+  const watches = (subject: string) => ({ read: null, remove: null,
+    watches: [{ id: "materials", when: "stock_changed", subject, ticks: 1100, rearm: true }] });
+  {
+    let turns = 0;
+    const ore = { ...cut, kind: "mine_ore", target: "iron", count: 4 };
+    const smelt = { ...batch, when: "idle", eligible: true, ready: false };
+    const run = await scenario("funded-batch", { activeTask: ore, tools, effort: work }, async save => {
+      if (!turns++) return { fieldWork: [smelt], observation: watches("raw_iron") };
+      now += 11_000;
+      await save({ tick: 630, activeFurnace: { remainingSec: 2 }, tools, inventory: { raw_iron: 3 } });
+      return { fieldWork: [{ ...grant, target: "flint_and_steel" }, { ...smelt, count: 3 }] };
+    });
+    await run.ack();
+    await run.advance(10_000, { inventory: { raw_iron: 1 }, fieldWork: [smelt] });
+    assert.equal(run.result().requests, 1, "the watched pickup funds the existing furnace permission");
+    await run.advance(6000, { inventory: { raw_iron: 3 } });
+    await run.advance(3000, { activeTask: null, inventory: { raw_iron: 4 }, fieldWork: [{ ...smelt, ready: true }] });
+    assert.equal(run.result().requests, 1, "don't launch a call just before a funded departure");
+    await run.advance(500, { activeTask: batch, tools: { ...tools, stable: false }, fieldDepartureTick: 402,
+      fieldWork: [], effects: { furnace: { phase: "checking" } } });
+    assert.equal(run.result().requests, 2, "plan beyond a short load as soon as the player takes it");
+    assert(prompt.includes("raw_iron") && prompt.includes('"when":"stock_changed"'), "the stock watch survives the transfer");
+    assert(prompt.includes("short recipe"));
+    const plan = await run.readPlan();
+    assert.equal(plan.basisTick, 410);
+    assert.deepEqual(plan.fieldWork.map((r: Data) => r.target), ["flint_and_steel", "raw_iron"]);
+    assert.equal(plan.replaceQueue, false);
+    await run.stop();
+  }
+  for (const add of [true, false]) {
+    let turns = 0;
+    const extra = { ...idle, kind: "explore", target: "seek:nearby supplies", count: 32 };
+    const cooking = { ...batch, count: 3 };
+    const run = await scenario("finish-paid-" + add, { activeTask: cooking, tools, fieldWork: [grant],
+      activeFurnace: { remainingSec: 29 }, effects: { furnace: { phase: "cooking" } },
+    }, async () => {
+      if (++turns === 1) return add ? {} : { observation: watches("iron_ingot") };
+      if (turns === 2) return add ? { fieldWork: [extra] } : {};
+      return append;
+    });
+    await run.ack();
+    await run.advance(12_000, { activeFurnace: { remainingSec: 17 } });
+    assert.equal(run.result().requests, 1, "a long funded batch still provides cover");
+    await run.advance(1000, { activeFurnace: { remainingSec: 16 } });
+    assert.equal(run.result().requests, 2);
+    assert(prompt.includes("bucket") && prompt.includes("after the short recipe"));
+    const delivery = await run.readPlan();
+    if (add) {
+      assert.equal(delivery.appendIdle, true, "add after the funding check without deleting the pending craft");
+      assert.deepEqual(delivery.fieldWork, [extra]);
+      assert.deepEqual(delivery.tasks, []);
+      assert.equal(delivery.combatStance, undefined);
+    }
+    await run.ack();
+    const other = add ? [{ ...extra, id: "next", eligible: true, ready: false }] : [];
+    await run.advance(15_500, { activeFurnace: undefined, effects: { furnace: { phase: "collecting" } },
+      tools: { ...tools, stable: false }, fieldWork: [grant, ...other] });
+    await run.advance(900, { activeTask: null, tools, effects: { furnace: { phase: "idle" } },
+      recentReceipts: [{ ...cooking, tick: 605, outcome: "completed", detail: "collected 3" }],
+      inventory: { iron_ingot: 3 }, fieldWork: [{ ...grant, ready: true, eligible: true }, ...other] });
+    assert.equal(run.result().requests, 2, "a ready recipe starts after workstation retrieval");
+    await run.advance(2050, { activeTask: craft, tools: { ...tools, stable: false }, fieldWork: other,
+      fieldDepartureTick: 645, effort: work });
+    assert.equal(run.result().requests, add ? 2 : 3, "only an exposed short craft needs a decision");
+    if (!add) {
+      assert((await run.readPlan()).basisWorkIds.includes(craft.id));
+      assert(prompt.includes("iron_ingot") && prompt.includes('"when":"stock_changed"'));
+    }
+    await run.stop();
+  }
+  for (const mode of ["unavailable", "missed", "threat", "other-stock", "failed"]) {
+    let turns = 0;
+    const run = await scenario("transfer-" + mode, { tools, effort: work }, async () => ++turns === 1
+      ? { fieldWork: [grant], observation: watches("diamond") } : append);
+    await run.ack();
+    const available = { ...grant, ready: true, eligible: mode !== "unavailable" };
+    await run.advance(9000, { activeTask: null, fieldWork: [available],
+      inventory: mode === "other-stock" ? { diamond: 1 } : {},
+      combat: mode === "threat" ? { visibleThreatCount: 1, armed: true } : undefined,
+      recentReceipts: mode === "failed" ? [{ ...cut, tick: 185, outcome: "failed", detail: "blocked" }] : [] });
+    if (mode === "missed") {
+      assert.equal(run.result().requests, 1, "allow the actor to start the brief funded job");
+      await run.advance(2500);
+    }
+    assert.equal(run.result().requests, 2, mode);
+    assert.equal((await run.readPlan()).tasks[0].target, "furnace");
+    await run.stop();
+  }
+  {
+    const run = await scenario("late-supplement", {
+      tools, activeTask: batch, activeFurnace: { remainingSec: 8 }, fieldWork: [grant],
+    }, async save => {
+      now += 10_000;
+      await save({ tick: 220, activeTask: craft, fieldDepartureTick: 215, fieldWork: [] });
+      return { fieldWork: [idle] };
+    });
+    assert.equal(run.result().plansPublished, 0, "an additive option cannot cross an actual field departure");
+    assert.equal((await run.discard()).reason, "field_departure");
+    await run.stop();
+  }
   for (const phase of ["sampling", "publish", "admission"]) {
     const food = { ...idle, id: "food", kind: "gather_food", target: "food", count: 6 };
     const ended = {tick: 25, fieldWork: [], fieldDepartureTick: 24,

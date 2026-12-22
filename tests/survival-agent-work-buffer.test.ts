@@ -229,6 +229,64 @@ test("recent task latency moves the furnace review ahead of exhaustion, within b
   expect(window.inspect(state).leadSec).toBe(30);
 });
 
+test("combine a funded pickup watch only for the near end of active work, before the next physical order", () => {
+  const window = new PlanningWindow();
+  const iron = { ...cut, kind: "mine_ore", target: "iron", count: 4 };
+  const smelt = { id: "batch", when: "idle", kind: "smelt", target: "raw_iron", count: 1, eligible: true } as const;
+  const state = { activeTask: iron, tools: { stable: true }, inventory: { raw_iron: 1 }, fieldWork: [smelt],
+    queuedTasks: [], effort: { owner: "work", workStallTicks: 10 } };
+  const pending = () => [{ when: "stock_changed", subject: "raw_iron" }];
+  for (const patch of [
+    { activeTask: { ...iron, count: 16 } },
+    { effort: { owner: "work", workStallTicks: 80 } },
+    { fieldWork: [{ ...smelt, eligible: false }] },
+    { fieldWork: [{ ...smelt, target: "raw_gold" as const }] },
+  ]) {
+    const s = { ...state, ...patch };
+    expect(window.coalesce(s, window.inspect(s), 0, pending)).toBeFalse();
+  }
+  const buffer = window.inspect(state);
+  expect(window.coalesce(state, buffer, 0, pending)).toBeTrue();
+  expect(window.coalesce(state, buffer, 400, () => [{ when: "receipt", subject: "mine_ore" }])).toBeFalse();
+  expect(window.coalesce(state, buffer, 10_000, pending)).toBeFalse();
+  window.reset();
+  expect(window.coalesce(state, buffer, 11_000, pending)).toBeTrue();
+});
+
+test("preserve room for the confirmed batch, its conditional craft and a useful reserve without polling", () => {
+  const window = new PlanningWindow();
+  const fire = { ...cook, source: "field", target: "raw_iron", count: 3 };
+  const grant = { id: "bucket", when: "idle", kind: "craft", target: "bucket", count: 1, eligible: false } as const;
+  const state = { activeTask: fire, queuedTasks: [], inventory: { raw_iron: 3 }, fieldWork: [grant],
+    effort: { owner: "work", workTicks: 1 }, effects: { furnace: { phase: "checking" } } };
+  const pending = () => [{ when: "stock_changed", subject: "iron_ingot" }];
+  expect(window.coalesce(state, window.inspect(state), 0, pending)).toBeTrue();
+  const loading = { ...state, effects: { furnace: { phase: "checking", outstanding: [{ phase: "unconfirmed" }] } } };
+  expect(window.coalesce(loading, window.inspect(loading), 4200, pending)).toBeTrue();
+  const loaded = { ...state, activeFurnace: { remainingSec: 29 }, effects: { furnace: { phase: "cooking" } } };
+  const paid = window.inspect(loaded);
+  expect(window.schedule(paid).replenish).toBeFalse();
+  expect(window.coalesce(loaded, paid, 9000, pending)).toBeTrue();
+  const recovering = { ...state, effects: { furnace: { phase: "checking", outstanding: [{ phase: "observed" }] } } };
+  expect(window.coalesce(recovering, window.inspect(recovering), 10_000, pending)).toBeFalse();
+  const near = { ...loaded, activeFurnace: { remainingSec: 16 } };
+  const due = window.inspect(near);
+  expect(window.coalesce(near, due, 22000, pending)).toBeFalse();
+  expect(window.schedule(due).replenish).toBeTrue();
+  expect(due.production?.idleSlot).toBeTrue();
+  window.requested(due);
+  expect(window.schedule(window.inspect(near)).replenish).toBeFalse();
+  const full = window.inspect({ ...near, fieldWork: [grant,
+    { when: "nearby", kind: "mine_ore", target: "coal", count: 4 },
+    { when: "nearby", kind: "fill_water", target: "water", count: 1 }] });
+  expect(full.production?.idleSlot).toBeFalsy();
+  expect(continuityPrompt(full)).not.toContain("without changing controls");
+  window.reset();
+  const covered = window.inspect({ ...near, onEnd: [{ job: fire.id, when: "success", eligible: true }] });
+  expect(window.schedule(covered).replenish).toBeFalse();
+  expect(covered.production).toBeUndefined();
+});
+
 test("equivalent inventory quotas cannot cover themselves across verbs", () => {
   const window = new PlanningWindow();
   const fieldWork = [{ when: "idle", kind: "mine_stone", target: "stone", count: 8 }] as const;

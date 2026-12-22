@@ -1047,7 +1047,8 @@ final class SurvivalReflexes {
             activeStatus = drop != null ? "guarding a blaze rod pickup"
                 : move.step() == null ? "blocking the blaze volley" : "approaching a blaze behind the shield";
         }
-        if (move.step() != null) motor.moveRelativeToYaw(move.step().dx(), move.step().dz(), false, false);
+        if (move.step() != null)
+            motor.moveRelativeToYaw(move.step().dx(), move.step().dz(), false, move.step().jump());
         return true;
     }
 

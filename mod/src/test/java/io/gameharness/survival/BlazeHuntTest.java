@@ -130,4 +130,22 @@ final class BlazeHuntTest {
         assertNull(work.choose(3, HERE, 0, lower, 20, 7, null, List.of(lower), false, false, roof,
             p -> p.getX() == 0, p -> false));
     }
+
+    @Test void climbsOneClearStepAfterTheVolleyButNeverLeapsAtAnUnknownEdge() {
+        var work = new BlazeHunt();
+        var upper = new ThreatInfo(2, ThreatKind.BLAZE, .5, 66, 8, 0,0,0,7.6,0,false,false,false,0);
+        CellProbe stair = (x,y,z) -> x != 0 || y < (z >= 1 ? 66 : 65) ? SOLID : PASSABLE;
+        var hazards = List.of(upper);
+        var shielded = work.choose(1,HERE,0,upper,20,7,null,hazards,true,true,stair,p->true,p->false);
+        assertEquals(GUARD, shielded.action());
+        assertNull(shielded.step());
+        var climb = work.choose(20,HERE,0,upper,20,7,null,hazards,false,false,stair,p->true,p->false);
+        assertNotNull(climb);
+        assertTrue(climb.step().jump());
+        assertTrue(climb.step().dz() > .99);
+        for (var edge : List.of(HAZARD, UNKNOWN, PASSABLE, WATER)) {
+            CellProbe unsafe = (x,y,z) -> z == 2 && y < 66 ? edge : stair.probe(x,y,z);
+            assertNull(work.choose(21,HERE,0,upper,20,7,null,hazards,false,false,unsafe,p->true,p->false));
+        }
+    }
 }

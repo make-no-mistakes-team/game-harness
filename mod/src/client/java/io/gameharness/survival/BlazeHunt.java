@@ -205,6 +205,17 @@ final class BlazeHunt {
                         || !safeLaunch(probe, to.getX(), y, to.getZ(), feet.getX(), feet.getZ(),
                             2 * feet.getX() - to.getX(), 2 * feet.getZ() - to.getZ())) continue;
                 end = end.add(0, -1, 0);
+            } else if (y == feet.getY() + 1) {
+                // A fence, a tall ledge and a single traversable step are
+                // different. Require room to brake, reverse and clear the head.
+                to = to.up();
+                var beyond = BlockPos.ofFloored(end.add(dx, 0, dz)).withY(y);
+                if (beyond.equals(to) || !safe.test(beyond) || goal.y < pos.y - .5
+                        || dryStep(probe, to.getX(), y, to.getZ(), beyond.getX(), beyond.getZ()) != y
+                        || dryStep(probe, to.getX(), y, to.getZ(), feet.getX(), feet.getZ()) != y - 1
+                        || !safeLaunch(probe, feet.getX(), feet.getY(), feet.getZ(), to.getX(), to.getZ(),
+                            beyond.getX(), beyond.getZ())) continue;
+                end = end.add(0, 1, 0);
             } else if (y != feet.getY()) continue;
             if (!safe.test(to)) continue;
             double gain = pos.distanceTo(goal) - end.distanceTo(goal);
@@ -219,7 +230,7 @@ final class BlazeHunt {
             double quality = gain + (screened ? .65 : 0);
             if (quality > score) {
                 score = quality;
-                best = new Approach(dx, dz, false, false);
+                best = new Approach(dx, dz, y > feet.getY(), false);
                 flank = screened;
             }
         }

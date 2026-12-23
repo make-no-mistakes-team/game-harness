@@ -30,7 +30,7 @@ interface Snapshot {
   modelOrders?: { workId: string }[];
   fieldWork?: (FieldRule & { after?: string })[];
   activeFurnace?: { remainingSec: number };
-  recentReceipts?: { id: string; outcome: string }[];
+  recentReceipts?: { id: string; outcome: string; kind?: string; target?: string }[];
   inventory: Record<string, number>;
   tools?: { stable: boolean };
   tick?: number;
@@ -132,6 +132,7 @@ export interface WorkBuffer {
   tailId?: string;
   searchId?: string;
   depositId?: string;
+  collected?: { id: string; target: string };
   discovery?: { id: string; ore: string };
   handoff?: { id: string; reason: "partial" | "arrival" | "collection" };
   arrivalSlot?: boolean;
@@ -201,6 +202,7 @@ export class PlanningWindow {
   private distances: { id: string; tick: number; left: number }[] = [];
   private askedTail?: string;
   private askedDeposit?: string;
+  private askedCollection?: string;
   private askedDiscovery?: string;
   private askedHandoff?: string;
   private askedRisk?: string;
@@ -267,6 +269,15 @@ export class PlanningWindow {
     // once on approach, while there is still time to supply the next leg.
     const onlyPartial = guarded && !independent && !idleOptions && !depositId;
     const active = snapshot.activeTask;
+    // A grant can finish the reason for a long journey. Resuming the same
+    // order ID used to suppress review until the trip itself was nearly over.
+    const receipts = snapshot.recentReceipts?.slice().reverse();
+    const pause = active && receipts ? receipts.findIndex(r => r.id === active.id && r.outcome === "interrupted") : -1;
+    const result = pause > 0 ? receipts?.slice(0, pause).find(r => /-field-\d+$/.test(r.id)) : undefined;
+    const collected = result?.outcome === "completed" && result.target && result.id !== this.askedCollection
+      && active === orders[0] && snapshot.tools?.stable !== false
+      && ["mine_ore", "gather_wood", "mine_stone", "gather_flint", "fill_water", "hunt_entity"].includes(result.kind ?? "")
+      ? { id: result.id, target: result.target } : undefined;
     const trip = active && active === orders[0] && active.kind === "explore"
       && active.target.startsWith("seek:") && snapshot.resourceExpedition?.targetBlocks === active.count
       ? snapshot.resourceExpedition : undefined;
@@ -299,7 +310,7 @@ export class PlanningWindow {
       hasReturn: branch?.kind === "navigate",
     } : undefined;
     return { state, leadSec, orders: orders.length, idleOptions, tailId: tail?.id, depositId, discovery, handoff,
-      survey,
+      survey, collected,
       arrivalSlot: onlyPartial && handoff?.reason === "arrival" && (snapshot.fieldWork?.length ?? 0) < 3 ? true : undefined,
       deferRefill: deferRefill || undefined, routeRisk: risk,
       searchId: !guarded && (snapshot.fieldWork?.length ?? 0) < 3 ? search?.id : undefined };
@@ -309,7 +320,7 @@ export class PlanningWindow {
   // exposed tail, even as the head changes or a local prerequisite runs.
   schedule(buffer: WorkBuffer) {
     if (buffer.state === "cooking" || buffer.state === "buffered") this.askedTail = undefined;
-    const replenish = !!buffer.discovery || !!buffer.handoff || !!buffer.routeRisk
+    const replenish = !!buffer.collected || !!buffer.discovery || !!buffer.handoff || !!buffer.routeRisk
       || buffer.state === "uncovered" && !buffer.deferRefill && (buffer.tailId !== this.askedTail
         || !!buffer.depositId && buffer.depositId !== this.askedDeposit);
     return {
@@ -322,6 +333,7 @@ export class PlanningWindow {
   requested(buffer: WorkBuffer) {
     this.askedTail = buffer.state === "uncovered" ? buffer.tailId : undefined;
     if (buffer.depositId) this.askedDeposit = buffer.depositId;
+    if (buffer.collected) this.askedCollection = buffer.collected.id;
     if (buffer.discovery) this.askedDiscovery = buffer.discovery.id;
     if (buffer.handoff) this.askedHandoff = buffer.handoff.id;
     if (buffer.routeRisk?.reason === "obstructed") this.askedDetour = buffer.routeRisk.id;
@@ -330,11 +342,15 @@ export class PlanningWindow {
 
   reset() {
     this.distances = [];
+    this.askedCollection = undefined;
     this.askedTail = this.askedDeposit = this.askedDiscovery = this.askedHandoff = this.askedRisk = this.askedDetour = undefined;
   }
 }
 
 export function continuityPrompt(buffer: WorkBuffer) {
+  if (buffer.collected) {
+    return `A field detour collected ${buffer.collected.target}. The interrupted route is resuming. Check inventory against the purpose of that trip now. If the supplies are enough, replace obsolete travel with the next useful work at a safe site. Keep travel that still serves a destination.`;
+  }
   if (buffer.discovery) {
     return `The final ${buffer.discovery.ore} search already has a nearby lead and may finish immediately. Decide what should follow it before an idle trip leaves the area. Check access, tools and any grants already in force. A sighting is not a pickup.`;
   }

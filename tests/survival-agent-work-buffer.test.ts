@@ -7,6 +7,27 @@ const cook = { source: "model", id: "cook", kind: "smelt", target: "sand", count
 const last = { source: "model", id: "place", kind: "place_block", target: "glass", count: 1, prerequisite: "cook" };
 const inspect = { source: "local", id: "inspect", kind: "explore", target: "inspect", count: 1 };
 
+test("returning to a search after a successful field pickup reopens the decision once", () => {
+  const window = new PlanningWindow();
+  const route = { ...cut, id: "trip", kind: "explore", target: "seek:surface:metal", count: 128 };
+  const start = { activeTask: route, queuedTasks: [], inventory: { raw_iron: 3 } };
+  const interrupted = { id: route.id, outcome: "interrupted" };
+  const pickup = { id: "grant-field-1", kind: "mine_ore", target: "iron", outcome: "completed" };
+  window.requested(window.inspect(start));
+  const after = { ...start, recentReceipts: [interrupted, pickup] };
+  const change = window.inspect(after);
+  expect(window.schedule(change).replenish).toBeTrue();
+  expect(continuityPrompt(change)).toContain("iron");
+  window.requested(change);
+  expect(window.schedule(window.inspect(after)).replenish).toBeFalse();
+  expect(window.schedule(window.inspect({ ...after, recentReceipts: [interrupted, { ...pickup,
+    id: "grant-field-2", kind: "gather_wood", target: "logs" }] })).replenish).toBeTrue();
+  for (const other of [{ ...pickup, id: "grant-field-2", outcome: "blocked" },
+      { ...pickup, id: "previous-order" }, { ...pickup, id: "grant-field-2", kind: "explore" }]) {
+    expect(window.schedule(window.inspect({ ...after, recentReceipts: [interrupted, other] })).replenish).toBeFalse();
+  }
+});
+
 test("a detour at the last Nether viewpoint needs a different option before the player stops", () => {
   const window = new PlanningWindow();
   window.recordOrders(7200);

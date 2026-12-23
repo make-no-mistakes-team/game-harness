@@ -279,6 +279,8 @@ final class MiningFace {
         private Pathfinder.Goal oreGoal(BlockPos ore, Perception sight, Predicate<BlockPos> safe, boolean landmark) {
             var viewpoint = landmark ? Pathfinder.Goal.interactReach(ore, 3.4) : null;
             return new DepositGoal(ore) {
+                @Override public BlockPos workTarget() { return landmark ? null : ore; }
+
                 @Override public boolean allowsStep(Pathfinder.Step step) {
                     return sight.isDiagnosticRevealOres() || super.allowsStep(step);
                 }
@@ -314,6 +316,8 @@ final class MiningFace {
         Pathfinder.Goal stance(BlockPos target, boolean aboveWater, Predicate<BlockPos> dry) {
             Pathfinder.Goal reach = Pathfinder.Goal.interactReach(target, 3.4);
             return new Pathfinder.Goal() {
+                @Override public BlockPos workTarget() { return target; }
+
                 @Override public boolean isSatisfied(int x, int y, int z) {
                     if (!reach.isSatisfied(x, y, z) || aboveWater && y <= target.getY()) return false;
                     if (x == target.getX() && z == target.getZ() && y == target.getY() + 1) return false;
@@ -399,6 +403,8 @@ final class MiningFace {
     static Pathfinder.Goal quarryApproach(BlockPos stone, Perception sight) {
         var top = stone.up();
         return new Pathfinder.Goal() {
+            @Override public BlockPos workTarget() { return stone; }
+
             @Override public boolean isSatisfied(int x, int y, int z) {
                 // Reaching the top is a request to choose a different
                 // wall on landing. A pick can reach across a ravine but

@@ -23,6 +23,8 @@ final class InteractionApproach {
         var reach = Pathfinder.Goal.interactReach(site, 3.2);
         if (reach.isSatisfied(from.getX(), from.getY(), from.getZ())) blind.add(from.toImmutable());
         return new Pathfinder.Goal() {
+            public BlockPos workTarget() { return site; }
+
             public boolean isSatisfied(int x, int y, int z) {
                 if (!reach.isSatisfied(x, y, z)) return false;
                 var feet = new BlockPos(x, y, z);

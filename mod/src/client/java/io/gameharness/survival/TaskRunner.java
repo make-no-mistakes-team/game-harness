@@ -10319,7 +10319,7 @@ final class TaskRunner {
             consecutivePlanFailures = 0;
             route.setPlan(plan);
         }
-        RouteExecutor.Status st = route.tick(currentTick, true, tools);
+        RouteExecutor.Status st = route.tick(currentTick, true, tools, route.approachView(navGoal, player.getEyePos()));
         if (st == RouteExecutor.Status.INVALIDATED) {
             if (++consecutiveRouteInvalidations >= 4) {
                 consecutiveRouteInvalidations = 0;

@@ -124,6 +124,8 @@ final class Pathfinder {
         default boolean allowsStep(Step step) { return true; }
         default boolean acceptsPartial(int x, int y, int z) { return true; }
         default boolean workPocket(int x, int y, int z) { return false; }
+        /** The block to use on arrival, if the destination is a working stance. */
+        default BlockPos workTarget() { return null; }
 
         static Goal near(BlockPos target, double range) {
             double rSq = range * range;
@@ -154,6 +156,7 @@ final class Pathfinder {
         static Goal interactReach(BlockPos target, double maxReach) {
             double rSq = maxReach * maxReach;
             return new Goal() {
+                @Override public BlockPos workTarget() { return target; }
                 @Override public boolean isSatisfied(int x, int y, int z) {
                     // Eye is at (x+0.5, y+1.62, z+0.5)
                     double dx = (x + 0.5) - (target.getX() + 0.5);

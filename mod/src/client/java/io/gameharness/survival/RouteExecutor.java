@@ -154,6 +154,27 @@ final class RouteExecutor {
 
     Pathfinder.Plan currentPlan() { return plan; }
 
+    // A few level strides to a block are part of the same hand action.
+    // Looking up to the horizon here only forces a second, opposite turn.
+    Vec3d approachView(Pathfinder.Goal goal, Vec3d eye) {
+        return approachView(plan, stepIndex, goal.workTarget(), eye);
+    }
+
+    static Vec3d approachView(Pathfinder.Plan plan, int index, BlockPos block, Vec3d eye) {
+        if (block == null || plan == null || !plan.complete() || index >= plan.steps().size()
+                || plan.steps().size() - index > 5) return null;
+        var point = Vec3d.ofCenter(block);
+        var to = point.subtract(eye);
+        if (to.lengthSquared() > 36 || to.horizontalLengthSquared() < .75 * .75) return null;
+        for (int i = index; i < plan.steps().size(); i++) {
+            var step = plan.steps().get(i);
+            if (!flat(step) || !step.toBreak().isEmpty() || !step.toPlace().isEmpty()) return null;
+            var stride = step.to().subtract(step.from());
+            if (stride.getX() * to.x + stride.getZ() * to.z < 0) return null;
+        }
+        return point;
+    }
+
     int remainingPlacements() {
         int blocks = 0;
         if (hasPlan()) {
@@ -560,9 +581,9 @@ final class RouteExecutor {
         // A drop can own the next turn. Letting both the preview and the
         // alignment write a camera goal restarts the same stroke every tick.
         boolean nearLavaDrop = exposed || nearLavaEdge(step.to()) || nearLavaEdge(player.getBlockPos());
-        if (!align && workView != null) motor.keepWorkInView(workView);
         boolean cliff = Pathfinder.besideCliff(perception, step.to())
             || Pathfinder.besideCliff(perception, player.getBlockPos());
+        if (!align && !cliff && !nearLavaDrop && workView != null) motor.keepWorkInView(workView);
         boolean steerLook = !align && !lookAhead(player, step, nearLavaDrop || cliff);
 
         // A broad landing can carry the stride through a rise. A lone

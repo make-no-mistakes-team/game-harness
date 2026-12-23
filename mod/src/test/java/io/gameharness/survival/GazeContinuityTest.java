@@ -22,6 +22,36 @@ final class GazeContinuityTest {
     }
 
     @Test
+    void aLevelApproachFromTheTableKeepsTheNextCutInSightUntilTheSwing() {
+        var a = BlockPos.ORIGIN;
+        var stone = a.south(5).down();
+        var goal = MiningFace.quarryApproach(stone, null);
+        var steps = List.of(step(a, a.south(), WALK), step(a.south(), a.south(2), WALK),
+            step(a.south(2), a.south(3), WALK));
+        var path = new Pathfinder.Plan(steps, true, a.south(3), true);
+        var eye = Vec3d.ofBottomCenter(a).add(0, 1.62, 0);
+        var gaze = Vec3d.fromPolar(43, 0);
+        for (int tick = 0; tick < 15; tick++) {
+            var from = eye.add(0, 0, tick * .21);
+            var target = RouteExecutor.approachView(path, tick / 5, goal.workTarget(), from);
+            assertEquals(Vec3d.ofCenter(stone), target);
+            assertFalse(Motor.previewNeeded(from, gaze, target), "continue looking down on stride " + tick);
+        }
+        var trunk = a.south(5).up();
+        var tree = new MiningFace.Pursuit().stance(trunk, false, null);
+        assertEquals(Vec3d.ofCenter(trunk), RouteExecutor.approachView(path, 0, tree.workTarget(), eye));
+        assertNull(RouteExecutor.approachView(path, 0, Pathfinder.Goal.near(stone, 2).workTarget(), eye));
+        assertNull(RouteExecutor.approachView(path, 0, a.north(), eye));
+        assertNull(RouteExecutor.approachView(path, 0, a.south(8), eye));
+        assertNull(RouteExecutor.approachView(new Pathfinder.Plan(steps, false, a.south(3), true), 0, stone, eye));
+        for (var kind : List.of(BRIDGE, STEP_UP, DROP, SWIM, DIG_WALK, OPEN_DOOR)) {
+            var uneven = new Pathfinder.Plan(List.of(steps.getFirst(), step(a.south(), a.south(2), kind)),
+                true, a.south(2), true);
+            assertNull(RouteExecutor.approachView(uneven, 0, stone, eye), "protect " + kind);
+        }
+    }
+
+    @Test
     void wallAndOpenSpansStayOnTheWorkSideWhileSneakingOntoEachNewBlock() {
         for (Direction forward : List.of(Direction.NORTH, Direction.EAST, Direction.SOUTH, Direction.WEST)) {
             int dx = forward.getOffsetX(), dz = forward.getOffsetZ();

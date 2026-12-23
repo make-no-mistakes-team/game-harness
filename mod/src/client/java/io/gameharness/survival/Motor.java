@@ -1851,7 +1851,7 @@ final class Motor {
             var stack = inv.getStack(i);
             double candidate = toolScore(stack, contact);
             if (candidate > bestScore + 0.05
-                    || spare && best == selected && candidate == bestScore && !stack.isDamageable()) {
+                    || spare && candidate == bestScore && cutHand(stack) > cutHand(inv.getStack(best))) {
                 bestScore = candidate;
                 best = i;
             }
@@ -1861,7 +1861,9 @@ final class Motor {
         if (purpose == HeldMining.Purpose.HARVEST && contact.getBlock() instanceof LeavesBlock
                 && inv.getStack(best).getItem() instanceof SwordItem) {
             if (!held.isDamageable()) return selected;
-            for (int i = 0; i < 9; i++) if (!inv.getStack(i).isDamageable()) return i;
+            int hand = selected;
+            for (int i = 0; i < 9; i++) if (cutHand(inv.getStack(i)) > cutHand(inv.getStack(hand))) hand = i;
+            if (hand != selected) return hand;
         }
         // A step can span several blocks. The tool that paid for the
         // first one may be gone by the time the second comes into reach.
@@ -1869,6 +1871,14 @@ final class Motor {
                 && !inv.getStack(best).isSuitableFor(contact) && WaypointTools.upgrade(inv, contact) != null)
             return -1;
         return best;
+    }
+
+    // Break ties only when already putting a tool away. A free hand or
+    // building block is preferable to digging with food or a workstation.
+    private static int cutHand(ItemStack stack) {
+        if (stack.isEmpty()) return 3;
+        if (stack.isDamageable()) return 0;
+        return isNonFlammableScaffoldItem(stack.getItem()) ? 2 : 1;
     }
 
     private static boolean needlessWear(ItemStack held, BlockState contact) {

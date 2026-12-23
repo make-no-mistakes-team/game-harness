@@ -55,6 +55,18 @@ final class MiningHandTest {
         assertEquals(7, choose(5, Blocks.OAK_LOG, false));
     }
 
+    @Test void switchingOffAPickUsesTheFreeHandOrRubbleBeforeAWorkbenchOrMeal() {
+        pack.setStack(0, new ItemStack(Items.CRAFTING_TABLE));
+        pack.setStack(1, new ItemStack(Items.COOKED_CHICKEN));
+        pack.setStack(2, new ItemStack(Items.DIRT));
+        pack.setStack(8, new ItemStack(Items.STONE_PICKAXE));
+        assertTrue(pack.getStack(choose(8, Blocks.DIRT, false)).isEmpty());
+        for (int i = 3; i < 8; i++) pack.setStack(i, new ItemStack(Items.OAK_LOG));
+        assertEquals(2, choose(8, Blocks.DIRT, false));
+        assertEquals(0, choose(0, Blocks.DIRT, true), "do not reset a swing");
+        assertEquals(8, choose(2, Blocks.STONE, false));
+    }
+
     @Test void fullBeltSpendsNoPickDurabilityOnDirtAndNeverShufflesMidCut() {
         for (int i = 0; i < 9; i++) pack.setStack(i, new ItemStack(Items.WOODEN_PICKAXE));
         assertEquals(5, choose(5, Blocks.DIRT, false));

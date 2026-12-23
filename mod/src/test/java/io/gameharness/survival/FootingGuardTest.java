@@ -25,6 +25,20 @@ final class FootingGuardTest {
 
     private void tread(BlockPos feet) { terrain.put(feet.down(), Blocks.STONE.getDefaultState()); }
 
+    @Test void correctAShoulderBeforeClippingACactusThenKeepWalking() {
+        tread(FEET);
+        tread(FEET.north());
+        terrain.put(FEET.north().west(), Blocks.CACTUS.getDefaultState());
+        Vec3d offset = CENTER.add(-.21, 0, -.12);
+        assertEquals(STEER, ground(offset, new Vec3d(-.01, 0, -.12), -.08, -.997, false, null));
+        assertTrue(guard.steering().x > 0);
+        assertEquals(0, guard.steering().z);
+        assertEquals(FREE, ground(CENTER, Vec3d.ZERO, 0, -1, false, null));
+        terrain.put(FEET.east().up(), Blocks.CACTUS.getDefaultState());
+        assertEquals(BRAKE, ground(CENTER, Vec3d.ZERO, 1, 0, false, null));
+        assertEquals(FREE, ground(CENTER.add(.23, 0, 0), Vec3d.ZERO, -1, 0, false, null));
+    }
+
     @Test void brushingWaterOnADryLateralWorkStepDoesNotLaunchThePlayer() {
         for (var dir : List.of(net.minecraft.util.math.Direction.NORTH, net.minecraft.util.math.Direction.SOUTH,
                               net.minecraft.util.math.Direction.EAST, net.minecraft.util.math.Direction.WEST)) {

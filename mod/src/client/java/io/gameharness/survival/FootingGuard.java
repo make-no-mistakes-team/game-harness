@@ -82,6 +82,10 @@ final class FootingGuard {
         // with positive vertical motion; counter the impulse while we still can.
         if (velocity.y > .05) return flight(pos, velocity, dx, dz);
         if (center == null) return Action.EDGE;
+        if (dx != 0 || dz != 0) {
+            Action brush = clearCactus(pos, feet, x / scale, z / scale);
+            if (brush != null) return brush;
+        }
 
         // A turn can put this tick's stride in a different column from the longer
         // projection. Do not skip a missing corner on the way to a good endpoint.
@@ -173,6 +177,34 @@ final class FootingGuard {
         return Perception.isSolidSupport(support) && support.getBlock().getSlipperiness() <= .6f
             && support.isFullCube(EmptyBlockView.INSTANCE, floor);
     }
+
+    // A diagonal shortcut or a slightly off-centre stride can clip a cactus
+    // even when the route never enters its column. Step back onto our own
+    // tread before contact. Do not trap a player already moving clear.
+    private Action clearCactus(Vec3d pos, BlockPos feet, double x, double z) {
+        for (int step = 1; step <= 3; step++) {
+            double cx = pos.x + x * step / 3, cz = pos.z + z * step / 3;
+            for (int bx = (int) Math.floor(cx - .32); bx <= (int) Math.floor(cx + .32); bx++) {
+                for (int bz = (int) Math.floor(cz - .32); bz <= (int) Math.floor(cz + .32); bz++) {
+                    if (Math.abs(bx - feet.getX()) > 1 || Math.abs(bz - feet.getZ()) > 1) continue;
+                    var side = new BlockPos(bx, feet.getY(), bz);
+                    if (!cactus(seen.apply(side)) && !cactus(seen.apply(side.up()))) continue;
+                    double sx = pos.x - bx - .5, sz = pos.z - bz - .5;
+                    if (Math.abs(sx) < .8 && Math.abs(sz) < .8 && sx * x + sz * z >= 0) continue;
+                    if (!dryTread(feet)) return Action.BRAKE;
+                    double rx = feet.getX() + .5 - pos.x, rz = feet.getZ() + .5 - pos.z;
+                    if (bx != feet.getX() && Math.abs(sx) >= .5 && Math.abs(sx) < .95
+                            && Math.abs(x) < Math.abs(z)) return steer(rx, 0);
+                    if (bz != feet.getZ() && Math.abs(sz) >= .5 && Math.abs(sz) < .95
+                            && Math.abs(z) < Math.abs(x)) return steer(0, rz);
+                    return Action.BRAKE;
+                }
+            }
+        }
+        return null;
+    }
+
+    private static boolean cactus(BlockState state) { return state != null && state.isOf(Blocks.CACTUS); }
 
     boolean enteringFire(Vec3d pos, Vec3d velocity, double dx, double dz, boolean jump) {
         double x = velocity.x * (jump ? 4 : 2.5) + dx * .52;

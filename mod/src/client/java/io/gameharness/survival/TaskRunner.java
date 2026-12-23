@@ -288,7 +288,7 @@ final class TaskRunner {
     private int lastHeadingBadFlipTick = -100;
     private int headingBadFlipStreak;
     private final ChestVisit.Memory containers = new ChestVisit.Memory();
-    private final ChestVisit.Approach chestApproach = new ChestVisit.Approach();
+    private final InteractionApproach interactionApproach = new InteractionApproach();
     private ChestVisit chestVisit;
     private int waterFillAimStableTicks;
     private final WaterSearch waterSearch = new WaterSearch();
@@ -397,7 +397,7 @@ final class TaskRunner {
         if (portal != null) portal.replacingWith(null, -1);
         chestVisit = null;
         containers.clear();
-        chestApproach.clear();
+        interactionApproach.clear();
         fieldWork.clear();
         observation.clear();
         portalOptions = PortalOptions.EMPTY;
@@ -9014,18 +9014,19 @@ final class TaskRunner {
             finishActive("failed", "no observed " + target + " to interact with", currentTick);
             return;
         }
-        if (container && (containers.depleted(bp) || chestApproach.stalled(player.getBlockPos(), bp, activeTicks))) {
+        if (container && (containers.depleted(bp) || interactionApproach.stalled(player.getBlockPos(), bp, activeTicks))) {
             finishActive("partial", (containers.depleted(bp) ? "previously observed empty container at "
                 : "no closer approach to container at ") + bp.toShortString(), currentTick);
             return;
         }
-        double approachReach = container ? Motor.REACH + .87 : 3.8;
+        boolean door = Doorway.panel(perception.getObserved(bp));
+        double approachReach = container || door ? Motor.REACH + .87 : 3.8;
         if (player.getEyePos().squaredDistanceTo(Vec3d.ofCenter(bp)) > approachReach * approachReach
                 || motor.findAimPoint(bp) == null) {
-            Pathfinder.Options opts = container ? Pathfinder.Options.travel(scaffoldCount(player), false)
+            Pathfinder.Options opts = container || door ? Pathfinder.Options.travel(scaffoldCount(player), false)
                 : Pathfinder.Options.mining(scaffoldCount(player), player.getHealth() > 10f, true);
-            var approach = container && !route.hasPlan()
-                ? chestApproach.approach(travelFeet(player), bp, perception::getObserved)
+            var approach = !route.hasPlan()
+                ? interactionApproach.approach(travelFeet(player), bp, perception::getObserved)
                 : Pathfinder.Goal.interactReach(bp, 3.2);
             RouteExecutor.Status st = navigateToward(player, approach, opts, currentTick);
             statusText = "approaching " + target;
@@ -9044,7 +9045,8 @@ final class TaskRunner {
             finishActive("blocked", "requested container no longer present", currentTick);
             return;
         }
-        motor.lookAtPoint(Vec3d.ofCenter(bp), Motor.LookMode.FINE);
+        // interactBlock aims at the reachable part of the shape. Sending
+        // a second centre aim first would restart that turn every tick.
         if (motor.interactBlock(bp)) {
             if (container) {
                 chestVisit = new ChestVisit(active, bp, offer, currentTick);
@@ -13068,7 +13070,7 @@ final class TaskRunner {
             gui.releaseLoot(chestVisit);
             chestVisit = null;
         }
-        chestApproach.clear();
+        interactionApproach.clear();
         if (obsidianCut.block() != null) {
             int have = client.player == null ? 0 : GuiHands.countItem(client.player, obsidianCut.item());
             obsidianCut.endTask(have, tick);

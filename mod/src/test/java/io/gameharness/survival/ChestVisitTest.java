@@ -195,7 +195,7 @@ final class ChestVisitTest {
     }
 
     @Test void aVillageWallCannotSettleAnApproachJustBecauseTheChestIsNearby() {
-        var approach = new ChestVisit.Approach();
+        var approach = new InteractionApproach();
         var sight = new Perception(null, false);
         var from = SITE.east(3).down();
         sight.recordObserved(SITE, Blocks.CHEST.getDefaultState(), false);
@@ -215,8 +215,26 @@ final class ChestVisitTest {
             .isSatisfied(from.getX(), from.getY(), from.getZ()));
     }
 
+    @Test void bothDoorHalvesNeedASightlineFromTheCandidateStance() {
+        var sight = new Perception(null, false);
+        var support = SITE.down();
+        var from = support.south(3);
+        for (var site : List.of(SITE, SITE.up())) {
+            sight.recordObserved(site, Blocks.JUNGLE_DOOR.getDefaultState(), false);
+            sight.recordObserved(site.south(), Blocks.SANDSTONE.getDefaultState(), false);
+        }
+        for (var site : List.of(SITE, SITE.up())) {
+            var approach = new InteractionApproach();
+            var goal = approach.approach(from, site, sight::getObserved);
+            assertFalse(goal.isSatisfied(from.getX(), from.getY(), from.getZ()));
+            assertFalse(goal.isSatisfied(from.getX(), from.getY() + 1, from.getZ()));
+            var openSide = SITE.north(2);
+            assertTrue(goal.isSatisfied(openSide.getX(), openSide.getY(), openSide.getZ()));
+        }
+    }
+
     @Test void steadyProgressBuysAnApproachButLapsDoNot() {
-        var approach = new ChestVisit.Approach();
+        var approach = new InteractionApproach();
         assertFalse(approach.stalled(SITE.north(27), SITE, 0));
         assertFalse(approach.stalled(SITE.north(16), SITE, 210));
         assertFalse(approach.stalled(SITE.north(15), SITE, 225));

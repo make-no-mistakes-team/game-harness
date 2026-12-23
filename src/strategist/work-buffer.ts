@@ -41,7 +41,7 @@ interface Snapshot {
   resourceExpedition?: Expedition;
   dimension?: string;
   combat?: { foodCount?: number; rawMeat?: number };
-  environment?: { oreDeposits?: Record<string, { sites?: { access: string }[]; pickUses?: number }>;
+  environment?: { oreDeposits?: Record<string, { sites?: { access: string; dist?: number }[]; pickUses?: number }>;
     ores?: Record<string, { dist: number }[]>;
     outlook?: { blocksFromView?: number; canRetrace?: boolean } };
 }
@@ -135,7 +135,7 @@ export interface WorkBuffer {
   searchId?: string;
   depositId?: string;
   collected?: { id: string; target: string };
-  discovery?: { id: string; ore: string; duringDig?: boolean; sightingOnly?: boolean };
+  discovery?: { id: string; ore: string; duringDig?: boolean; sightingOnly?: boolean; unpriced?: boolean };
   handoff?: { id: string; reason: "partial" | "arrival" | "collection" };
   arrivalSlot?: boolean;
   deferRefill?: boolean;
@@ -206,6 +206,7 @@ export class PlanningWindow {
   private askedDeposit?: string;
   private askedCollection?: string;
   private askedDiscovery?: string;
+  private askedProspect?: string;
   private askedHandoff?: string;
   private askedRisk?: string;
   private askedDetour?: string;
@@ -267,16 +268,23 @@ export class PlanningWindow {
     // A close body observation beside the stair may have no exposed face.
     // Request a decision without treating it as permission to mine.
     const digging = snapshot.activeTask?.kind === "dig_down" && snapshot.activeTask.source === "model";
-    const material = digging ? /^(iron|coal|diamond)(?:_|$)/.exec(snapshot.goal ?? "")?.[1] : undefined;
+    const nextDig = tail?.kind === "dig_down" && orders[0] === tail;
+    const material = digging || nextDig ? /^(iron|coal|diamond)(?:_|$)/.exec(snapshot.goal ?? "")?.[1] : undefined;
     const ore = tail?.kind === "explore_cave" ? tail.target : reserveSearch?.target ?? material;
     const sites = ore ? snapshot.environment?.oreDeposits?.[ore]?.sites : undefined;
     const accessible = Array.isArray(sites) && sites.some(site => site?.access === "here" || site?.access === "walk");
-    const adjacent = ore && material === ore && (snapshot.environment?.oreDeposits?.[ore]?.pickUses ?? 0) > 0
+    const equipped = ore && material === ore && (snapshot.environment?.oreDeposits?.[ore]?.pickUses ?? 0) > 0;
+    const adjacent = equipped && digging && !sites?.some(site => (site.dist ?? Infinity) <= 4)
       && snapshot.environment?.ores?.[ore]?.some(hit => hit.dist <= 4);
+    // Packing the table after making a pick can be the last chance to
+    // choose an observed surface deposit without having to climb back.
+    // An exposed face beyond the short walk check still needs a route.
+    const prospect = nextDig && equipped && snapshot.tools?.stable && tail.id !== this.askedProspect
+      && sites?.some(site => site?.access === "unknown" && (site.dist ?? Infinity) <= 24);
     const discovery = !cooking && !depositId && tail?.source === "model" && ore && tail.id !== this.askedDiscovery
-      && (accessible || adjacent) && (tail.kind === "explore_cave" || tail.kind === "dig_down")
-      ? { id: tail.id, ore, ...(reserveSearch || digging ? { duringDig: true } : {}),
-          ...(!accessible ? { sightingOnly: true } : {}) } : undefined;
+      && (accessible || prospect || adjacent) && (tail.kind === "explore_cave" || tail.kind === "dig_down")
+      ? { id: tail.id, ore, ...(reserveSearch || digging || nextDig ? { duringDig: true } : {}),
+          ...(accessible ? {} : prospect ? { unpriced: true } : { sightingOnly: true }) } : undefined;
     const branch = search && snapshot.fieldWork?.find(rule => rule.when === "if_partial" && rule.after === search.id);
     const guarded = !!branch;
     const state = cooking ? "cooking" : !orders.length ? "empty"
@@ -350,7 +358,8 @@ export class PlanningWindow {
     this.askedTail = buffer.state === "uncovered" ? buffer.tailId : undefined;
     if (buffer.depositId) this.askedDeposit = buffer.depositId;
     if (buffer.collected) this.askedCollection = buffer.collected.id;
-    if (buffer.discovery) this.askedDiscovery = buffer.discovery.id;
+    if (buffer.discovery?.unpriced) this.askedProspect = buffer.discovery.id;
+    else if (buffer.discovery) this.askedDiscovery = buffer.discovery.id;
     if (buffer.handoff) this.askedHandoff = buffer.handoff.id;
     if (buffer.routeRisk?.reason === "obstructed") this.askedDetour = buffer.routeRisk.id;
     else if (buffer.routeRisk) this.askedRisk = buffer.routeRisk.id;
@@ -359,6 +368,7 @@ export class PlanningWindow {
   reset() {
     this.distances = [];
     this.askedCollection = undefined;
+    this.askedProspect = undefined;
     this.askedTail = this.askedDeposit = this.askedDiscovery = this.askedHandoff = this.askedRisk = this.askedDetour = undefined;
   }
 }
@@ -368,10 +378,12 @@ export function continuityPrompt(buffer: WorkBuffer) {
     return `A field detour collected ${buffer.collected.target}. The interrupted route is resuming. Check inventory against the purpose of that trip now. If the supplies are enough, replace obsolete travel with the next useful work at a safe site. Keep travel that still serves a destination.`;
   }
   if (buffer.discovery) {
+    if (buffer.discovery.unpriced)
+      return `A suitable pick is available for an observed exposed ${buffer.discovery.ore} deposit. Access and yield are unconfirmed. Compare that approach with descending farther. If trying the deposit, plan for a partial yield and check any existing collection permission.`;
     if (buffer.discovery.sightingOnly)
       return `A nearby ${buffer.discovery.ore} block was observed beside the excavation. No exposed face or approach is confirmed. Compare a targeted mine_ore attempt from this stair with passing the sighting and having to return. Check tools, safety and the remaining shortfall.`;
     if (buffer.discovery.duringDig)
-      return `The excavation exposed a local ${buffer.discovery.ore} lead. Check access and supplies now. If the ore is the purpose of the descent, consider collecting it here. Provide follow-on work for a small vein. Continue if reaching the depth itself still matters.`;
+      return `A local ${buffer.discovery.ore} lead is available near the excavation. Check access and supplies now. If the ore is the purpose of the descent, consider collecting it here. Provide follow-on work for a small vein. Continue if reaching the depth itself still matters.`;
     return `The final ${buffer.discovery.ore} search already has a nearby lead and may finish immediately. Decide what should follow it before an idle trip leaves the area. Check access, tools and any grants already in force. A sighting is not a pickup.`;
   }
   if (buffer.state === "buffered" && buffer.handoff) {

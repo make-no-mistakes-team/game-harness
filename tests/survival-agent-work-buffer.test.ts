@@ -90,6 +90,39 @@ test("a material seen beside a staircase prompts review before a survey has been
     oreDeposits: { diamond: { sites: [{ access: "walk" }] } } } }).discovery?.ore).toBe("diamond");
 });
 
+test("a suitable pick makes a remembered exposed deposit worth reviewing before departure", () => {
+  for (const goal of ["iron_pickaxe", "diamond"]) {
+    const ore = goal.split("_")[0]!;
+    const stair = { ...cut, id: "depth", kind: "dig_down", target: "staircase", count: 16, prerequisite: craft.id };
+    const window = new PlanningWindow();
+    const bank = (pickUses: number, dist = 17, access = "unknown") => ({
+      oreDeposits: { [ore]: { pickUses, sites: [{ access, dist }] } },
+    });
+    const before = { goal, activeTask: craft, queuedTasks: [stair], inventory: {}, tools: { stable: true } };
+    window.requested(window.inspect({ ...before, environment: bank(0) }));
+    const packed = { ...before, activeTask: null, environment: bank(100) };
+    const digging = { ...packed, activeTask: stair, queuedTasks: [] };
+    expect(window.inspect({ ...before, environment: bank(100) }).discovery).toBeUndefined();
+    expect(window.inspect({ ...digging, environment: bank(0) }).discovery).toBeUndefined();
+    expect(window.inspect({ ...digging, environment: bank(100, 54) }).discovery).toBeUndefined();
+    expect(window.inspect({ ...digging, goal: "nether_portal" }).discovery).toBeUndefined();
+    expect(window.inspect({ ...packed, tools: { stable: false } }).discovery).toBeUndefined();
+    expect(window.inspect({ ...packed, activeTask: { ...cut, kind: "mine_ore", target: ore, source: "field" } })
+      .discovery).toBeUndefined();
+    const decision = window.inspect(packed);
+    expect(window.schedule(decision).replenish).toBeTrue();
+    expect(continuityPrompt(decision)).toContain("exposed " + ore);
+    expect(continuityPrompt(decision)).toContain("unconfirmed");
+    window.requested(decision);
+    expect(window.schedule(window.inspect(digging)).replenish).toBeFalse();
+    expect(window.inspect({ ...digging, environment: { ...bank(100, 4), ores: { [ore]: [{ dist: 4 }] } } })
+      .discovery).toBeUndefined();
+    expect(window.inspect({ ...digging, environment: bank(100, 7, "walk") }).discovery?.ore).toBe(ore);
+    window.reset();
+    expect(window.inspect(digging).discovery?.ore).toBe(ore);
+  }
+});
+
 test("a full dependent tail needs one early review, without polling again on each head transition", () => {
   const window = new PlanningWindow();
   const buffer = window.inspect(start);

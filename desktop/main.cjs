@@ -3,6 +3,7 @@ const { spawn } = require("node:child_process");
 const { randomBytes } = require("node:crypto");
 const { existsSync, mkdirSync } = require("node:fs");
 const path = require("node:path");
+const { allowPresentation } = require("./presentation.cjs");
 
 app.setName("GameHarness");
 const root = path.resolve(__dirname, "..");
@@ -90,10 +91,11 @@ function showMessage(title, detail) {
 }
 
 async function start() {
-  session.defaultSession.setPermissionRequestHandler(
-    (_contents, _permission, callback) => callback(false),
-  );
-  session.defaultSession.setPermissionCheckHandler(() => false);
+  session.defaultSession.setPermissionRequestHandler((sender, permission, reply, details) => {
+    reply(allowPresentation(window, origin, sender, permission, details));
+  });
+  session.defaultSession.setPermissionCheckHandler((sender, permission, _source, details) =>
+    allowPresentation(window, origin, sender, permission, details));
   window = new BrowserWindow({
     width: 1440,
     height: 900,

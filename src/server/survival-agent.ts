@@ -13,6 +13,7 @@ import { reasoningStartupFailure } from "../agent/strategy-options.ts";
 import { isCustomObjective, survivalModelIdentity, SURVIVAL_AGENT_STRATEGY_OUTCOMES,
   type SurvivalAgentGoal, type SurvivalAgentSnapshot, type SurvivalThoughts, type SurvivalAgentStart } from "../shared/goals.ts";
 import { prepareAgentServerArtifact } from "../minecraft/server-artifact.ts";
+import { javaProxyArguments } from "../minecraft/java-network.ts";
 import { MODEL_ACTOR_REBUILD } from "../minecraft/mod-artifact.ts";
 import { AgentVideo, type AgentDisplay } from "./video.ts";
 import { ThoughtLog } from "./thoughts.ts";
@@ -301,6 +302,13 @@ export class SurvivalAgent {
       throw new AgentRequestFault(400, "unexpected_model", "Model-free play does not accept a model selection.");
     }
     this.assertOrdinaryLaneAvailable();
+    // The launcher will apply this same translation to the client. Catch
+    // unsupported settings before allocating a world or asking for advice.
+    try { javaProxyArguments(process.env); }
+    catch {
+      throw new AgentRequestFault(503, "invalid_proxy",
+        "Minecraft can’t use the system proxy settings. Check HTTP_PROXY, HTTPS_PROXY and NO_PROXY, then reopen GameHarness.");
+    }
     const attempt: Attempt = {
       useJev: input.useJev,
       goal, strategy, ...(model ? { model: { ...model } } : {}), ...(continueFrom ? { continueFrom } : {}),

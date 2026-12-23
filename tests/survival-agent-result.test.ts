@@ -64,6 +64,25 @@ test("custom desktop goals stay one CLI argument through model selection and con
   } finally { await agent.close(); await rm(root, { recursive: true, force: true }); }
 });
 
+test("incompatible Java proxy settings leave the desktop idle before generating a world", async () => {
+  const root = await mkdtemp(join(tmpdir(), "gameharness-selection-"));
+  const agent = new SurvivalAgent(root, root);
+  const previous = { HTTP_PROXY: process.env.HTTP_PROXY, NO_PROXY: process.env.NO_PROXY };
+  try {
+    process.env.HTTP_PROXY = "http://127.0.0.1:18080";
+    process.env.NO_PROXY = "localhost,10.0.0.0/8";
+    expect(() => agent.start({ goal: "stone_pickaxe", strategy: "deterministic" })).toThrow("NO_PROXY");
+    expect(agent.snapshot()).toMatchObject({ run: null, phase: "idle" });
+  } finally {
+    for (const [key, value] of Object.entries(previous)) {
+      if (value === undefined) delete process.env[key];
+      else process.env[key] = value;
+    }
+    await agent.close();
+    await rm(root, { recursive: true, force: true });
+  }
+});
+
 test("the desktop keeps explicit reasoning separate from the model identity across startup and shutdown", async () => {
   const root = await mkdtemp(join(tmpdir(), "gameharness-selection-"));
   const agent = new SurvivalAgent(root, root);

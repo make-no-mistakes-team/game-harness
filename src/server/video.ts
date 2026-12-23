@@ -21,8 +21,8 @@ export class AgentVideo {
     const socket = process.platform === "darwin" && source.display === macDisplay ?
       createConnection(previewSocket(source.authority)) : null;
     const child = socket ? null : Bun.spawn([source.ffmpeg, "-hide_banner", "-loglevel", "error", "-nostdin",
-      "-f", "x11grab", "-framerate", "15", "-draw_mouse", "1", "-video_size", "1280x720",
-      "-i", `${source.display}+0,0`, "-an", "-vf", "scale=960:540", "-c:v", "mjpeg",
+      "-f", "x11grab", "-framerate", "30", "-draw_mouse", "1", "-video_size", "1280x720",
+      "-i", `${source.display}+0,0`, "-an", "-c:v", "mjpeg",
       "-threads", "2", "-q:v", "5", "-f", "mpjpeg", "-boundary_tag", BOUNDARY, "pipe:1"], {
       env: { PATH: "/usr/bin:/bin", XAUTHORITY: source.authority },
       stdin: "ignore", stdout: "pipe", stderr: "ignore",

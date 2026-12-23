@@ -41,10 +41,11 @@ export const LOADER = FABRIC_CLIENT_LOADER;
 export const FABRIC_API = "0.119.4+1.21.4";
 // Keep distant terrain visible without extending the active simulation.
 export const VIEW_CHUNKS = 12;
-// Use vanilla Bright on the private client. A new game directory would
-// otherwise show the first-server controls tutorial over every opening.
+// The private window receives game controls without physical mouse events.
+// Keep rendering turns between ticks even when vanilla would classify it
+// as AFK. This file is written only in the isolated client directory.
 const CLIENT_OPTIONS =
-  `version:4189\npauseOnLostFocus:false\nmaxFps:60\nenableVsync:false\nfullscreen:false\nrenderDistance:${VIEW_CHUNKS}\nsimulationDistance:6\nautoJump:false\ngamma:1.0\nshowSubtitles:true\nchatVisibility:2\nonboardAccessibility:false\nskipMultiplayerWarning:true\ntutorialStep:none\njoinedFirstServer:true\n`;
+  `version:4189\npauseOnLostFocus:false\nmaxFps:120\ninactivityFpsLimit:"minimized"\nenableVsync:false\nfullscreen:false\nrenderDistance:${VIEW_CHUNKS}\nsimulationDistance:6\nautoJump:false\ngamma:1.0\nshowSubtitles:true\nchatVisibility:2\nonboardAccessibility:false\nskipMultiplayerWarning:true\ntutorialStep:none\njoinedFirstServer:true\n`;
 
 export interface ClientOptions {
   dataDir?: string;

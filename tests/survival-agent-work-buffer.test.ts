@@ -71,6 +71,25 @@ test("a reachable seam during a stair preempts an idle survey of the same ore on
   }
 });
 
+test("a material seen beside a staircase prompts review before a survey has been ordered", () => {
+  const activeTask = { ...cut, kind: "dig_down", target: "staircase", count: 16 };
+  const environment = { oreDeposits: { iron: { pickUses: 70, sites: [] } }, ores: { iron: [{ dist: 2 }] } };
+  const st = { goal: "iron_pickaxe", activeTask, queuedTasks: [], inventory: {}, environment };
+  const window = new PlanningWindow();
+  const found = window.inspect(st);
+  expect(found.discovery).toEqual({ id: activeTask.id, ore: "iron", duringDig: true, sightingOnly: true });
+  expect(continuityPrompt(found)).toContain("No exposed face");
+  expect(window.schedule(found).replenish).toBeTrue();
+  window.requested(found);
+  expect(window.schedule(window.inspect(st)).replenish).toBeFalse();
+  window.reset();
+  expect(window.inspect({ ...st, goal: "diamond" }).discovery).toBeUndefined();
+  expect(window.inspect({ ...st, environment: { ...environment, ores: { iron: [{ dist: 8 }] } } }).discovery).toBeUndefined();
+  expect(window.inspect({ ...st, environment: { ...environment, oreDeposits: { iron: { pickUses: 0 } } } }).discovery).toBeUndefined();
+  expect(window.inspect({ ...st, goal: "diamond_pickaxe", environment: {
+    oreDeposits: { diamond: { sites: [{ access: "walk" }] } } } }).discovery?.ore).toBe("diamond");
+});
+
 test("a full dependent tail needs one early review, without polling again on each head transition", () => {
   const window = new PlanningWindow();
   const buffer = window.inspect(start);

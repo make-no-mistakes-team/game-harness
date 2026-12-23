@@ -110,6 +110,7 @@ final class Motor {
     private boolean wantSprint;
     private boolean shortApproach;
     private boolean routeRunway;
+    private boolean openHeading;
     private String pace;
     String pace() { return pace; }
     private boolean wantSneak;
@@ -229,7 +230,7 @@ final class Motor {
         tick = currentTick;
         mining.beginTick(currentTick);
         motion.observe(client.player.getPos(), client.player.getYaw());
-        focused = shortApproach = routeRunway = working = walkingWorkPad = releaseForStep = false;
+        focused = shortApproach = routeRunway = openHeading = working = walkingWorkPad = releaseForStep = false;
         pace = null;
         lastGuard = null;
         attackedId = -1;
@@ -306,6 +307,7 @@ final class Motor {
 
     private void guardMovement(ClientPlayerEntity player) {
         boolean wet = player.isTouchingWater();
+        boolean earlyRise = false;
         boolean atWork = working && player.isOnGround() && !wet && !committedLaunch
             && !wantJump && landing == null && !releaseForStep;
         if (!atWork) workStance.reset();
@@ -318,6 +320,13 @@ final class Motor {
             double dx = (-forward * sin - right * cos) * length;
             double dz = (forward * cos - right * sin) * length;
             Vec3d v = player.getVelocity();
+            if (openHeading && wantSprint && !wantJump && !wantSneak && player.isSprinting()
+                    && player.getHealth() > 10 && !wet && !player.horizontalCollision && canJumpNow(player)
+                    && DryJump.runningRise(player.getPos(), v, dx, dz, -sin, cos,
+                        perception::getObserved, client.world::getBlockState)) {
+                wantJump = earlyRise = true;
+                jumpCooldownTicks = 1;
+            }
             // Only a dry work walk may relax a route's general proximity
             // warning. The actual stride vetoes below always take precedence.
             if (atWork) wantSneak = workStance.hold(footing, player.getPos(), v, dx, dz, wantSneak, walkingWorkPad);
@@ -361,7 +370,7 @@ final class Motor {
             wantSprint = gait.sprint(candidate,
                 player.isSprinting(), player.horizontalCollision || attackCooldownTicks > 0
                     || player.isUsingItem() || wantUse || mining.owned(), routeRunway);
-            if (pace != null && candidate) pace = wantSprint ? "sprint" : "arming";
+            if (pace != null && candidate) pace = !wantSprint ? "arming" : earlyRise ? "sprint_rise" : "sprint";
         }
         // Releasing only the sprint key leaves vanilla sprinting until forward is
         // released. Brake for one input tick before a slow move or a normal leap.
@@ -745,11 +754,12 @@ final class Motor {
     void followHeading(Vec3d target, boolean dry, boolean jump) {
         moveToward(target, dry, jump, false, false);
         routeRunway = dry && wantSprint && !shortApproach && !jump;
+        openHeading = routeRunway;
         pace = !dry ? "wet" : routeRunway ? "bearing" : jump ? "rise" : "turn";
     }
 
     void moveToward(Vec3d target, boolean sprint, boolean jump, boolean sneak, boolean steerLook) {
-        routeRunway = false;
+        routeRunway = openHeading = false;
         var player = client.player;
         if (player == null || target == null) return;
         landing = null;
@@ -813,7 +823,7 @@ final class Motor {
 
     /** Strafe/retreat away from a point while keeping camera on a separate target (great for combat!). */
     void moveRelativeToYaw(double worldDx, double worldDz, boolean sprint, boolean jump) {
-        routeRunway = false;
+        routeRunway = openHeading = false;
         var player = client.player;
         if (player == null) return;
         double len = Math.hypot(worldDx, worldDz);

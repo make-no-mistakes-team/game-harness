@@ -224,6 +224,45 @@ final class TravelGazeTest {
     }
 
     @Test
+    void runningClimbLeavesRoomForTheFirstTwoTicksAndKeepsAFullLanding() {
+        VanillaTags.load();
+        for (var face : net.minecraft.util.math.Direction.Type.HORIZONTAL) {
+            double dx = face.getOffsetX(), dz = face.getOffsetZ();
+            var start = new BlockPos(-7, 63, 23);
+            var terrain = new HashMap<BlockPos, BlockState>();
+            for (int i = 0; i <= 5; i++) {
+                var land = start.offset(face, i).up(i < 2 ? 0 : 1);
+                for (int side = -1; side <= 1; side++)
+                    terrain.put(land.offset(face.rotateYClockwise(), side).down(), Blocks.SAND.getDefaultState());
+            }
+            java.util.function.Function<BlockPos, BlockState> live = p ->
+                terrain.getOrDefault(p, Blocks.AIR.getDefaultState());
+            var pos = Vec3d.ofBottomCenter(start);
+            var velocity = new Vec3d(.15 * dx, 0, .15 * dz);
+            for (double offset : new double[]{-.30, -.03, .17}) {
+                var run = pos.add(dx * offset, 0, dz * offset);
+                assertTrue(DryJump.runningRise(run, velocity, dx, dz, dx, dz, terrain::get, live));
+                assertTrue(1.5 - offset > .48 + .29 + .3, "the shoulder clears the lip");
+            }
+            assertFalse(DryJump.runningRise(pos, velocity, dx, dz, dz, -dx, terrain::get, live));
+            assertFalse(DryJump.runningRise(pos, Vec3d.ZERO, dx, dz, dx, dz, terrain::get, live));
+            var far = pos.add(-dx, 0, -dz);
+            assertFalse(DryJump.runningRise(far, velocity, dx, dz, dx, dz, terrain::get, live));
+            var landing = start.offset(face, 3);
+            assertFalse(DryJump.runningRise(pos, velocity, dx, dz, dx, dz,
+                p -> p.equals(landing) ? null : terrain.get(p), live), "missing landing");
+            for (var hazard : List.of(Blocks.AIR, Blocks.LAVA, Blocks.ICE, Blocks.CACTUS, Blocks.POWDER_SNOW)) {
+                for (var risk : List.of(landing, landing.offset(face.rotateYClockwise()))) {
+                    assertFalse(DryJump.runningRise(pos, velocity, dx, dz, dx, dz, terrain::get,
+                        p -> p.equals(risk) ? hazard.getDefaultState() : live.apply(p)));
+                }
+            }
+            terrain.put(start.offset(face, 2).up(3), Blocks.OAK_LEAVES.getDefaultState());
+            assertFalse(DryJump.runningRise(pos, velocity, dx, dz, dx, dz, terrain::get, live));
+        }
+    }
+
+    @Test
     void aSprintCannotStartInMidairAboveARollingSeriesOfLedges() {
         VanillaTags.load();
         var sight = new Perception(null, false);

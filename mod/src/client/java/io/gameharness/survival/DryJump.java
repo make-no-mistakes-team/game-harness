@@ -9,7 +9,7 @@ import net.minecraft.util.math.MathHelper;
 import net.minecraft.util.math.Vec3d;
 import net.minecraft.world.EmptyBlockView;
 
-/** A straight sprint jump over one empty square, not a way to cross an unmeasured drop. */
+/** Takeoff and landing checks for dry sprint jumps. */
 final class DryJump {
     private DryJump() {}
 
@@ -38,6 +38,48 @@ final class DryJump {
         return Perception.isSolidSupport(state) && state.isFullCube(EmptyBlockView.INSTANCE, BlockPos.ORIGIN)
             && !state.isOf(Blocks.HONEY_BLOCK) && !state.isOf(Blocks.SLIME_BLOCK)
             && !state.isOf(Blocks.ICE) && !state.isOf(Blocks.BLUE_ICE) && !state.isOf(Blocks.PACKED_ICE);
+    }
+
+    // At sprint speed the first two ticks can carry the leading shoulder
+    // into the riser before the boots clear it. Start on the preceding
+    // block when the lip and a broad, level runout are already in view.
+    // The local check only vetoes a jump. It adds nothing to the map.
+    static boolean runningRise(Vec3d pos, Vec3d velocity, double dx, double dz, double viewX, double viewZ,
+                               Function<BlockPos, BlockState> seen, Function<BlockPos, BlockState> live) {
+        double along = velocity.x * dx + velocity.z * dz;
+        if (along < .09 || along > .20 || Math.abs(velocity.x * dz - velocity.z * dx) > .06
+                || dx * viewX + dz * viewZ < .85 || Math.abs(pos.y - Math.rint(pos.y)) > .05) return false;
+        // The extra impulse goes where the player faces. Recheck the
+        // corridor on that bearing, including motion carried into takeoff.
+        double vx = velocity.x + .127 * dx + .20 * viewX;
+        double vz = velocity.z + .127 * dz + .20 * viewZ;
+        double speed = Math.hypot(vx, vz);
+        double x = vx / speed, z = vz / speed;
+        var lip = BlockPos.ofFloored(pos.x + x * 1.85, pos.y, pos.z + z * 1.85);
+        if (!tread(seen.apply(lip)) || !tread(live.apply(lip))) return false;
+        // A shallow step, not a gap jump. Check the footing under the
+        // actual path and both sides of the landing through the next stride.
+        for (int i = 0; i <= 10; i++) {
+            double d = i * .38;
+            var center = BlockPos.ofFloored(pos.x + d * x, pos.y, pos.z + d * z);
+            boolean up = tread(seen.apply(center));
+            if (i <= 3 && up || i >= 5 && !up) return false;
+            var floor = up ? center : center.down();
+            if (!tread(seen.apply(floor)) || !tread(live.apply(floor))) return false;
+            for (int side = -1; side <= 1; side++) {
+                var p = BlockPos.ofFloored(pos.x + d * x - side * .38 * z, pos.y, pos.z + d * z + side * .38 * x);
+                var base = live.apply(p);
+                if (!clear(base) && (i <= 3 || !tread(base))) return false;
+                if (!clear(live.apply(p.up())) || !clear(live.apply(p.up(2))) || !clear(live.apply(p.up(3)))) return false;
+                if (side != 0 && i >= 6) {
+                    var shoulder = center.add(Math.abs(z) > Math.abs(x) ? side : 0, 0,
+                        Math.abs(z) > Math.abs(x) ? 0 : side);
+                    if (!tread(live.apply(shoulder)) || !clear(live.apply(shoulder.up()))
+                            || !clear(live.apply(shoulder.up(2)))) return false;
+                }
+            }
+        }
+        return true;
     }
 
     enum Takeoff { CENTER, TURN, RUN, JUMP }

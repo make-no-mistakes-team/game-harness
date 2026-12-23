@@ -45,6 +45,20 @@ final class PassageLightingTest {
         assertTrue(PassageLighting.dark(2, 1));
     }
 
+    @Test void wallMountsLightTheBudgetedStairInsteadOfRunningOutOnTheThirdTread() {
+        int last = 0, torches = 8;
+        for (int step = 1; step <= 32; step++) {
+            int light = 13 - 2 * (step - last);
+            assertTrue(light >= 5);
+            if (PassageLighting.dark(0, light)) {
+                assertTrue(torches-- > 0);
+                last = step;
+            }
+        }
+        assertEquals(0, torches);
+        assertEquals(32, last);
+    }
+
     private static Pathfinder.Step pillar(BlockPos p) {
         return new Pathfinder.Step(p, p.up(), Pathfinder.MoveKind.PILLAR, List.of(p.up(2)), List.of(p), 36);
     }

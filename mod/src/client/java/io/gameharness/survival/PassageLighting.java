@@ -36,9 +36,9 @@ final class PassageLighting {
     enum Pickup { NONE, BREAK, WAIT, COLLECTED }
 
     static boolean dark(int sky, int block) {
-        // A stair advances horizontally and vertically. A light level of
-        // two at our feet leaves the wall ahead dark for the next three cuts.
-        return sky <= 3 && block <= 7;
+        // A wall torch usually gives 13 at our feet. At seven there is
+        // still light for one more tread before relighting the work face.
+        return sky <= 3 && block <= 6;
     }
 
     static boolean supplyWindow(Task work, int sky, int block) {

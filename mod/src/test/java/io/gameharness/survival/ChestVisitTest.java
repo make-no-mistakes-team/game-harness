@@ -194,6 +194,27 @@ final class ChestVisitTest {
         assertFalse(visit.result().empty());
     }
 
+    @Test void aVillageWallCannotSettleAnApproachJustBecauseTheChestIsNearby() {
+        var approach = new ChestVisit.Approach();
+        var sight = new Perception(null, false);
+        var from = SITE.east(3).down();
+        sight.recordObserved(SITE, Blocks.CHEST.getDefaultState(), false);
+        for (int i = 0; i <= 2; i++) sight.recordObserved(SITE.east().north(i), Blocks.SANDSTONE.getDefaultState(), false);
+        assertTrue(Pathfinder.Goal.interactReach(SITE, 3.2).isSatisfied(from.getX(), from.getY(), from.getZ()));
+        var goal = approach.approach(from, SITE, sight::getObserved);
+        assertFalse(goal.isSatisfied(from.getX(), from.getY(), from.getZ()));
+        var wall = SITE.east(2);
+        assertFalse(goal.isSatisfied(wall.getX(), wall.getY(), wall.getZ()));
+        var inside = SITE.west();
+        assertTrue(goal.isSatisfied(inside.getX(), inside.getY(), inside.getZ()));
+        sight.recordObserved(SITE.east(), Blocks.AIR.getDefaultState(), false);
+        assertTrue(goal.isSatisfied(wall.getX(), wall.getY(), wall.getZ()));
+        assertFalse(goal.isSatisfied(from.getX(), from.getY(), from.getZ()));
+        approach.clear();
+        assertTrue(approach.approach(SITE.east(6), SITE, sight::getObserved)
+            .isSatisfied(from.getX(), from.getY(), from.getZ()));
+    }
+
     @Test void steadyProgressBuysAnApproachButLapsDoNot() {
         var approach = new ChestVisit.Approach();
         assertFalse(approach.stalled(SITE.north(27), SITE, 0));

@@ -9003,9 +9003,15 @@ final class TaskRunner {
                 : "no closer approach to container at ") + bp.toShortString(), currentTick);
             return;
         }
-        if (player.getEyePos().squaredDistanceTo(Vec3d.ofCenter(bp)) > 3.8 * 3.8 || motor.findAimPoint(bp) == null) {
-            Pathfinder.Options opts = Pathfinder.Options.mining(scaffoldCount(player), player.getHealth() > 10f, true);
-            RouteExecutor.Status st = navigateToward(player, Pathfinder.Goal.interactReach(bp, 3.2), opts, currentTick);
+        double approachReach = container ? Motor.REACH + .87 : 3.8;
+        if (player.getEyePos().squaredDistanceTo(Vec3d.ofCenter(bp)) > approachReach * approachReach
+                || motor.findAimPoint(bp) == null) {
+            Pathfinder.Options opts = container ? Pathfinder.Options.travel(scaffoldCount(player), false)
+                : Pathfinder.Options.mining(scaffoldCount(player), player.getHealth() > 10f, true);
+            var approach = container && !route.hasPlan()
+                ? chestApproach.approach(travelFeet(player), bp, perception::getObserved)
+                : Pathfinder.Goal.interactReach(bp, 3.2);
+            RouteExecutor.Status st = navigateToward(player, approach, opts, currentTick);
             statusText = "approaching " + target;
             if (st == RouteExecutor.Status.STUCK) {
                 finishActive("failed", "cannot reach " + target, currentTick);

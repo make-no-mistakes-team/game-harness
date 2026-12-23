@@ -94,6 +94,7 @@ final class Perception {
     private static final int MEMORY_LIMIT = 96_000;
     private static final double SIGHT_RANGE = 64.0;
     private static final double MAX_RENDER_SIGHT_RANGE = 192.0;
+    static final double TREE_MEMORY_RANGE = MAX_RENDER_SIGHT_RANGE;
     private static final int COMBAT_FLOW_TICKS = 100;
     private static final int COMBAT_FLOW_RADIUS = 4;
     private static final int HOSTILE_MEMORY_TICKS = 90; // 4.5s short-term occlusion memory
@@ -588,6 +589,7 @@ final class Perception {
         float yaw = player.getYaw();
         float pitch = player.getPitch();
         boolean survey = dimension == World.NETHER;
+        boolean openHorizon = false;
         if (survey) outlook.begin(player.getBlockPos(), tick, yaw);
 
         // Interleave slightly across 4 phases so full FOV is densely observed within 0.2s
@@ -602,6 +604,7 @@ final class Perception {
                 float rp = MathHelper.clamp(pitch + pi * 10.5f + pitchJitter, -88f, 88f);
                 double length = castSingleSightRay(world, player, eye, ry, rp, SIGHT_RANGE);
                 if (survey) outlook.ray(ry, rp, length);
+                if (Math.abs(rp) <= 10 && length >= SIGHT_RANGE) openHorizon = true;
             }
         }
         // A look from the apex of a jump is not a stance to walk back to.
@@ -634,6 +637,12 @@ final class Perception {
             }
             if (survey) outlook.horizon(player.getBlockPos(), yaw, pitch,
                 (azimuth, elevation) -> castSingleSightRay(world, player, eye, azimuth, elevation, vantageRange));
+            else if (dimension == World.OVERWORLD && openHorizon && terrain.logs.isEmpty()) {
+                // Sparse crowns on a distant ridge can fit between the wide fan's rows.
+                // These are the same in-frame rays, never a search of terrain data.
+                Outlook.sweep(tick, yaw, pitch,
+                    (azimuth, elevation) -> castSingleSightRay(world, player, eye, azimuth, elevation, vantageRange));
+            }
         }
     }
 
@@ -1338,11 +1347,19 @@ final class Perception {
         terrain.diamond.remove(pos);
     }
 
+    void pruneTrees(BlockPos p) {
+        // Keep witnessed trunks and foliage between sweeps even when the
+        // route begins outside the short-range fan. Corrections still win.
+        terrain.logs.removeIf(pos -> pos.getSquaredDistance(p) > TREE_MEMORY_RANGE * TREE_MEMORY_RANGE
+            || remembered(pos) == null);
+        terrain.leaves.removeIf(pos -> pos.getSquaredDistance(p) > TREE_MEMORY_RANGE * TREE_MEMORY_RANGE
+            || remembered(pos) == null);
+    }
+
     private void pruneStaleResources(ClientWorld world, ClientPlayerEntity player) {
         BlockPos p = player.getBlockPos();
         // Prune far-away observed entries so queries stay fast
-        terrain.logs.removeIf(pos -> pos.getSquaredDistance(p) > 72 * 72);
-        terrain.leaves.removeIf(pos -> pos.getSquaredDistance(p) > 72 * 72);
+        pruneTrees(p);
         terrain.stone.removeIf(pos -> pos.getSquaredDistance(p) > 48 * 48);
         terrain.banks.recheck(this, tick);
         terrain.water.removeIf(pos -> pos.getSquaredDistance(p) > 64 * 64);

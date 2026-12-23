@@ -23,7 +23,11 @@ final class Outlook {
     // Cover a long, low silhouette between the ordinary fan's pitch
     // rows. Stagger columns as well as rows so a held gaze fills holes.
     void horizon(BlockPos feet, float yaw, float pitch, Sample sample) {
-        if (!openHere(feet) || Math.abs(pitch) >= 43) return;
+        if (openHere(feet)) sweep(now, yaw, pitch, sample);
+    }
+
+    static void sweep(int now, float yaw, float pitch, Sample sample) {
+        if (Math.abs(pitch) >= 43) return;
         int col = now & 3;
         int row = ((now >> 2) + 3 * col) & 3;
         for (int j = 0; j < 4; j++) {

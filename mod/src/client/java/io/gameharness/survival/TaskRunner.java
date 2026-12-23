@@ -2076,7 +2076,7 @@ final class TaskRunner {
             }
             BlockPos leaves = treeApproach.target;
             if (leaves == null || !perception.observedLeaves().contains(leaves)) {
-                leaves = perception.nearestObserved(perception.observedLeaves(), feet, 120.0, blacklistedTargets);
+                leaves = perception.nearestObserved(perception.observedLeaves(), feet, Perception.TREE_MEMORY_RANGE, blacklistedTargets);
             }
             if (leaves != null && !behindRetreat(feet, leaves) && !course.avoidTree(leaves, player.getPos(), currentTick)) {
                 if (leaves.getSquaredDistance(feet) > 36.0) {
@@ -10579,7 +10579,7 @@ final class TaskRunner {
         if (!blocked && active.kind() == TaskKind.EXPLORE && expedition.needsWood() && tick % 16 == 0) {
             // A scout can continue a wood search without inventing a gather order.
             BlockPos log = findBestLogTarget(player);
-            BlockPos clue = log != null ? log : perception.nearestObserved(perception.observedLeaves(), feet, 120, blacklistedTargets);
+            BlockPos clue = log != null ? log : perception.nearestObserved(perception.observedLeaves(), feet, Perception.TREE_MEMORY_RANGE, blacklistedTargets);
             if (clue != null && !behindRetreat(feet, clue) && !course.avoidTree(clue, pos, tick)
                     && expedition.follow(pos, clue, log != null)) {
                 course.orient(expedition.bearing());

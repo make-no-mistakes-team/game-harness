@@ -197,6 +197,23 @@ final class PerceptionTest {
         assertNull(lead("farm_clue"));
     }
 
+    @Test void sparseRidgeRemainsAHeadingAcrossPruningButNeverSuppliesUnseenGround() {
+        sight.enterDimension(World.OVERWORLD);
+        var trunk = FEET.east(165).up(4);
+        var crown = trunk.up(3);
+        see(trunk, Blocks.ACACIA_LOG);
+        see(crown, Blocks.ACACIA_LEAVES);
+        sight.pruneTrees(FEET);
+        sight.pruneTrees(FEET.east(3));
+        assertEquals(trunk, sight.nearestObserved(sight.observedLogs(), FEET, Perception.TREE_MEMORY_RANGE, null));
+        assertTrue(sight.observedLeaves().contains(crown));
+        assertNull(sight.getObserved(trunk.down()));
+        see(trunk, Blocks.AIR);
+        assertTrue(sight.observedLogs().isEmpty());
+        sight.pruneTrees(FEET.west(32));
+        assertTrue(sight.observedLeaves().isEmpty());
+    }
+
     @Test void aPlankIsUsableMaterialEvenWhenItDoesNotProveABuilding() {
         sight.enterDimension(World.OVERWORLD);
         var wood = FEET.east(34);

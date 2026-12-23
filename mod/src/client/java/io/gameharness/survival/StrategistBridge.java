@@ -250,7 +250,8 @@ final class StrategistBridge {
         env.addProperty("rememberedLogs", perception.observedLogs().size());
         BlockPos immediate = runner.findImmediateReachableLog(player, world);
         env.addProperty("logInReach", immediate != null);
-        BlockPos timber = immediate != null ? immediate : perception.nearestObserved(perception.observedLogs(), feet, 96, null);
+        BlockPos timber = immediate != null ? immediate
+            : perception.nearestObserved(perception.observedLogs(), feet, Perception.TREE_MEMORY_RANGE, null);
         if (timber != null) {
             JsonObject candidate = new JsonObject();
             candidate.addProperty("x", timber.getX());

@@ -88,9 +88,13 @@ final class RouteMemory {
                 break;
             }
         }
-        if (failures.size() == 12) failures.removeFirst();
-        failures.addLast(new Failure(step.from(), step.to(), tick));
+        remember(step.from(), step.to(), tick);
         return repeated;
+    }
+
+    void remember(BlockPos from, BlockPos to, int tick) {
+        if (failures.size() == 12) failures.removeFirst();
+        failures.addLast(new Failure(from, to, tick));
     }
 
     void expire(int tick) {

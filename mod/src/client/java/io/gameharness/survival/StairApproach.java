@@ -29,7 +29,14 @@ final class StairApproach {
     float turn() { return turn; }
     boolean hint() { return hint; }
     boolean owns(Pathfinder.Plan plan) { return path != null && path == plan; }
-    void follow(Pathfinder.Plan plan) { path = plan; }
+    void follow(Pathfinder.Plan plan, RouteMemory memory, int tick) {
+        path = plan;
+        // The rejected tread can still be the cheapest first drop from
+        // the bank. Preserve this one-way refusal after the search clears.
+        var first = plan.steps().getFirst();
+        if (first.kind() == Pathfinder.MoveKind.STEP_UP && first.from().equals(origin))
+            memory.remember(first.to(), first.from(), tick);
+    }
 
     void clear() {
         origin = target = null;

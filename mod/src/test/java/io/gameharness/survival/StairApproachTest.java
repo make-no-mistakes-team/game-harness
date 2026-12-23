@@ -104,6 +104,34 @@ final class StairApproachTest {
         assertFalse(progress.observeDepth(other, 16, true, 103).refused());
     }
 
+    @Test void leavingAThinTreadDoesNotLeadStraightBackIntoTheSameHole() {
+        var bank = ORIGIN.south().up();
+        var exit = bank.south().down();
+        var routes = new Pathfinder();
+        var memory = new RouteMemory();
+        routes.setRouteMemory(memory);
+        tread(ORIGIN, Blocks.STONE);
+        sight.recordObserved(ORIGIN.down(2), Blocks.AIR.getDefaultState(), false);
+        tread(bank, Blocks.STONE);
+        tread(bank.east(), Blocks.DIRT);
+        sight.recordTread(bank);
+        assertEquals(APPROACH, decide(ORIGIN, 10));
+        assertEquals(bank, search.target());
+        var returnTrip = routes.search(sight, null, ORIGIN, Pathfinder.Goal.near(bank, 0), TerrainPassage.WALK);
+        assertTrue(returnTrip.complete());
+        var lower = Pathfinder.Goal.reachY(ORIGIN.getY());
+        assertEquals(ORIGIN, routes.search(sight, null, bank, lower, TerrainPassage.WALK).bestNode());
+        search.follow(returnTrip, memory, 11);
+        assertEquals(DIG, decide(bank, 20));
+        assertFalse(search.active());
+        assertFalse(routes.search(sight, null, bank, lower, TerrainPassage.WALK).complete());
+        assertTrue(routes.search(sight, null, ORIGIN, Pathfinder.Goal.near(bank, 0), TerrainPassage.WALK).complete());
+        tread(exit, Blocks.STONE);
+        assertEquals(exit, routes.search(sight, null, bank, lower, TerrainPassage.WALK).bestNode());
+        memory.expire(200);
+        assertTrue(routes.search(sight, null, bank, Pathfinder.Goal.near(ORIGIN, 0), TerrainPassage.WALK).complete());
+    }
+
     @Test void aSingleCoverBlockOrIceAboveWaterDoesNotPayButAChangedShoreDoes() {
         tread(ORIGIN, Blocks.GRAVEL);
         assertFalse(StairApproach.ready(sight, ORIGIN));

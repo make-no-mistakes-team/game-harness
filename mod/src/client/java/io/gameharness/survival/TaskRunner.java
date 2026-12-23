@@ -11868,7 +11868,7 @@ final class TaskRunner {
                     var plan = pathfinder.search(perception, player, feet, Pathfinder.Goal.near(goal, 0), TerrainPassage.WALK);
                     if (!plan.isEmpty() && (plan.complete()
                             || plan.bestNode().getSquaredDistance(goal) < feet.getSquaredDistance(goal))) {
-                        stairApproach.follow(plan);
+                        stairApproach.follow(plan, route.memory(), tick);
                         route.setPlan(plan);
                     } else replanCooldown = 8;
                 }

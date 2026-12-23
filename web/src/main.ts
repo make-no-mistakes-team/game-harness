@@ -336,8 +336,13 @@ function endCard() {
 function videoSurface() {
   const snapshot = agent!;
   const picture = h("div", { class: "vid" }, h("div", { id: "live-picture", "data-preserve": "true" }));
-  if (!video.hasFrame && snapshot.phase !== "ended") picture.append(h("div", { class: "vid-empty" },
-    snapshot.phase === "starting" || snapshot.phase === "stopping" ? snapshot.status :
+  if (snapshot.phase === "starting") {
+    picture.append(h("div", { class: "world-loading", role: "status" },
+      snapshot.goal ? h("div", { "aria-hidden": "true" }, spriteImage(GOAL_ICONS[snapshot.goal], 64)) : null,
+      h("p", {}, snapshot.status),
+      h("div", { class: "world-activity", "aria-hidden": "true" }, h("i"), h("i"), h("i"))));
+  } else if (!video.hasFrame && snapshot.phase !== "ended") picture.append(h("div", { class: "vid-empty" },
+    snapshot.phase === "stopping" ? snapshot.status :
     video.state === "lost" ? "Video interrupted" : "Waiting for video…"));
   if (snapshot.phase === "playing" && (video.state === "lost" || !snapshotFresh)) picture.append(h("div", { class: "frame-status" },
     h("span", {}, "Stale"), video.state === "lost" ? h("button", { class: "btn", id: "retry-video", onclick: () => { if (agent?.run) { video.setRun(agent.run, true); render(); } } }, "Reconnect video") : null));
@@ -355,10 +360,10 @@ function runScreen() {
     snapshot.objective ? h("p", { class: "objective-text" }, snapshot.objective) : null,
     snapshot.continuedFrom ? h("span", { class: "continued" }, "Continued") : null,
     snapshot.strategy === "model" ? plan.view(ladder, Infinity, () => openModal("plan")) : h("div", { class: "raise ladder-panel" }, pathList(ladder)),
-    h("div", { class: "vit raise" }, ...vitals(snapshot.health, snapshot.food),
+    snapshot.phase === "starting" ? null : h("div", { class: "vit raise" }, ...vitals(snapshot.health, snapshot.food),
       h("div", { class: "meta" }, h("span", {}, "Deaths ", h("b", {}, snapshot.deaths === null ? "Unknown" : String(snapshot.deaths))))),
     h("button", { id: "inventory-open", class: "btn invb", disabled: !snapshot.slots, onclick: () => openModal("inventory") }, h("span", {}, "Inventory"), h("kbd", {}, "E")),
-    h("div", { class: "foot" }, h("span", { class: "model" }, snapshot.strategy === "model" ? `${modelLabel(snapshot)} · ${advice}` : "Player only"), active() ? stopButton() : null));
+    h("div", { class: "foot" }, h("span", { class: "model", title: snapshot.model ?? undefined }, snapshot.strategy === "model" ? `${modelLabel(snapshot, models())} · ${advice}` : "Player only"), active() ? stopButton() : null));
   return h("main", { id: "run-screen" }, left, aside);
 }
 
@@ -417,7 +422,9 @@ function presentationScreen() {
           : snapshot.status.startsWith("waiting for furnace") ? activityLabel(snapshot.status) : action ? action.label
           : snapshot.strategy === "model" ? "Awaiting plan" : now ? h("span", {}, "Now ", h("b", {}, now.label)) : "Unknown",
           snapshot.strategy !== "model" && snapshot.won !== true && next ? h("span", {}, " › next ", h("i", {}, next.label)) : null)),
-      h("div", { class: "pr" }, liveStatus(), h("div", { class: "presentation-vitals" }, ...vitals(snapshot.health, snapshot.food, true)), h("time", { class: "clock" }, clock(snapshot.elapsedMs)))),
+      h("div", { class: "pr" }, liveStatus(),
+        snapshot.phase === "starting" ? null : h("div", { class: "presentation-vitals" }, ...vitals(snapshot.health, snapshot.food, true)),
+        h("time", { class: "clock" }, clock(snapshot.elapsedMs)))),
     snapshot.strategy === "model" && caption ? h("div", { class: "cap3" }, h("p", {}, caption, liveThought ? h("b", { class: "caret", "aria-hidden": "true" }) : null)) : null,
     eventBanner ? h("div", { class: "event-banner", role: "status" }, eventBanner) : null,
     h("button", { id: "present-exit", class: "pexit btn", onclick: leavePresentation }, "Exit (Esc)"));

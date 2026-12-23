@@ -78,16 +78,44 @@ type Attempt = SurvivalAgentStart & {
   timelineFailed: boolean;
 };
 
-async function readJson(file: string, maxBytes = 64 * 1024): Promise<Record<string, unknown> | null> {
+async function readOwnedText(file: string, maxBytes = 64 * 1024): Promise<string | null> {
   try {
     const handle = await open(file, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
     try {
       const info = await handle.stat();
       if (!info.isFile() || info.size > maxBytes || info.uid !== process.getuid?.()) return null;
-      const result = JSON.parse(await handle.readFile("utf8"));
-      return result && typeof result === "object" && !Array.isArray(result) ? result : null;
+      return await handle.readFile("utf8");
     } finally { await handle.close(); }
   } catch { return null; }
+}
+
+async function readJson(file: string, maxBytes?: number): Promise<Record<string, unknown> | null> {
+  const text = await readOwnedText(file, maxBytes);
+  if (!text) return null;
+  try {
+    const result = JSON.parse(text);
+    return result && typeof result === "object" && !Array.isArray(result) ? result : null;
+  } catch { return null; }
+}
+
+export function startupActivity(history: string | null, continued: boolean): string | null {
+  if (!history) return null;
+  // Only surface known milestones. Ignore a partial last line during a write.
+  for (const line of history.split("\n").reverse()) {
+    if (!line) continue;
+    try {
+      switch (JSON.parse(line).event) {
+        case "agent_ready": return "Connecting to gameplay";
+        case "client_started": return "Joining the world";
+        case "recorder_started":
+        case "server_ready": return "Opening Minecraft";
+        case "server_started": return continued ? "Loading the saved world" : "Generating a new Survival world";
+        case "expedition_ready":
+        case "declared": return "Starting the server";
+      }
+    } catch { /* use the preceding complete milestone */ }
+  }
+  return null;
 }
 
 function readProcess(pid: number) {
@@ -475,6 +503,12 @@ export class SurvivalAgent {
       }
       if (attempt.view.run) {
         agentVitals(attempt.view, await readJson(path.join(this.runs, attempt.view.run, "progress.json")));
+        if (attempt.view.phase === "starting") {
+          const history = await readOwnedText(path.join(this.runs, attempt.view.run, "history.jsonl"));
+          if (!attempt.stop.signal.aborted) {
+            attempt.view.status = startupActivity(history, !!attempt.continueFrom) ?? attempt.view.status;
+          }
+        }
         if (attempt.view.phase === "stopping") await attempt.video.close();
         await this.recordTimeline(attempt);
         await this.pollThoughts(attempt);

@@ -20,6 +20,9 @@ test("synchronized recordings open at the first playable timeline point", () => 
 });
 
 test("run labels report the recorded effort without inventing a setting for older runs", () => {
+  const catalog = [{ provider: "provider", id: "model", name: "Display name" }];
+  expect(modelLabel({ model: "provider/model", reasoning: "high" }, catalog)).toBe("Display name · High reasoning");
+  expect(modelLabel({ model: "other/model" }, catalog)).toBe("other/model");
   expect(modelLabel({ model: "provider/model", reasoning: "xhigh" })).toBe("provider/model · Extra high reasoning");
   expect(modelLabel({ model: "provider/model" })).toBe("provider/model");
 });

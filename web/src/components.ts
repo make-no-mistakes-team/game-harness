@@ -7,8 +7,10 @@ export const REASONING_NAMES: Record<ReasoningLevel, string> = {
   minimal: "Minimal", low: "Low", medium: "Medium", high: "High", xhigh: "Extra high", max: "Max",
 };
 
-export function modelLabel(run: { model: string | null; reasoning?: ReasoningLevel }) {
-  const name = run.model ?? "Unknown";
+export function modelLabel(run: { model: string | null; reasoning?: ReasoningLevel },
+    catalog: readonly { provider: string; id: string; name: string }[] = []) {
+  const entry = catalog.find(model => `${model.provider}/${model.id}` === run.model);
+  const name = entry?.name ?? run.model ?? "Unknown";
   return run.reasoning ? `${name} · ${REASONING_NAMES[run.reasoning]} reasoning` : name;
 }
 

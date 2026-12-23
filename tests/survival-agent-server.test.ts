@@ -5,6 +5,19 @@ import { join } from "node:path";
 import { AuthManager } from "../src/auth/manager.ts";
 import { Readiness } from "../src/server/readiness.ts";
 import { createApplication } from "../src/server/index.ts";
+import { startupActivity } from "../src/server/survival-agent.ts";
+
+test("startup labels follow actual world events and ignore incomplete or private messages", () => {
+  const launch = '{"event":"server_started"}\n';
+  expect(startupActivity(null, false)).toBeNull();
+  expect(startupActivity(launch, false)).toBe("Generating a new Survival world");
+  expect(startupActivity(launch, true)).toBe("Loading the saved world");
+  const opening = launch + '{"event":"server_ready"}\n{"event":"recorder_started"}\n';
+  expect(startupActivity(opening + '{"event":"cli', false)).toBe("Opening Minecraft");
+  const joined = opening + '{"event":"client_started"}\n{"event":"unknown","msg":"ignored"}\n';
+  expect(startupActivity(joined, true)).toBe("Joining the world");
+  expect(startupActivity(joined + '{"event":"agent_ready"}\n', true)).toBe("Connecting to gameplay");
+});
 
 test("minimal v2 host requires local session, CSRF and matching origin while refusing removed APIs", async () => {
   const directory = await mkdtemp(join(tmpdir(), "gameharness-server-"));

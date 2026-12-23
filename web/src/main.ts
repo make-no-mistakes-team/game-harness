@@ -14,7 +14,7 @@ import type { AuthState } from "../../src/shared/auth-types.ts";
 import { ApiError, fetchJev, fetchReadiness, fetchState, fetchSurvivalAgent, fetchThoughts, mutate, openSession, removeJev, saveJev,
   startSurvivalAgent, stopSurvivalAgent, type JevState } from "./api.ts";
 import { itemImage, spriteImage } from "./art.ts";
-import { clock, deaths, freshFeed, modelLabel, pathList, REASONING_NAMES, resultLabel, thoughtFeed, vitals } from "./components.ts";
+import { activityLabel, clock, deaths, freshFeed, modelLabel, pathList, REASONING_NAMES, resultLabel, savingLabel, thoughtFeed, vitals } from "./components.ts";
 import { h, reconcile } from "./dom.ts";
 import { HistoryView } from "./history.ts";
 import { GOAL_ICONS, GOAL_NAMES, Ladder } from "./milestones.ts";
@@ -278,8 +278,8 @@ function liveLabel() {
   if (!snapshotFresh) return "Stale";
   if (agent?.phase === "ended") return resultLabel(agent.result, agent.won);
   if (agent?.phase === "starting") return "Starting";
-  if (agent?.phase === "stopping") return "Stopping";
-  return video.state === "live" ? "Live" : video.state === "lost" ? "Stale" : "Unknown";
+  if (agent?.phase === "stopping") return savingLabel(agent)!;
+  return video.state === "live" ? "Live" : video.state === "lost" ? "Stale" : "Connecting";
 }
 function liveStatus() { const label = liveLabel(); return h("span", { class: `live${label === "Live" ? " is-live" : ""}`, role: "status" }, label === "Live" ? h("i", { "aria-hidden": "true" }) : null, label); }
 function wordmark() { return h("b", { class: "wm" }, "Game", h("span", {}, "Harness")); }
@@ -287,6 +287,8 @@ function header() {
   return h("header", {}, wordmark(), agent && active() ? liveStatus() : null,
     agent && active() ? h("time", { class: "clock" }, clock(agent.elapsedMs)) : null,
     agent?.continuedFrom && active() ? h("span", { class: "continued" }, "Continued") : null,
+    agent && snapshotFresh && agent.phase === "playing"
+      ? h("span", { class: "activity", title: activityLabel(agent.status) }, activityLabel(agent.status)) : null,
     h("nav", { "aria-label": "GameHarness" },
       h("button", { id: "history-open", class: "btn", onclick: () => openModal("history") }, "History"),
       h("button", { id: "settings-open", class: "btn", onclick: () => openModal("settings") }, "Settings"),
@@ -316,7 +318,7 @@ document.addEventListener("fullscreenchange", () => { if (!document.fullscreenEl
 function stopButton() {
   const armed = performance.now() < stopArmed;
   return h("button", { id: "stop-run", class: `btn stop${armed ? " armed" : ""}`, disabled: stopLocked(), onclick: () => void stop() },
-    agent?.phase === "stopping" ? "Stopping…" : armed ? "Stop? Confirm" : "Stop run");
+    agent?.phase === "stopping" ? `${savingLabel(agent)}…` : armed ? "Stop? Confirm" : "Stop run");
 }
 function endCard() {
   const snapshot = agent!;
@@ -335,7 +337,7 @@ function videoSurface() {
   const snapshot = agent!;
   const picture = h("div", { class: "vid" }, h("div", { id: "live-picture", "data-preserve": "true" }));
   if (!video.hasFrame && snapshot.phase !== "ended") picture.append(h("div", { class: "vid-empty" },
-    snapshot.phase === "starting" ? snapshot.status : snapshot.phase === "stopping" ? "Saving the world…" :
+    snapshot.phase === "starting" || snapshot.phase === "stopping" ? snapshot.status :
     video.state === "lost" ? "Video interrupted" : "Waiting for video…"));
   if (snapshot.phase === "playing" && (video.state === "lost" || !snapshotFresh)) picture.append(h("div", { class: "frame-status" },
     h("span", {}, "Stale"), video.state === "lost" ? h("button", { class: "btn", id: "retry-video", onclick: () => { if (agent?.run) { video.setRun(agent.run, true); render(); } } }, "Reconnect video") : null));
@@ -405,12 +407,14 @@ function observeEvents() {
 function presentationScreen() {
   const snapshot = agent!;
   const current = ladder.current, now = ladder.steps[current], next = ladder.steps.slice(current + 1).find((_, offset) => !ladder.done(current + offset + 1));
-  const caption = liveThought ?? thoughts.at(-1)?.text;
+  const caption = snapshot.phase === "playing" ? liveThought ?? thoughts.at(-1)?.text : null;
   const action = snapshot.strategy === "model" ? plan.current() : null;
   return h("div", { class: "pv", id: "presentation-screen" }, videoSurface(),
     h("div", { class: "ptop" },
       h("div", { class: "pchain" }, ladder.steps.length ? pathList(ladder, true) : null,
-        h("p", {}, snapshot.won === true ? "Goal verified" : action ? action.label
+        h("p", {}, snapshot.phase === "ended" ? resultLabel(snapshot.result, snapshot.won)
+          : snapshot.phase === "stopping" ? snapshot.status : snapshot.phase === "starting" ? "Starting Minecraft"
+          : snapshot.status.startsWith("waiting for furnace") ? activityLabel(snapshot.status) : action ? action.label
           : snapshot.strategy === "model" ? "Awaiting plan" : now ? h("span", {}, "Now ", h("b", {}, now.label)) : "Unknown",
           snapshot.strategy !== "model" && snapshot.won !== true && next ? h("span", {}, " › next ", h("i", {}, next.label)) : null)),
       h("div", { class: "pr" }, liveStatus(), h("div", { class: "presentation-vitals" }, ...vitals(snapshot.health, snapshot.food, true)), h("time", { class: "clock" }, clock(snapshot.elapsedMs)))),

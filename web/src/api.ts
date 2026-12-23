@@ -215,6 +215,7 @@ const readiness: z.ZodType<SurvivalReadiness> = z.object({
 });
 const replay: z.ZodType<SurvivalReplay> = z.object({
   run, thoughts: z.array(thought), videoOffsetMs: z.number().nullable(),
+  readyAtMs: z.number().nonnegative().optional(),
   timeline: z.array(z.object({
     atMs: z.number().nonnegative(), inventory: z.record(z.string(), z.number().nonnegative()).nullable(),
     slots: z.array(z.object({ id: z.string(), count: z.number().int().positive() }).nullable()).nullable(),

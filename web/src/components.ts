@@ -1,4 +1,4 @@
-import type { ReasoningLevel, SurvivalThought } from "../../src/shared/goals.ts";
+import type { ReasoningLevel, SurvivalAgentSnapshot, SurvivalThought } from "../../src/shared/goals.ts";
 import { spriteImage } from "./art.ts";
 import { h } from "./dom.ts";
 import type { Ladder } from "./milestones.ts";
@@ -22,6 +22,26 @@ export const duration = (ms: number | null) => {
   return hours ? `${hours}h ${minutes % 60}m` : minutes ? `${minutes}m ${seconds % 60}s` : `${seconds}s`;
 };
 export const deaths = (value: number | null) => value === null ? "Deaths Unknown" : `${value} ${value === 1 ? "death" : "deaths"}`;
+
+export function savingLabel(snapshot: Pick<SurvivalAgentSnapshot, "status" | "phase">) {
+  if (snapshot.phase !== "stopping") return null;
+  return snapshot.status === "Saving the world and verifying the goal." ? "Verifying" : "Saving";
+}
+
+export function activityLabel(status: string) {
+  const wait = /^waiting for furnace \((\d+)s\)$/.exec(status);
+  if (wait) return +wait[1]! > 0 ? `Furnace · ${wait[1]}s remaining` : "Checking the furnace";
+  if (status.startsWith("awaiting route")) return "Waiting for a route";
+  if (status === "using inventory/workstation") return "Using the inventory";
+  if (!status || status === "Playing Survival.") return "";
+  return status[0]!.toUpperCase() + status.slice(1);
+}
+
+export function firstGameplayTime(start: number | undefined, videoOffsetMs: number | null, lengthMs: number) {
+  if (start === undefined || videoOffsetMs === null || !Number.isFinite(lengthMs) || !Number.isFinite(start)
+      || start <= videoOffsetMs || start >= videoOffsetMs + lengthMs) return 0;
+  return (start - videoOffsetMs) / 1000;
+}
 
 export function resultLabel(result: string | null | undefined, verified: boolean | null = null) {
   if (verified === true) return "Goal verified";

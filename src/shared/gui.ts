@@ -33,6 +33,7 @@ export interface SurvivalReplay {
   thoughts: SurvivalThought[];
   timeline: SurvivalReplayPoint[];
   videoOffsetMs: number | null;
+  readyAtMs?: number;
 }
 
 export interface SurvivalReadiness {

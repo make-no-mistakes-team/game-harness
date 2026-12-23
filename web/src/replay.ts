@@ -1,6 +1,6 @@
 import type { SurvivalReplay, SurvivalRun } from "../../src/shared/gui.ts";
 import { fetchReplay } from "./api.ts";
-import { clock, deaths, duration, freshFeed, modelLabel, pathList, resultLabel, thoughtFeed, vitals } from "./components.ts";
+import { clock, deaths, duration, firstGameplayTime, freshFeed, modelLabel, pathList, resultLabel, thoughtFeed, vitals } from "./components.ts";
 import { h } from "./dom.ts";
 import { GOAL_NAMES, Ladder } from "./milestones.ts";
 import { PlanPanel } from "./plan-panel.ts";
@@ -27,7 +27,14 @@ export class ReplayView {
     this.changed = changed;
     this.plan = new PlanPanel(changed, true);
     this.media.addEventListener("timeupdate", () => this.updateTime());
-    this.media.addEventListener("loadedmetadata", () => this.updateTime());
+    this.media.addEventListener("loadedmetadata", () => {
+      if (!this.data || !this.selected) return;
+      // Fractional timestamps at the start of a fragmented MP4 need
+      // not equal zero. The first timeline sample may be the result.
+      const start = firstGameplayTime(this.data.readyAtMs, this.data.videoOffsetMs, this.lengthMs);
+      if (start > 0) this.media.currentTime = start;
+      this.updateTime();
+    });
     this.media.addEventListener("durationchange", () => this.changed());
     this.media.addEventListener("play", () => this.changed());
     this.media.addEventListener("pause", () => this.changed());

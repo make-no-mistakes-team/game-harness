@@ -61,6 +61,23 @@ test("native crafting telemetry preserves five real slots and rejects invalid la
   expect(slots(player, 5)).toBeNull();
 });
 
+test("replay uses first player readiness, independently of the first inventory update", async () => {
+  const root = await mkdtemp(join(tmpdir(), "gameharness-spawn-"));
+  try {
+    const dir = await fixture(root);
+    const history = new RunHistory(root);
+    expect((await history.replay(run)).readyAtMs).toBeUndefined();
+    await writeFile(join(dir, "history.jsonl"), [
+      { event: "recorder_started", elapsedMs: 9800 }, { event: "agent_ready", elapsedMs: 28800 },
+      { event: "agent_ready", elapsedMs: 35000 },
+    ].map(row => JSON.stringify(row)).join("\n") + "\n");
+    const replay = await history.replay(run);
+    expect(replay.videoOffsetMs).toBe(9800);
+    expect(replay.readyAtMs).toBe(28800);
+    expect(replay.timeline).toEqual([]);
+  } finally { await rm(root, { force: true, recursive: true }); }
+});
+
 test("single byte ranges cover open ends, suffixes, clamping and rejection", () => {
   expect(videoRange(null, 10)).toBeNull();
   expect(videoRange("bytes=2-5", 10)).toEqual({ start: 2, end: 5 });

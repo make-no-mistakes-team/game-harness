@@ -269,10 +269,12 @@ export class RunHistory {
       if (!item) throw missing();
       const start = Date.parse(item.startedAt), timeline: SurvivalReplayPoint[] = [];
       let videoOffsetMs: number | null = null, finalProgressAt: number | null = null;
+      let readyAtMs: number | undefined;
       const outcome = item.result === "unknown" ? null : candidate;
       await rows(dir, "history.jsonl", row => {
         const at = number(row.elapsedMs) ?? (typeof row.at === "string" ? number(Date.parse(row.at) - start) : null);
         if (at === null) return;
+        if (row.event === "agent_ready" && readyAtMs === undefined) readyAtMs = at;
         if (declaration?.recording?.backend === "mac-frame-pipe") {
           if (row.event === "first_frame" && videoOffsetMs === null) videoOffsetMs = number(row.videoOffsetMs, at);
         } else if (row.event === "recorder_started" && videoOffsetMs === null) videoOffsetMs = at;
@@ -296,7 +298,7 @@ export class RunHistory {
         }
       } catch { /* Model-free and older runs have no published thoughts. */ }
       finally { await strategist?.close(); }
-      return { run: item, thoughts, timeline, videoOffsetMs };
+      return { run: item, thoughts, timeline, videoOffsetMs, readyAtMs };
     } finally { await dir.close(); }
   }
   async plan(run: string, after: number): Promise<{ items: PlanRevision[] }> {

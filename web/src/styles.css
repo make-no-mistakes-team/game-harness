@@ -24,6 +24,9 @@ img.px{image-rendering:pixelated;display:block}
 .live{display:inline-flex;align-items:center;gap:8px;font:800 14px var(--body);letter-spacing:.1em;color:var(--bad)}.live i{width:10px;height:10px;background:var(--bad)}
 .clock{font:500 22px var(--disp);font-variant-numeric:tabular-nums}
 .H nav{margin-left:auto;display:flex;gap:10px}
+.H header .activity{min-width:0;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;color:var(--ink);font:700 15px var(--body)}
+.H header :is(.clock,.live,.wm,nav){flex:none}
+@media(max-width:900px){.H header .activity{display:none}}
 .H main{flex:1;min-height:0;display:grid;grid-template-columns:minmax(0,1fr) 340px;gap:24px;padding:24px}
 .left{display:flex;flex-direction:column;gap:22px;min-height:0;min-width:0}
 .frame{flex:none;padding:6px;background:#2c3638;box-shadow:0 0 0 2px var(--lo),inset 2px 2px 0 #46585a;aspect-ratio:16/9;width:100%;max-height:calc(100vh - 290px);margin:0 auto}
@@ -150,7 +153,7 @@ img.px{image-rendering:pixelated;display:block}
 .cap3{position:absolute;left:1.5vw;top:calc(2.4vh + 118px);width:min(40vw,760px);padding:22px 28px 24px;background:var(--wood);box-shadow:0 0 0 2px var(--lo),inset 2px 2px 0 var(--wood-hi),inset -2px -2px 0 #1b1814}
 .cap3 small{font:800 clamp(13px,.9vw,18px) var(--body);letter-spacing:.12em;color:#c9a96a}
 .cap3 p{margin-top:10px;font:700 clamp(20px,1.75vw,34px)/1.36 var(--body)}
-.pexit{position:absolute;right:1.5vw;bottom:2vh;opacity:.0}.pexit:focus,.pv:hover .pexit{opacity:.8}
+.pexit{position:absolute;right:1.5vw;bottom:2vh;opacity:0;z-index:5}.pexit:focus-visible,.pexit:hover{opacity:1}
 
 /* Preserve the Hearth composition while native controls retain focus between polls. */
 .H [hidden]{display:none!important}

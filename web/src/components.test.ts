@@ -1,5 +1,23 @@
 import { expect, test } from "bun:test";
-import { duration, modelLabel, resultLabel } from "./components.ts";
+import { activityLabel, duration, firstGameplayTime, modelLabel, resultLabel, savingLabel } from "./components.ts";
+
+test("the header separates useful waits, route waits and save verification", () => {
+  expect(activityLabel("waiting for furnace (18s)")).toBe("Furnace · 18s remaining");
+  expect(activityLabel("waiting for furnace (0s)")).toBe("Checking the furnace");
+  expect(activityLabel("awaiting route at last safe footing")).toBe("Waiting for a route");
+  expect(activityLabel("chopping wood")).toBe("Chopping wood");
+  expect(savingLabel({ phase: "stopping", status: "Saving the world and verifying the goal." })).toBe("Verifying");
+  expect(savingLabel({ phase: "stopping", status: "Stopping the agent and saving the world." })).toBe("Saving");
+  expect(savingLabel({ phase: "playing", status: "chopping wood" })).toBeNull();
+});
+
+test("synchronized recordings open at the first playable timeline point", () => {
+  expect(firstGameplayTime(29400, 9600, 670000)).toBeCloseTo(19.8);
+  expect(firstGameplayTime(29400, null, 670000)).toBe(0);
+  expect(firstGameplayTime(undefined, 9600, 670000)).toBe(0);
+  expect(firstGameplayTime(700, 2000, 5000)).toBe(0);
+  expect(firstGameplayTime(9000, 2000, 5000)).toBe(0);
+});
 
 test("run labels report the recorded effort without inventing a setting for older runs", () => {
   expect(modelLabel({ model: "provider/model", reasoning: "xhigh" })).toBe("provider/model · Extra high reasoning");

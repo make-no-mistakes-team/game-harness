@@ -5,7 +5,7 @@ import io.gameharness.survival.TaskRunner.TaskKind;
 import java.util.ArrayDeque;
 import java.util.Objects;
 
-/** A replacement can share a table with an ordered batch, not spend an unrelated job's stock. */
+/** Keep a working table close to a batch without reordering or spending other jobs' stock. */
 final class CraftBatch {
     private Task interrupted;
     private int packBy;
@@ -73,13 +73,29 @@ final class CraftBatch {
     }
 
     boolean promoteFollowUp(Task work, ArrayDeque<Task> pending, int stone, int held) {
-        if (work != interrupted || packBy == 0) return false;
+        if (work != interrupted || packBy == 0
+                || work.kind() != TaskKind.DIG_DOWN && work.kind() != TaskKind.EXPLORE_CAVE) return false;
         Task picks = takePicks(pending, stone, held, false, 0);
         if (picks == null) return false;
         pending.addFirst(work);
         pending.addFirst(picks);
         clear();
         return true;
+    }
+
+    // The first task can settle from inventory (e.g. bringing a catch straight
+    // to the furnace) or finish a few local cuts. Do not pack and replace the
+    // table across that check. Longer trips still take it along.
+    boolean resume(Task craft, ArrayDeque<Task> pending, int tick) {
+        var it = pending.iterator();
+        Task work = it.hasNext() ? it.next() : null;
+        if (work != null && it.hasNext() && it.next().kind() == TaskKind.CRAFT
+                && (work.kind() == TaskKind.GATHER_FOOD || work.kind() == TaskKind.MINE_STONE)) {
+            interrupted = work;
+            packBy = tick + (work.kind() == TaskKind.GATHER_FOOD ? 2 : 140);
+            return true;
+        }
+        return resume(craft, work, tick);
     }
 
     // Do useful work on the next few cuts, never idle in a GUI awaiting a reply.

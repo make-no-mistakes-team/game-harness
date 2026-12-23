@@ -1826,7 +1826,7 @@ final class TaskRunner {
         boolean nearbyWork = placedTablePos != null && modelControlled && "completed".equals(outcome)
             && !WorkstationPlacement.inDescent(client.player.getBlockPos(), placedTablePos,
                 route.stairHintDx(tick), route.stairHintDz(tick))
-            && craftBatch.resume(active, next, tick);
+            && craftBatch.resume(active, queue, tick);
         if (!nearbyWork) {
             craftBatch.clear();
             if (!keepOpen && !needsTable(next)) packTable(world);

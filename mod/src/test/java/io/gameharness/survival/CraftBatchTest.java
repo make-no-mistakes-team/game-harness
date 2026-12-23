@@ -75,6 +75,35 @@ final class CraftBatchTest {
         assertFalse(batch.nearby(trip, 132, 4));
     }
 
+    @Test void carriedCatchCanSettleBeforePackingForTheFollowingRecipe() {
+        var batch = new CraftBatch();
+        Task pick = order(CRAFT, "stone_pickaxe", 1);
+        Task catchFood = order(GATHER_FOOD, "food", 5);
+        Task stove = order(CRAFT, "furnace", 1);
+        var pending = new ArrayDeque<>(List.of(catchFood, stove));
+        assertTrue(batch.resume(pick, pending, 20));
+        assertTrue(batch.nearby(catchFood, 21, 4));
+        assertFalse(batch.nearby(catchFood, 22, 4), "pack before an actual hunt");
+        assertEquals(List.of(catchFood, stove), List.copyOf(pending));
+        assertFalse(batch.resume(pick, new ArrayDeque<>(List.of(catchFood, order(DIG_DOWN, "stone", 16))), 30));
+    }
+
+    @Test void nearbyStoneCutsCanSupplyTheNextRecipeWithoutASecondPlacement() {
+        var batch = new CraftBatch();
+        Task pick = order(CRAFT, "wooden_pickaxe", 1);
+        Task stone = order(MINE_STONE, "stone", 3);
+        Task tool = order(CRAFT, "stone_pickaxe", 1);
+        var pending = new ArrayDeque<>(List.of(stone, tool));
+        assertTrue(batch.resume(pick, pending, 20));
+        assertTrue(batch.nearby(stone, 88, 8));
+        pending.removeFirst();
+        assertFalse(batch.promoteFollowUp(stone, pending, 3, 0));
+        assertSame(tool, pending.getFirst());
+        assertFalse(batch.nearby(stone, 88, 16));
+        assertFalse(batch.nearby(stone, 166, 4));
+        assertFalse(batch.nearby(order(MINE_STONE, "stone", 4), 35, 4));
+    }
+
     @Test void delayedBatchNeedsJustTheMissingPickAndDoesNotInterruptAnUnrelatedRoute() {
         var batch = new CraftBatch();
         Task trip = order(EXPLORE_CAVE, "coal", 24);

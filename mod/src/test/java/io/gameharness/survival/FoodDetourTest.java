@@ -27,6 +27,24 @@ final class FoodDetourTest {
         assertTrue(recovery.mayInterrupt(order(TaskKind.MINE_ORE, "iron"), journey, false));
     }
 
+    @Test void noBlindHuntBetweenToolPrerequisitesEvenAsTheActiveOrderChanges() {
+        var meals = new FoodRecovery();
+        Task wood = order(TaskKind.GATHER_WOOD, "logs");
+        Task pick = order(TaskKind.CRAFT, "wooden_pickaxe");
+        Task stone = order(TaskKind.MINE_STONE, "stone");
+        Task axe = order(TaskKind.CRAFT, "stone_axe");
+        Task food = order(TaskKind.GATHER_FOOD, "food");
+        assertFalse(meals.mayForage(wood, pick, false, 20, 12));
+        assertFalse(meals.mayForage(pick, stone, false, 20, 10));
+        assertFalse(meals.mayForage(stone, axe, false, 20, 7));
+        assertFalse(meals.mayForage(axe, food, false, 20, 6));
+        assertFalse(meals.mayForage(food, null, true, 20, 6));
+        assertTrue(meals.mayForage(wood, pick, true, 20, 12), "take a witnessed opportunity");
+        assertTrue(meals.mayForage(stone, axe, false, 5, 6), "health emergency");
+        assertTrue(meals.mayForage(wood, pick, false, 20, 3), "near starvation");
+        assertTrue(meals.mayForage(order(TaskKind.DIG_DOWN, "staircase"), null, false, 15, 8));
+    }
+
     @Test void anUnpaidSearchYieldsToRelocationAndCannotReinstallOnTheSameWork() {
         var recovery = new FoodRecovery();
         var mine = order(TaskKind.MINE_STONE, "stone");

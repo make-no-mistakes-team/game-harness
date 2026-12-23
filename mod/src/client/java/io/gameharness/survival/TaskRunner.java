@@ -4650,7 +4650,7 @@ final class TaskRunner {
         }
         if (!urgent) return null;
         boolean sighting = foodInSight(player, tick);
-        if (!foodRecovery.mayInterrupt(work, next, sighting)
+        if (!foodRecovery.mayForage(work, next, sighting, hp, hunger)
                 || !foodRecovery.shouldSearch(tick, hp, hunger, ready, raw, sighting)
                 || !sighting && (!net.minecraft.world.World.OVERWORLD.equals(world.getRegistryKey())
                     || isLocalTaskOnCooldown(TaskKind.GATHER_FOOD, "food", tick))) return null;

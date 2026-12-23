@@ -247,6 +247,18 @@ final class FoodRecovery {
         return lead || work != interrupted;
     }
 
+    // Let the player reach timber and equip a tool before looking for
+    // game. A blind search at every handoff spends hunger and can even
+    // send the player back up through the roof of a working quarry.
+    boolean mayForage(Task work, Task next, boolean lead, float health, int hunger) {
+        if (!mayInterrupt(work, next, lead)) return false;
+        if (work == null || lead || hunger <= 3 || critical(health, hunger)
+                || !"model".equals(work.source())) return true;
+        if (work.kind() == TaskKind.CRAFT || work.kind() == TaskKind.SMELT) return false;
+        if (work.kind() == TaskKind.MINE_STONE && next != null && next.kind() == TaskKind.CRAFT) return false;
+        return health < 17 || work.kind() != TaskKind.GATHER_WOOD && work.kind() != TaskKind.MINE_STONE;
+    }
+
     Task startSearch(Task task, Task work, int tick, boolean lead) {
         interrupted = work;
         leadOnly = work != null && lead;

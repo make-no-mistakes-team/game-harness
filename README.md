@@ -9,6 +9,8 @@ Play with local rules alone or let a connected model plan what to do next.
 The same Fabric mod sees the world, moves, uses tools and handles danger
 while the model thinks. You can watch live or replay a recorded attempt.
 
+[Project walkthrough, diagrams and checks](docs/defense.md)
+
 ## Prerequisites
 
 Use macOS or a Linux x64 desktop with Bun **1.4.4+**, Node.js **24+**,

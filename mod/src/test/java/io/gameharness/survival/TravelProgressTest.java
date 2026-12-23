@@ -153,6 +153,21 @@ final class TravelProgressTest {
         assertNull(progress.stairRoute(new Pathfinder(), sight, null, START, null, 6));
     }
 
+    @Test void harvestingAfterALongApproachRenewsOnlyOnANewLogCount() {
+        progress.begin(START, null, 0);
+        assertEquals(0, progress.timberCredit(0, 0, 0));
+        assertEquals(800, progress.timberCredit(150, 0, 800));
+        assertEquals(800, progress.timberCredit(0, 0, 2970));
+        assertEquals(3192, progress.timberCredit(0, 1, 3192));
+        assertEquals(3343, progress.timberCredit(0, 2, 3343));
+        int credit = progress.timberCredit(0, 2, 3424);
+        assertEquals(81, TaskRunner.effectiveActiveTicks(3424, credit));
+        assertEquals(3343, progress.timberCredit(0, 1, 4100));
+        assertEquals(3343, progress.timberCredit(0, 2, 5800));
+        progress.begin(START, null, 6000);
+        assertEquals(0, progress.timberCredit(0, 4, 10), "already held stock");
+    }
+
     @Test void sustainedTravelCanOutliveSeveralTaskBudgetsButPacingDoesNotRenewThem() {
         for (BlockPos waypoint : new BlockPos[]{null, START.east(4000)}) {
             progress.begin(START, waypoint, 0);

@@ -1426,7 +1426,9 @@ final class TaskRunner {
         if (caves != null && player.isOnGround()) caves.lava.recordTread(perception, player.getBlockPos());
         if (active.kind() == TaskKind.NAVIGATE || active.kind() == TaskKind.GATHER_WOOD || ResourceExpedition.directed(active)) {
             int net = caveJourney.active() ? caveJourney.creditedBlocks() : expedition.travelBlocks();
-            climbTicksSpent = travelProgress.journeyCredit(net, activeTicks);
+            climbTicksSpent = active.kind() == TaskKind.GATHER_WOOD
+                ? travelProgress.timberCredit(net, GuiHands.countLogs(player), activeTicks)
+                : travelProgress.journeyCredit(net, activeTicks);
         }
         if (TaskPolicy.lavaSurvey(active))
             climbTicksSpent = Math.max(climbTicksSpent, survey.travelCredit(activeTicks));
@@ -1442,8 +1444,10 @@ final class TaskRunner {
             return;
         }
         int maxTicks = taskLimit(active, perception.isDiagnosticRevealOres());
-        if (!committedOreWork() && (portal == null || portal.canPause())
-                && effectiveActiveTicks(activeTicks, climbTicksSpent) > maxTicks) {
+        int elapsed = effectiveActiveTicks(activeTicks, climbTicksSpent);
+        if (!committedOreWork() && (portal == null || portal.canPause()) && elapsed > maxTicks
+                && !(woodTask() && elapsed <= maxTicks + 100 && activeTargetBlock != null
+                    && motor.breakingProgress(activeTargetBlock) > 0)) {
             if (descent != null && descent.isActivelyDescending()) descent.clearActive();
             if (portal != null && portal.isActive()) portal.clearActive();
             if (oreTask()) finishOreAttempt(player, "mining time limit", currentTick);

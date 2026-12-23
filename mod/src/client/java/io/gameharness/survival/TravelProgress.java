@@ -17,6 +17,7 @@ final class TravelProgress {
     private int startY, highestY, closestGain, credited, lastCreditAt;
     private int lastTravel, lastRise, attempts, scanUntil;
     private int journeyBest, journeyCredit, handCuts;
+    private int mostLogs;
     private final ArrayList<BlockPos> trail = new ArrayList<>();
     private int shortestTrail, retryStairsAt;
     private Pathfinder.Plan stairPlan, repairPlan;
@@ -62,6 +63,7 @@ final class TravelProgress {
         initialDistance = waypoint == null ? 0 : Math.sqrt(feet.getSquaredDistance(waypoint));
         lastFeet = null;
         journeyBest = journeyCredit = handCuts = 0;
+        mostLogs = -1;
         closestGain = credited = lastCreditAt = scanUntil = 0;
         // Only observe() knows whether this is a landing. A reorder in the
         // air must neither add a tread nor reset the local retry budget.
@@ -357,6 +359,14 @@ final class TravelProgress {
             journeyCredit = activeTicks;
         }
         return Math.max(credited, journeyCredit);
+    }
+
+    // At the grove the expedition stops measuring travel. A new log in
+    // the pack is still progress. Reacquiring lost stock does not count.
+    int timberCredit(int netBlocks, int logs, int activeTicks) {
+        if (mostLogs >= 0 && logs > mostLogs) journeyCredit = activeTicks;
+        mostLogs = Math.max(mostLogs, logs);
+        return journeyCredit(netBlocks, activeTicks);
     }
 
     private void trackVicinity(BlockPos feet, int tick) {

@@ -7,6 +7,7 @@
     "PrivateClientMixin",
     "PrivateCursorMixin",
     "PrivateWindowMixin",
+    "PrivatePresentMixin",
     "AgentHandledScreenAccess",
     "AgentMouseAccess",
     "AgentKeyboardAccess",

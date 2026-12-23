@@ -452,6 +452,8 @@ export class MinecraftClient {
     if (macOS && !config.frameDescriptors) throw new Error("Missing private Minecraft frame pipe.");
     const child = spawn(this.java, [
       ...(macOS ? ["-XstartOnFirstThread", "-Dgh.agent.framePipe=true"] : []),
+      ...("MESA_LOADER_DRIVER_OVERRIDE" in env && env.MESA_LOADER_DRIVER_OVERRIDE === "zink"
+        ? ["-Dgh.agent.x11Present=true"] : []),
       ...javaProxyArguments(process.env),
       "-Xms512M",
       "-Xmx2048M",

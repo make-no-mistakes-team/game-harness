@@ -1,6 +1,7 @@
 package io.gameharness.survival.mixin;
 
 import io.gameharness.survival.MacCapture;
+import io.gameharness.survival.X11Present;
 import net.minecraft.client.util.Window;
 import org.lwjgl.glfw.GLFW;
 import org.spongepowered.asm.mixin.Mixin;
@@ -11,6 +12,11 @@ import org.spongepowered.asm.mixin.injection.callback.CallbackInfo;
 
 @Mixin(Window.class)
 abstract class PrivateWindowMixin {
+    @Inject(method = "close", at = @At("HEAD"))
+    private void closePresenter(CallbackInfo ci) {
+        X11Present.close();
+    }
+
     @Shadow public abstract void setFramebufferWidth(int width);
     @Shadow public abstract void setFramebufferHeight(int height);
 

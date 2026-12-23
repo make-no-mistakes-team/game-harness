@@ -417,7 +417,7 @@ for (const environment of [false, true]) {
     try {
       const child = Bun.spawn([process.execPath, "--eval", source], {
         env: { ...process.env, TYPESAFE_API_KEY: environment ? "fixture-environment-key" : "",
-          GAMEHARNESS_DESKTOP: "0", GUI_JEV_FIXTURE_ROOT: root },
+          GAMEHARNESS_DISABLE_JEV: "", GAMEHARNESS_DESKTOP: "0", GUI_JEV_FIXTURE_ROOT: root },
         stdout: "pipe", stderr: "pipe",
       });
       const [exit, stdout, stderr] = await Promise.all([

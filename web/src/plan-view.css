@@ -59,6 +59,10 @@
 }
 .plan-view [aria-expanded="true"] .plan-view__chevron {transform:rotate(45deg);margin-top:4px}
 .plan-view__label {overflow-wrap:anywhere;text-wrap:pretty}
+.plan-view[data-archived="true"] [data-status="active"] .plan-view__state {
+  position:static;width:auto;height:auto;clip-path:none;overflow:visible;
+}
+.plan-view[data-archived="true"] .plan-view__node .plan-view__guide::after {animation:none}
 .plan-view__detail {display:flex;flex-wrap:wrap;column-gap:8px;font-weight:700;font-size:14px;color:var(--signal)}
 .plan-view__change {color:var(--mut)}
 .plan-view [data-status="completed"] .plan-view__label,.plan-view [data-status="cancelled"] .plan-view__label {color:var(--mut)}

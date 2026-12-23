@@ -2,7 +2,7 @@ import type { PlanNode, PlanRevision } from "../../src/shared/plan.ts";
 import { h, reconcile } from "./dom.ts";
 import "./plan-view.css";
 
-type Options = { loading: boolean; error: boolean; replay: boolean };
+type Options = { loading: boolean; error: boolean; replay: boolean; archived?: boolean };
 type Snapshot = Options & { revision?: PlanRevision; previous?: PlanRevision };
 type Guide = "space" | "through" | "fork" | "end";
 interface Row {
@@ -52,10 +52,10 @@ const statusNames: Record<PlanNode["status"], string> = {
   planned: "Planned", active: "Active", completed: "Completed", blocked: "Blocked", cancelled: "Cancelled",
 };
 
-function renderRow(row: Row, life: number, toggle: (id: string) => void) {
+function renderRow(row: Row, life: number, toggle: (id: string) => void, archived = false) {
   const { node, parent, guides, expanded, change } = row;
   const stage = node.kind === "stage";
-  const state = statusNames[node.status];
+  const state = archived && node.status === "active" ? "Last active" : statusNames[node.status];
   const description = `${stage ? "Stage" : "Step"}${parent ? ` in ${parent.label}` : ""}: ${node.label}. ${state}${change ? `. ${change}` : ""}`;
   const face = h(expanded === undefined ? "div" : "button", {
     class: "plan-view__face", title: description,
@@ -67,12 +67,12 @@ function renderRow(row: Row, life: number, toggle: (id: string) => void) {
     h("bdi", { class: "plan-view__label" }, node.label),
     h("span", { class: "plan-view__detail" },
       h("span", { class: "plan-view__state" }, state),
-      change ? h("span", { class: "plan-view__change" }, change) : null)),
+      !archived && change && !change.startsWith("Was ") ? h("span", { class: "plan-view__change" }, change) : null)),
   expanded === undefined ? null : h("span", { class: "plan-view__chevron", "aria-hidden": "true" }));
   return h("li", {
     class: "plan-view__node", "data-key": `${life}/${node.id}`, "data-depth": guides.length,
     "data-kind": node.kind, "data-status": node.status, "data-change": change,
-    "aria-current": !stage && node.status === "active" ? "step" : undefined,
+    "aria-current": !archived && !stage && node.status === "active" ? "step" : undefined,
   }, ...guides.map(guide => h("span", { class: `plan-view__guide ${guide}`, "aria-hidden": "true" })), face);
 }
 
@@ -93,7 +93,8 @@ if (typeof customElements !== "undefined" && !customElements.get("gh-plan")) {
 
     set snapshot(next: Snapshot) {
       const old = this.data;
-      if (old && old.revision === next.revision && old.previous === next.previous && old.loading === next.loading && old.error === next.error) return;
+      if (old && old.revision === next.revision && old.previous === next.previous && old.loading === next.loading
+          && old.error === next.error && old.archived === next.archived) return;
       if (old?.revision?.life !== next.revision?.life) {
         this.folded.clear();
         this.following = true;
@@ -169,9 +170,9 @@ if (typeof customElements !== "undefined" && !customElements.get("gh-plan")) {
         rows.length ? "Plan unavailable. Showing the last update." : "Could not load the plan."));
       if (revision && rows.length) {
         const list = h("ol", { class: "plan-view__tree", "data-key": "tree" });
-        for (const row of rows) list.append(renderRow(row, revision.life, this.toggle));
+        for (const row of rows) list.append(renderRow(row, revision.life, this.toggle, this.data.archived));
         content.push(list);
-        if (revision.nodes.some(n => n.kind === "step" && n.status === "active")) {
+        if (!this.data.archived && revision.nodes.some(n => n.kind === "step" && n.status === "active")) {
           content.push(h("button", { class: "jump plan-view__jump", type: "button", hidden: this.following,
             onclick: this.resume }, "Follow current step"));
         }
@@ -194,6 +195,7 @@ export function planView(revision: PlanRevision | undefined, previous: PlanRevis
   return h("gh-plan", {
     class: "plan-view", role: "region", tabIndex: 0, "aria-label": "Model plan", "aria-busy": String(options.loading),
     "data-key": options.replay ? "replay-plan" : "live-plan", "data-preserve": true,
+    "data-archived": !!options.archived,
     snapshot: { revision, previous, ...options },
   });
 }

@@ -42,6 +42,7 @@ export class PlanPanel {
       const page = await fetchPlan(id, this.items.at(-1)?.seq ?? 0, AbortSignal.any([controller.signal, AbortSignal.timeout(10000)]));
       if (controller.signal.aborted) return;
       for (const item of page.items) if (item.seq > (this.items.at(-1)?.seq ?? 0)) this.items.push(item);
+      updated ||= ended && !this.final;
       if (!this.replay && this.items.length > 2) this.items.splice(0, this.items.length - 2);
       this.final = ended;
       this.error = false;
@@ -75,7 +76,8 @@ export class PlanPanel {
     const item = this.items[index];
     return h("div", { class: "plan-diagram raise" },
       item ? h("div", { class: "plan-meta" }, h("span", {}, `Life ${item.life}`), h("time", {}, clock(item.atMs))) : null,
-      planView(item, this.items[index - 1], { loading: !this.ready, error: this.error, replay: this.replay }),
+      planView(item, this.items[index - 1], { loading: !this.ready, error: this.error, replay: this.replay,
+        archived: this.final && !this.replay }),
       this.error && this.run ? h("button", { class: "btn", onclick: () => void this.update(this.run!, this.replay) }, "Reload plan") : null);
   }
 }

@@ -133,7 +133,7 @@ export interface WorkBuffer {
   searchId?: string;
   depositId?: string;
   collected?: { id: string; target: string };
-  discovery?: { id: string; ore: string };
+  discovery?: { id: string; ore: string; duringDig?: boolean };
   handoff?: { id: string; reason: "partial" | "arrival" | "collection" };
   arrivalSlot?: boolean;
   deferRefill?: boolean;
@@ -256,11 +256,16 @@ export class PlanningWindow {
     // locate, even before its pick is made. That search may now finish
     // in one tick. Give the strategist the lead before an unrelated
     // fallback can take the player away. Only the player prices a cut.
-    const sites = tail?.source === "model" && tail.kind === "explore_cave"
-      ? snapshot.environment?.oreDeposits?.[tail.target]?.sites : undefined;
-    const discovery = !cooking && !depositId && tail && tail.id !== this.askedDiscovery
+    // An idle cave survey can finish just as abruptly as a queued one.
+    // A sighting must still belong to a requested search, not just any
+    // mineral exposed along a staircase to an unrelated destination.
+    const reserveSearch = tail?.kind === "dig_down" && snapshot.activeTask?.id === tail.id
+      ? snapshot.fieldWork?.find(r => r.when === "idle" && r.kind === "explore_cave") : undefined;
+    const ore = tail?.kind === "explore_cave" ? tail.target : reserveSearch?.target;
+    const sites = ore ? snapshot.environment?.oreDeposits?.[ore]?.sites : undefined;
+    const discovery = !cooking && !depositId && tail?.source === "model" && ore && tail.id !== this.askedDiscovery
       && Array.isArray(sites) && sites.some(site => site?.access === "here" || site?.access === "walk")
-      ? { id: tail.id, ore: tail.target } : undefined;
+      ? { id: tail.id, ore, ...(reserveSearch ? { duringDig: true } : {}) } : undefined;
     const branch = search && snapshot.fieldWork?.find(rule => rule.when === "if_partial" && rule.after === search.id);
     const guarded = !!branch;
     const state = cooking ? "cooking" : !orders.length ? "empty"
@@ -352,6 +357,8 @@ export function continuityPrompt(buffer: WorkBuffer) {
     return `A field detour collected ${buffer.collected.target}. The interrupted route is resuming. Check inventory against the purpose of that trip now. If the supplies are enough, replace obsolete travel with the next useful work at a safe site. Keep travel that still serves a destination.`;
   }
   if (buffer.discovery) {
+    if (buffer.discovery.duringDig)
+      return `The excavation exposed a local ${buffer.discovery.ore} lead for your idle survey. Check access and supplies now. If the ore is the purpose of the descent, consider replacing deeper travel with collection and dependent work. Continue if reaching the depth itself still matters.`;
     return `The final ${buffer.discovery.ore} search already has a nearby lead and may finish immediately. Decide what should follow it before an idle trip leaves the area. Check access, tools and any grants already in force. A sighting is not a pickup.`;
   }
   if (buffer.state === "buffered" && buffer.handoff) {

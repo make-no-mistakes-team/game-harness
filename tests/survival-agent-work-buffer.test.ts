@@ -53,6 +53,24 @@ test("a detour at the last Nether viewpoint needs a different option before the 
 });
 const start = { activeTask: cut, queuedTasks: [craft, cook, last], inventory: {} };
 
+test("a reachable seam during a stair preempts an idle survey of the same ore only once", () => {
+  for (const ore of ["iron", "coal", "diamond"]) {
+    const window = new PlanningWindow();
+    const stair = { ...cut, kind: "dig_down", target: "staircase", count: 16 };
+    const survey = { when: "idle" as const, kind: "explore_cave" as const, target: ore, count: 16 };
+    const state = { activeTask: stair, queuedTasks: [], inventory: {}, fieldWork: [survey] };
+    const bank = (access: string) => ({ oreDeposits: { [ore]: { sites: [{ access }] } } });
+    expect(window.inspect({ ...state, environment: bank("unknown") }).discovery).toBeUndefined();
+    expect(window.inspect({ ...state, fieldWork: [], environment: bank("here") }).discovery).toBeUndefined();
+    const fresh = window.inspect({ ...state, environment: bank("walk") });
+    expect(fresh.discovery?.ore).toBe(ore);
+    expect(window.schedule(fresh).replenish).toBeTrue();
+    expect(continuityPrompt(fresh)).toContain("excavation");
+    window.requested(fresh);
+    expect(window.schedule(window.inspect({ ...state, environment: bank("here") })).replenish).toBeFalse();
+  }
+});
+
 test("a full dependent tail needs one early review, without polling again on each head transition", () => {
   const window = new PlanningWindow();
   const buffer = window.inspect(start);

@@ -7,6 +7,37 @@ import java.util.SplittableRandom;
 import org.junit.jupiter.api.Test;
 
 final class ViewStrokeTest {
+    @Test void aQuarryTurnStillBrakesWhenFramesArriveInPairs() {
+        var rng = new SplittableRandom(30221);
+        for (double[] times : new double[][]{{.048, .002}, {.033, .031, .036}, {1./60}, {1./120}}) {
+            double[] last = new double[128], peaks = new double[128];
+            for (int i = 0; i < last.length; i++) {
+                var motion = new CameraMotion();
+                double yaw = 0, pitch = 0, t = 0;
+                motion.begin(35, 37, Motor.LookMode.NORMAL, rng.nextLong(), false);
+                for (int frame = 0; t < .85; frame++) {
+                    double dt = times[frame % times.length];
+                    motion.step(35 - yaw, 37 - pitch, dt);
+                    yaw += motion.yawStep;
+                    pitch += motion.pitchStep;
+                    t += dt;
+                    double step = Math.hypot(motion.yawStep, motion.pitchStep);
+                    peaks[i] = Math.max(peaks[i], step);
+                    // A first hit in the acceptance band can end aiming.
+                    if (Math.hypot(35 - yaw, 37 - pitch) <= 2.5) {
+                        last[i] = step;
+                        break;
+                    }
+                }
+                assertTrue(Math.hypot(35 - yaw, 37 - pitch) <= 2.5, "no lost target at " + times[0]);
+            }
+            Arrays.sort(last);
+            Arrays.sort(peaks);
+            assertTrue(peaks[120] < 18.5, "single-frame jump " + peaks[120] + " at " + times[0]);
+            assertTrue(last[115] < 11, "abrupt stop " + last[115] + " at " + times[0]);
+        }
+    }
+
     @Test void consecutiveLooksSharePaceUntilRestOrAChangeOfTask() {
         for (double hz : new double[]{20, 30, 60, 120}) {
             double fast = followUp(hz, 0xff00, .07, Motor.LookMode.NORMAL, false);

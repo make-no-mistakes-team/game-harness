@@ -9,7 +9,7 @@ final class ViewStroke {
     private double pendingYaw, pendingPitch, remaining;
     private double reorientation, transitionTime;
     private double previousPace, nextPace, paceWeight;
-    private boolean sharePace;
+    private boolean sharePace, routine;
 
     void idle(double dt) { paceWeight = Math.max(0, paceWeight - dt); }
     void forgetPace() { paceWeight = 0; }
@@ -33,7 +33,8 @@ final class ViewStroke {
         normalPitch = yaw / span;
         boolean urgent = mode == Motor.LookMode.COMBAT;
         boolean deliberate = working && !urgent;
-        maxTurn = deliberate ? 16 : urgent ? 36 : 24;
+        routine = mode == Motor.LookMode.NORMAL && !deliberate;
+        maxTurn = deliberate ? 16 : urgent ? 36 : routine ? 17 : 24;
         maxRate = deliberate ? 640 : urgent ? 1850 : 1550;
         double pace = -deviation(sample, 8);
         // Close turns often keep a similar pace. Preserve the new target's direction,
@@ -62,6 +63,12 @@ final class ViewStroke {
                 duration = Math.min(.80, Math.max(duration, floor));
             } else {
                 duration = Math.clamp(duration, .055, .60);
+            }
+            if (routine) {
+                // Short cuts and turns should still have an approach, a
+                // transfer and a landing on an uneven render schedule.
+                double floor = (.093 + .0021 * span) * (1 + .10 * pace);
+                duration = Math.max(duration * 1.10, floor);
             }
             if (mode == Motor.LookMode.FINE && Math.min(Math.abs(yaw), Math.abs(pitch)) < 1) bend = 0;
             // Limit the horizontal excursion when looking nearly straight up or down.
@@ -145,7 +152,13 @@ final class ViewStroke {
         if (t <= 0) return 0;
         if (t >= 1) return 1;
         double p = 1 / (1 + Math.pow((1 - t) * mid / (t * (1 - mid)), power));
-        // Preserve the measured peak after averaging across the render interval.
+        // Blend the sampled wrist curve with a minimum-jerk transfer.
+        // Keep variation in tempo, bow and peak location, but ease into
+        // and out of ordinary turns even on a short render sequence.
+        if (routine) {
+            double eased = t * t * t * (10 + t * (-15 + 6 * t));
+            return .40 * p + .60 * eased;
+        }
         double w = 4 * p * (1 - p);
         return p + .16 * (p - .5) * w * w;
     }
@@ -188,6 +201,13 @@ final class ViewStroke {
         }
         double at = Math.min(1, (elapsed + travel) / duration);
         double limit = Math.min(maxTurn, maxRate * dt);
+        if (routine) {
+            // Integrate braking over this frame. A long frame can otherwise
+            // swallow the entire slow tail just before the first valid hit.
+            double distance = Math.hypot(yaw, pitch);
+            double left = Math.sqrt(distance) - dt * Math.sqrt(3300.0 / 2);
+            if (left > 0) limit = Math.min(limit, distance - left * left);
+        }
         for (int attempt = 0; ; attempt++) {
             double next = Math.clamp(progress(at), completed, 1);
             double fraction = next == 1 ? 1 : (next - completed) / (1 - completed);

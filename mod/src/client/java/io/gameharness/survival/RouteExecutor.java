@@ -46,6 +46,7 @@ final class RouteExecutor {
     private int lastStairTick = -1000;
     private int blocksBrokenCount;
     private Motor.PlacementHit bridgeHit;
+    private Pathfinder.Step openedDoor;
 
     RouteExecutor(MinecraftClient client, Motor motor, Perception perception) {
         this.client = client;
@@ -112,6 +113,7 @@ final class RouteExecutor {
         this.plan = newPlan;
         plannedFamilies = perception == null ? List.of() : perception.bears.families();
         bridgeHit = null;
+        openedDoor = null;
         this.stepIndex = 0;
         ticksOnStep = turnAllowance = 0;
     }
@@ -132,6 +134,7 @@ final class RouteExecutor {
         bridgeHit = null;
         bestCutProgress = 0;
         this.plan = null;
+        openedDoor = null;
         this.stepIndex = 0;
         ticksOnStep = turnAllowance = 0;
     }
@@ -301,6 +304,8 @@ final class RouteExecutor {
         if (stepTimedOut(step, stepTimeout)) {
             return failedApproach(step, currentTick);
         }
+
+        if (Doorway.enters(step)) return crossDoor(player, world, step, currentTick);
 
         // 1. Validate live safety of the upcoming step (catches disproved underground hypotheses immediately!)
         if (!validateStepSafety(world, step)) {
@@ -621,6 +626,27 @@ final class RouteExecutor {
         } else {
             motor.followRoute(steerTarget, canSprint, needJump, sneak && !player.isTouchingWater(), steerLook);
         }
+        return Status.RUNNING;
+    }
+
+    private Status crossDoor(ClientPlayerEntity player, ClientWorld world, Pathfinder.Step step, int tick) {
+        var live = LavaBreach.sight(client, perception);
+        var panel = live.apply(step.to());
+        var action = Doorway.check(step.from(), step.to(), live, step.kind() == Pathfinder.MoveKind.OPEN_DOOR);
+        if (action == Doorway.Action.BLOCKED || player.isTouchingWater()
+                || !Doorway.safe(step, live, world.getDimension().ultrawarm())
+                || !Perception.isSolidSupport(live.apply(step.from().down()))) return failedApproach(step, tick);
+        if (!player.isOnGround()) return Status.RUNNING;
+        if (action == Doorway.Action.OPEN) {
+            if (openedDoor != step && step.from().equals(perception.walkingFeet(player))
+                    && !player.isSneaking() && !player.isUsingItem() && panel == perception.getObserved(step.to())
+                    && motor.interactBlock(step.to().up())) openedDoor = step;
+            return Status.RUNNING;
+        }
+        motor.lookAlongEdge(landingYaw(step), 6);
+        var target = Doorway.steer(step, panel, player.getPos(), player.getVelocity());
+        motor.moveToward(target, false, false, Pathfinder.besideCliff(perception, step.from())
+            || Pathfinder.besideCliff(perception, step.to()), false);
         return Status.RUNNING;
     }
 

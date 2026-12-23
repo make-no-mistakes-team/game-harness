@@ -75,7 +75,7 @@ final class LavaBreach {
             if (lava(here)) return body;
             // Wading through water at boot level does not shield the head.
             if (dy == 0 && here != null && here.getFluidState().isIn(FluidTags.WATER)) continue;
-            if (!open(here)) break;
+            if (!open(here) && !Doorway.open(here)) break;
             for (Direction direction : Direction.Type.HORIZONTAL) {
                 BlockPos side = body.offset(direction);
                 BlockState below = sight.apply(side.down());
@@ -131,6 +131,7 @@ final class LavaBreach {
             int score = (next.getX() - hazard.getX()) * d.getOffsetX()
                 + (next.getZ() - hazard.getZ()) * d.getOffsetZ();
             if (threat(next, sight, HEIGHT, ultrawarm) == null) score += 5;
+            else if (wayOut(feet, next, sight, ultrawarm)) score += 3;
             if (next.getY() == feet.getY()) score++;
             if (score > best) {
                 destination = next;
@@ -142,11 +143,33 @@ final class LavaBreach {
         return new Escape(hazard, destination);
     }
 
+    // A spill in the current column can spread to both neighboring
+    // squares. Prefer the one leading through the doorway to dry shelter.
+    // Authorize only the first step, then recheck from the new footing.
+    private static boolean wayOut(BlockPos feet, BlockPos next, Function<BlockPos, BlockState> sight,
+                                  boolean ultrawarm) {
+        for (Direction side : Direction.Type.HORIZONTAL) {
+            var beyond = next.offset(side);
+            if (beyond.getX() == feet.getX() && beyond.getZ() == feet.getZ()) continue;
+            if (!Perception.isSolidSupport(sight.apply(beyond.down()))) beyond = beyond.down();
+            if (reachable(next, beyond, sight) && threat(beyond, sight, HEIGHT, ultrawarm) == null) return true;
+        }
+        return false;
+    }
+
     private static boolean reachable(BlockPos feet, BlockPos next, Function<BlockPos, BlockState> sight) {
         int dy = feet.getY() - next.getY();
+        var here = sight.apply(feet);
+        if (Doorway.panel(here) && !feet.equals(next)
+                && (!Doorway.open(here) || dy != 0
+                    || !Doorway.along(here, next.getX() - feet.getX(), next.getZ() - feet.getZ()))) return false;
+        // Never stop to use a control in an emergency. An already open
+        // doorway can lead to a second, sheltered square on the same level.
+        boolean crossing = Doorway.open(sight.apply(next)) && (feet.equals(next)
+            || Doorway.check(feet, next, sight, false) == Doorway.Action.CROSS);
         if (Math.abs(next.getX() - feet.getX()) + Math.abs(next.getZ() - feet.getZ()) > 1 || dy < 0 || dy > 1
                 || !Perception.isSolidSupport(sight.apply(next.down()))
-                || !Pathfinder.dry(sight.apply(next)) || !Pathfinder.dry(sight.apply(next.up()))
+                || !crossing && (!Pathfinder.dry(sight.apply(next)) || !Pathfinder.dry(sight.apply(next.up())))
                 || dy == 1 && !Pathfinder.dry(sight.apply(next.up(2)))) return false;
         for (int y = 2; y <= HEIGHT; y++) {
             BlockState st = sight.apply(next.up(y));

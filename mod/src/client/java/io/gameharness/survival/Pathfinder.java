@@ -33,7 +33,7 @@ final class Pathfinder {
     void setRouteMemory(RouteMemory memory) { this.memory = memory; }
 
     enum MoveKind {
-        WALK, DIAGONAL, STEP_UP, RUN_JUMP, PLACE_STEP, DROP, DIG_WALK, STAIR_DOWN, DIG_DOWN, PILLAR, BRIDGE, SWIM
+        WALK, DIAGONAL, STEP_UP, RUN_JUMP, PLACE_STEP, DROP, DIG_WALK, STAIR_DOWN, DIG_DOWN, PILLAR, BRIDGE, SWIM, DOOR, OPEN_DOOR
     }
 
     record Step(
@@ -281,13 +281,15 @@ final class Pathfinder {
             cur.closed = true;
             expansions++;
 
-            if (cur != root && (opts.construction != Construction.PASSAGE || cur.viaStep.toPlace().isEmpty())
+            if (cur != root && !Doorway.enters(cur.viaStep)
+                    && (opts.construction != Construction.PASSAGE || cur.viaStep.toPlace().isEmpty())
                     && goal.isSatisfied(cur.x, cur.y, cur.z)) {
                 return new Plan(reconstruct(cur), true, new BlockPos(cur.x, cur.y, cur.z), opts.observedTravel());
             }
 
             // Track best partial progress node (Baritone-style h + g / coeff)
-            if (!opts.crossing() && cur != root && goal.acceptsPartial(cur.x, cur.y, cur.z)) {
+            if (!opts.crossing() && cur != root && !Doorway.enters(cur.viaStep)
+                    && goal.acceptsPartial(cur.x, cur.y, cur.z)) {
                 if (cur.h < nearestH) {
                     nearestH = cur.h;
                     nearestAny = cur;
@@ -397,10 +399,29 @@ final class Pathfinder {
         boolean builtSupport = prevStep != null && !prevStep.toPlace().isEmpty();
         boolean canBuild = remaining > 0 && !inWater && (builtSupport || Perception.isSolidSupport(belowHere));
 
+        boolean doorway = Doorway.panel(feetHere);
+
         // 1. Cardinal moves: walk, dig-walk, step-up, drop, stair-down, bridge, swim
         for (int[] d : CARDINALS) {
             int nx = x + d[0];
             int nz = z + d[1];
+            if (doorway) {
+                if (!Doorway.along(feetHere, d[0], d[1])
+                        || prevStep == null && !Doorway.open(feetHere)) continue;
+                if (columnClear(p, nx, y, nz) && Perception.isSolidSupport(p.getObserved(nx, y - 1, nz)))
+                    out.add(new Step(from, new BlockPos(nx, y, nz), MoveKind.WALK, List.of(), List.of(), 4.2));
+                continue;
+            }
+            if (Doorway.panel(p.getObserved(nx, y, nz))) {
+                BlockPos at = new BlockPos(nx, y, nz);
+                var action = Doorway.check(from, at, p::getObserved, opts.allowDigging && !opts.crossing());
+                if (action == Doorway.Action.BLOCKED || inWater || !Perception.isSolidSupport(belowHere)) continue;
+                boolean open = action == Doorway.Action.OPEN;
+                var step = new Step(from, at, open ? MoveKind.OPEN_DOOR : MoveKind.DOOR,
+                    List.of(), List.of(), open ? 14 : 6);
+                if (Doorway.safe(step, p::getObserved, true)) out.add(step);
+                continue;
+            }
 
             // 1a. Same-level walk / swim / dig-walk / bridge
             tryHorizontal(p, player, from, nx, y, nz, inWater, canBuild, prevStep, goal, opts, out);
@@ -425,6 +446,7 @@ final class Pathfinder {
             }
         }
 
+        if (doorway) return;
         // 2. Diagonal moves (only when passable without digging, checking both corners so movement is smooth & 360-deg!)
         for (int[] d : DIAGONALS) {
             int nx = x + d[0];
@@ -765,7 +787,7 @@ final class Pathfinder {
 
     static boolean protectedBlock(BlockState state) {
         // Obsidian supports a placement just like stone. Keep it off excavation paths.
-        return interactiveSupport(state) || state != null && state.isOf(Blocks.OBSIDIAN);
+        return interactiveSupport(state) || Doorway.panel(state) || state != null && state.isOf(Blocks.OBSIDIAN);
     }
 
     static boolean travelObstacle(BlockState state, ClientPlayerEntity player) {

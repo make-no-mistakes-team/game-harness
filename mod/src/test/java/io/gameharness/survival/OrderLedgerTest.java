@@ -50,6 +50,31 @@ class OrderLedgerTest {
         return receipts.reversed().stream().filter(r -> task.id().equals(r.id())).findFirst().orElseThrow().outcome();
     }
 
+    @Test void delayedFurnacePrerequisiteMustNotAbortItsOwnDeposit() {
+        start(job("original", CRAFT, "furnace", 1));
+        finish("completed");
+        var repeat = job("repeat", CRAFT, "furnace", 1);
+        var cook = after("cook", SMELT, "cooked_rabbit", repeat);
+        var wood = job("wood", GATHER_WOOD, "logs", 6);
+        var plan = List.of(repeat, cook, wood);
+        assertTrue(orders.repeatsFurnaceBatch(plan, 100, task -> task == cook));
+        assertFalse(orders.repeatsFurnaceBatch(plan, 150, task -> true), "fresh decision");
+        assertFalse(orders.repeatsFurnaceBatch(plan, 100, task -> false), "different input");
+        assertFalse(orders.repeatsFurnaceBatch(List.of(repeat, wood), 100, task -> true));
+        assertFalse(orders.repeatsFurnaceBatch(List.of(repeat, job("food", SMELT, "cooked_rabbit", 1)),
+            100, task -> true), "independent order");
+        assertTrue(queue.isEmpty());
+        assertTrue(orders.liveOrders().isEmpty());
+    }
+
+    @Test void failedFurnaceDoesNotPreventAReplacementOrder() {
+        start(job("original", CRAFT, "furnace", 1));
+        finish("failed");
+        var repeat = job("repeat", CRAFT, "furnace", 1);
+        assertFalse(orders.repeatsFurnaceBatch(List.of(repeat, after("cook", SMELT, "iron", repeat)),
+            100, task -> true));
+    }
+
     @Test void lateOrdersForAnExhaustedVeinDoNotDislodgeTheResumedSearch() {
         var search = job("cave", EXPLORE_CAVE, "iron", 16);
         start(search);

@@ -777,6 +777,13 @@ final class TaskRunner {
                 && tasks != null && !tasks.isEmpty() && portal != null && portal.finishingSince(basisTick, currentTick)) {
             return OrderLedger.decline(tasks, "portal finishing or igniting, reassess current site").admission();
         }
+        if (replaceQueue && current != null && current.kind() == TaskKind.SMELT && smeltOwnsFurnace
+                && !smeltRecovery && !smeltFuelFailed && !smeltLoaded && smeltInputItem != null
+                && client.player != null && orders.repeatsFurnaceBatch(tasks, basisTick,
+                    order -> Objects.equals(current.pos(), order.pos())
+                        && resolveSmeltInput(order.target(), client.player) == smeltInputItem)) {
+            return OrderLedger.decline(tasks, "new furnace already loading this input, reassess after deposit").admission();
+        }
         boolean firstOrder = queue.isEmpty() && (current == null || FieldWork.observation(current));
         if (portal != null && tasks != null && tasks.stream().anyMatch(t -> portal.expiredFrame(t, basisTick)))
             return OrderLedger.decline(tasks, "portal quote expired, reassess the frame").admission();

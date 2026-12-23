@@ -157,6 +157,19 @@ final class OrderLedger {
         return null;
     }
 
+    // A reply based on the crafting screen can arrive during the furnace
+    // deposit. The placed block no longer counts as inventory. Ask for a
+    // fresh decision before that stale prerequisite can cancel its own batch.
+    boolean repeatsFurnaceBatch(List<Task> tasks, int basis, Predicate<Task> loading) {
+        if (tasks == null || tasks.size() < 2) return false;
+        Task craft = tasks.getFirst(), smelt = tasks.get(1);
+        if (craft.kind() != TaskKind.CRAFT || craft.count() != 1
+                || !"furnace".equals(VanillaRecipeCatalog.stripNamespace(craft.target()))
+                || smelt.kind() != TaskKind.SMELT || !craft.id().equals(smelt.prerequisite())) return false;
+        Finished prior = since(craft, basis);
+        return prior != null && "completed".equals(prior.receipt.outcome()) && loading.test(smelt);
+    }
+
     // A requeued cut may be preceded by an urgent pick or a local prerequisite.
     // Keep that prefix and the exact paused object (the skill owns its baseline).
     private int resumeIndex(List<Task> live, Task first) {

@@ -1257,10 +1257,10 @@ final class TaskRunner {
 
         // 1. Always pick up reachable valuable dropped items right next to us (<= 6m, cumulative cap so jumping never resets it!)
         //    Also collect drops while a furnace is actively smelting with >5s left (so drops from smelt chores never pile up!).
-        if (active != null && !smeltCooking(currentTick)) activeTicks++;
+        if (packing == null && active != null && !smeltCooking(currentTick)) activeTicks++;
         if (continueMiningFace(player, world, currentTick)) return;
-        if (harvestPickup != null && followHarvest(player, currentTick)) return;
-        if (active != null && active.kind() == TaskKind.GATHER_FLINT && collectFlint(player, currentTick)) return;
+        if (packing == null && harvestPickup != null && followHarvest(player, currentTick)) return;
+        if (packing == null && active != null && active.kind() == TaskKind.GATHER_FLINT && collectFlint(player, currentTick)) return;
         boolean allowDropPickup = !changingPlan && packing == null && !committedOreWork()
             && !LootOrder.applies(combatOrder())
             && (active != null || queue.isEmpty() || queue.peekFirst().kind() != TaskKind.HUNT_ENTITY)
@@ -3575,7 +3575,7 @@ final class TaskRunner {
         boolean stone = stoneTask();
         int carried = stone ? GuiHands.countStone(player) : 0;
         boolean unpaidStone = stone && carried < miningQuota() && quarry.first() != null;
-        if (miningFace.target() == null && miningFace.last() == null && oreRecovery.first() == null && !unpaidStone) return false;
+        if (!resumeMining(packing, miningFace, oreRecovery, unpaidStone)) return false;
         if (client.currentScreen != null || !perception.visibleHostiles().isEmpty()
                 || player.getHealth() < 13 || player.hurtTime > 0
                 || descent != null && descent.isActivelyDescending() || portal != null && portal.isActive()) {
@@ -3687,6 +3687,12 @@ final class TaskRunner {
             return recoverMiningDrop(player, currentTick, quarry);
         }
         return false;
+    }
+
+    // Keep reconciling actual cuts and item pickups above. An outstanding
+    // drop must not aim back at the quarry between swings at the table.
+    static boolean resumeMining(WorkstationRecovery packing, MiningFace face, OreRecovery ore, boolean unpaidStone) {
+        return packing == null && (face.target() != null || face.last() != null || ore.first() != null || unpaidStone);
     }
 
     private boolean canFinishVein(ClientPlayerEntity player, MiningFace.Kind vein) {
@@ -9954,6 +9960,7 @@ final class TaskRunner {
 
     private void beginRecovery(BlockPos site, Item item) {
         mealFurnace = false;
+        stopOreStep();
         packing = WorkstationRecovery.start(site, item, GuiHands.countItem(client.player, item), route);
         replanCooldown = 0;
     }

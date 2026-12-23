@@ -41,6 +41,30 @@ final class WorkstationRecoveryTest {
         }
     }
 
+    @Test void unpaidQuarryDropDoesNotStealTheViewBackBetweenTableSwings() {
+        var face = new MiningFace();
+        var ore = new OreRecovery();
+        var stone = site.west(4).down();
+        var kind = MiningFace.Kind.STONE;
+        face.request(stone, kind, stone, kind, 100, 0);
+        assertTrue(face.confirm(stone, 123));
+        var quarry = new OreRecovery();
+        quarry.armQuarry(kind, stone, pack, 122);
+        assertTrue(quarry.confirmQuarry(kind, stone, 123));
+        var block = Blocks.CRAFTING_TABLE.getDefaultState();
+        for (int tick = 150; tick < 225; tick++) {
+            face.expire(tick);
+            assertFalse(TaskRunner.resumeMining(table, face, ore, quarry.first() != null));
+            assertEquals(STRIKE, table.next(block, pack, true, (tick - 150) / 75f));
+        }
+        assertEquals(COLLECT, table.next(Blocks.AIR.getDefaultState(), pack, false, 0));
+        assertFalse(TaskRunner.resumeMining(table, face, ore, true));
+        assertEquals(COLLECTED, table.claim().observe(4, 2, null, false));
+        assertEquals(stone, quarry.first().pos());
+        assertTrue(TaskRunner.resumeMining(null, face, ore, quarry.first() != null));
+        assertFalse(TaskRunner.resumeMining(null, face, ore, false));
+    }
+
     @Test void displacedHandCutCanFinishAfterTwoInterruptedSwingsAndASecondApproach() {
         var block = Blocks.CRAFTING_TABLE.getDefaultState();
         pack.setStack(2, new ItemStack(Items.RAW_IRON));

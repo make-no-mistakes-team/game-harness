@@ -233,7 +233,7 @@ final class PassageLighting {
      * furnace, a future pickup, or tools and offhand stacks as fuel. */
     static final class Supply {
         private static final FurnaceBatch COLD = new FurnaceBatch(0, 0, 0, 0, 0, 200);
-        private int logs, planks, sticks, coal, minedCoal;
+        private int logs, planks, sticks, coal, minedCoal, stone;
         private int logStacks, plankStacks;
         private boolean furnace, table;
         private int picks;
@@ -245,6 +245,8 @@ final class PassageLighting {
                 int count = stack.getCount();
                 if (stack.isOf(Items.FURNACE)) furnace = true;
                 else if (stack.isOf(Items.CRAFTING_TABLE)) table = true;
+                else if (stack.isOf(Items.COBBLESTONE) || stack.isOf(Items.COBBLED_DEEPSLATE)
+                        || stack.isOf(Items.BLACKSTONE)) stone += count;
                 else if (TaskRunner.pickaxeTier(stack.getItem()) >= 2 && stack.getMaxDamage() - stack.getDamage() > 8) picks++;
                 else if (stack.isOf(Items.STICK)) sticks += count;
                 else if (stack.isOf(Items.COAL) || stack.isOf(Items.CHARCOAL)) {
@@ -284,8 +286,9 @@ final class PassageLighting {
         }
 
         int charcoal(Task work, int feetY, Iterable<Task> queued, int tunnelLeft) {
-            if (!furnace || coal != 0) return 0;
+            if (coal != 0) return 0;
             int levels = descent(work, feetY);
+            if (!furnace && (levels < 16 || !canSpareFurnace(queued))) return 0;
             // A plain bearing started underground can become a real tunnel.
             // Only budget a short run of light, never the entire expedition.
             if (tunnelLeft >= 12 && ResourceExpedition.directed(work) && table && picks > 0) {
@@ -309,6 +312,23 @@ final class PassageLighting {
                 if (funded(n, n, TaskPolicy.RETURN_PLANKS, queued)) return n;
             }
             return 0;
+        }
+
+        // The usual smelt prerequisite can make a furnace from this pack.
+        // Do not start a quarry, spend the next pick or consume a requested
+        // stack of building material for an optional lighting stop.
+        private boolean canSpareFurnace(Iterable<Task> queued) {
+            if (!table || picks == 0) return false;
+            int spare = stone - 8 - 3;
+            for (var order : queued) {
+                if (order.kind() == TaskKind.MINE_STONE || order.kind() == TaskKind.GATHER_BLOCK
+                        || order.kind() == TaskKind.PLACE_BLOCK) return false;
+                if (order.kind() != TaskKind.CRAFT) continue;
+                var recipe = TaskRunner.parseRecipe(order.target());
+                if (recipe == null) return false;
+                spare -= TaskPolicy.ingredientCount(recipe.rows, 'r') * Math.ceilDiv(Math.max(1, order.count()), recipe.batch);
+            }
+            return spare >= 0;
         }
 
         int torches(int carried, Iterable<Task> queued) {

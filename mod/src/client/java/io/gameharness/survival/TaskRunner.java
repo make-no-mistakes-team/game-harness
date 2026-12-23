@@ -1654,6 +1654,7 @@ final class TaskRunner {
             ? active.count() > 0 ? Math.max(0, active.count() - caveJourney.creditedBlocks()) : 12 : 0;
         int batch = supply.charcoal(active, player.getBlockY(), queue, left);
         if (batch == 0 || isLocalTaskOnCooldown(TaskKind.SMELT, "charcoal", tick)
+                || GuiHands.countItem(player, Items.FURNACE) == 0 && isLocalTaskOnCooldown(TaskKind.CRAFT, "furnace", tick)
                 || !perception.activeThreats(player).isEmpty()
                 || perception.isNearKnownLava(player.getBlockX(), player.getBlockY(), player.getBlockZ())) return false;
         // Do not interrupt this route or clear inventory for an optional
@@ -12713,7 +12714,9 @@ final class TaskRunner {
             finishActive("blocked", label + " is not available in the hotbar", tick);
             return null;
         }
-        boolean keepExit = PassageLighting.optionalFurnace(active);
+        boolean keepExit = PassageLighting.optionalFurnace(active)
+            || active != null && active.kind() == TaskKind.CRAFT && "furnace".equals(active.target())
+                && "local".equals(active.source()) && PassageLighting.optionalFurnace(queue.peekFirst());
         if (!placement.begin(player.getBlockPos(), tick)) {
             if (!keepExit) foodRecovery.preparationFailed(tick);
             finishActive("blocked", "cannot place " + label + " from this stance; move to clear ground", tick);

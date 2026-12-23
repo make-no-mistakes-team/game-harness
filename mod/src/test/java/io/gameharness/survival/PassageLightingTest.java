@@ -498,6 +498,35 @@ final class PassageLightingTest {
         assertEquals(1, supply(pack).torches(0, cook));
     }
 
+    @Test void aLongStairCanMakeItsFirstFurnaceOnlyFromSpareSupplies() {
+        var dig = order(TaskKind.DIG_DOWN, "staircase", 16);
+        var pack = kit(4, 3, 0);
+        pack.setStack(3, ItemStack.EMPTY);
+        pack.setStack(7, new ItemStack(Items.COBBLESTONE, 11));
+        var stock = supply(pack);
+        assertEquals(2, stock.charcoal(dig, 60, List.of()));
+        assertEquals(0, stock.charcoal(dig, 21, List.of()), "no new workstation for a few steps");
+        assertEquals(0, stock.charcoal(dig, 60, List.of(order(TaskKind.CRAFT, "stone_axe", 1))));
+        assertEquals(0, stock.charcoal(dig, 60, List.of(order(TaskKind.MINE_STONE, "stone", 11))));
+        var menu = new PlayerScreenHandler(pack, false, null);
+        assertEquals(RecipeId.FURNACE, CraftCapacity.nextStep(pack, menu, RecipeId.FURNACE, 1, true, false).recipe());
+        pack.getStack(7).decrement(8);
+        pack.getStack(0).decrement(2);
+        pack.getStack(1).decrement(2);
+        pack.setStack(3, new ItemStack(Items.FURNACE));
+        pack.setStack(6, new ItemStack(Items.CHARCOAL, 2));
+        assertEquals(2, supply(pack).torches(0, List.of()));
+        assertTrue(TaskRunner.canCraftStonePickaxe(3, 0, 1, 2, true));
+
+        for (int missing : new int[]{0, 4, 5, 7}) {
+            var sparse = kit(4, 3, 0);
+            sparse.setStack(3, ItemStack.EMPTY);
+            sparse.setStack(7, new ItemStack(Items.COBBLESTONE, 11));
+            sparse.setStack(missing, ItemStack.EMPTY);
+            assertEquals(0, supply(sparse).charcoal(dig, 60, List.of()), "missing slot " + missing);
+        }
+    }
+
     @Test void bothSidesOfTheCharcoalStopLeaveARealIronLoadAndToolHandles() {
         var pack = kit(4, 1, 1);
         var mining = order(TaskKind.MINE_ORE, "iron", 3);

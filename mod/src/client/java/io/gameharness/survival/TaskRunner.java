@@ -4471,6 +4471,24 @@ final class TaskRunner {
             if (leafPickup != null || canLower) {
                 if (tickLeafPickup(player, client.world, raised && !canLower ? null : seen, tick)) return true;
             }
+            BlockPos base = !raised && player.isOnGround() && woodTask()
+                ? pickup.catchBelow(tick, feet, this::checkedTread) : null;
+            if (base != null && !behindRetreat(feet, base) && safeQuarry(player, base)) {
+                route.clear();
+                var center = Vec3d.ofBottomCenter(base);
+                if (center.subtract(player.getPos()).horizontalLengthSquared() > .36 * .36)
+                    motor.moveToward(center, false, false, false, false);
+                // Preview only a witnessed next face. The pickup above still
+                // requires an inventory increase before it can count.
+                var next = pickup.plant.up();
+                if (perception.observedLogs().contains(next) && TrunkAccess.atSite(next, requestedGrove())
+                        && !haveWood(player, GuiHands.countLogs(player) + 1)) {
+                    var point = motor.findAimPoint(next);
+                    if (point != null) motor.previewWork(point);
+                }
+                statusText = "collecting a log under the trunk";
+                return true;
+            }
             Vec3d view = raised ? aim : pickup.watchFall(tick, player.getY());
             if (view != null) {
                 route.clear();

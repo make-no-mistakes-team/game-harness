@@ -181,6 +181,33 @@ final class TimberPickupTest {
         assertEquals(1, pickup.gained());
     }
 
+    @Test void keepLookingUpOnlyWhileAFreshLogCanLandOnTheSameTread() {
+        var from = BASE.east();
+        var above = BASE.up(4);
+        tread(BASE);
+        tread(from);
+        sight.recordObserved(BASE.up(3), Blocks.AIR.getDefaultState(), false);
+        LedgeExit.Probe cells = p -> LedgeExit.cell(sight.getObserved(p));
+        var pickup = new HarvestPickup(WOOD, above, Items.BIRCH_LOG, 3, 10, true);
+        assertNull(pickup.catchBelow(10, from, cells), "no predicted break");
+        assertTrue(pickup.confirmed(above, 11, Blocks.BIRCH_LOG.getDefaultState()));
+        assertEquals(BASE, pickup.catchBelow(11, from, cells));
+        assertEquals(BASE, pickup.catchBelow(19, BASE, cells));
+        assertNull(pickup.catchBelow(26, BASE, cells), "look for a missed landing");
+        assertNotNull(pickup.watchFall(26, 0));
+        sight.recordObserved(BASE.up(3), Blocks.OAK_LEAVES.getDefaultState(), false);
+        assertNull(pickup.catchBelow(12, from, cells));
+        sight.recordObserved(BASE.up(3), Blocks.AIR.getDefaultState(), false);
+        sight.recordObserved(BASE.down(), Blocks.WATER.getDefaultState(), false);
+        assertNull(pickup.catchBelow(13, from, cells));
+        sight.recordObserved(BASE.down(), Blocks.GRASS_BLOCK.getDefaultState(), false);
+        var drift = Vec3d.ofBottomCenter(BASE.west()).add(-.2, 0, 0);
+        assertTrue(pickup.observe(Items.BIRCH_LOG, 2, drift, stack(drift), 15, true));
+        assertNull(pickup.catchBelow(15, BASE, cells), "reacquire a physical drop off to one side");
+        var old = new HarvestPickup(WOOD, above, Items.BIRCH_LOG, 3, 10, false);
+        assertNull(old.catchBelow(11, BASE, cells), "a loose item is not a new cut");
+    }
+
     @Test void watchTheFallInsteadOfClimbingAndResumeMovementOnAWitnessedLanding() {
         var pickup = new HarvestPickup(WOOD, BASE.up(5), Items.BIRCH_LOG, 0, 100, true);
         assertTrue(pickup.confirmed(BASE.up(5), 101, Blocks.BIRCH_LOG.getDefaultState()));

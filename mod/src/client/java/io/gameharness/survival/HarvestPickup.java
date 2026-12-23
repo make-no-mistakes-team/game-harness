@@ -27,7 +27,7 @@ final class HarvestPickup {
     final int started;
     private final Set<BlockPos> tried = new HashSet<>();
     private int previous, gained, seenAt, id = -1, waiting, failures;
-    private boolean needsBreak, landed, waterborne;
+    private boolean needsBreak, cutHere, landed, waterborne;
     private Vec3d aim;
     private Box stack;
 
@@ -57,6 +57,7 @@ final class HarvestPickup {
         if (!needsBreak) return true;
         if (tick != started + 1 || !plant.equals(broken) || state == null || produce(state) != item) return false;
         needsBreak = false;
+        cutHere = true;
         return true;
     }
 
@@ -101,6 +102,20 @@ final class HarvestPickup {
     int id() { return id; }
     boolean waterborne() { return waterborne; }
     void routeFailed() { failures++; }
+
+    // Let a fresh overhead cut fall into reach while looking at the
+    // trunk. Never take a shortcut down to a drop or over an unseen lip.
+    BlockPos catchBelow(int tick, BlockPos feet, LedgeExit.Probe probe) {
+        int height = plant.getY() - feet.getY();
+        if (!timber || !cutHere || height < 1 || waterborne || !TrunkAccess.beside(feet, plant)
+                || tick - started > 11 + 2 * Math.max(0, height - 2)) return null;
+        var base = plant.withY(feet.getY());
+        var offset = aim.subtract(Vec3d.ofBottomCenter(base));
+        if (offset.horizontalLengthSquared() > 1 || offset.y < -.5 || landed && offset.y > .5
+                || !LedgeExit.levelPath(feet, base, probe)) return null;
+        for (int dy = 2; dy < height; dy++) if (probe.at(base.up(dy)) != LedgeExit.Cell.OPEN) return null;
+        return base;
+    }
 
     boolean aboveLeaves(Perception sight, double feetY) {
         return timber && id >= 0 && aim.y - feetY > .5

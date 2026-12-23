@@ -39,6 +39,16 @@ export function activityLabel(status: string) {
   return status[0]!.toUpperCase() + status.slice(1);
 }
 
+/** Presentation is transient. The full thought feed stays available to the operator. */
+export function presentationCaption(live: string | null, latest: Pick<SurvivalThought, "atMs" | "text"> | undefined,
+    elapsedMs: number, planAtMs: number) {
+  if (live) return live;
+  // Publication precedes the matching actor acknowledgment by a poll or two.
+  if (!latest || latest.atMs + 1500 < planAtMs) return null;
+  const readingMs = Math.max(6400, Math.min(20_000, latest.text.length * 75));
+  return elapsedMs - latest.atMs < readingMs ? latest.text : null;
+}
+
 export function firstGameplayTime(start: number | undefined, videoOffsetMs: number | null, lengthMs: number) {
   if (start === undefined || videoOffsetMs === null || !Number.isFinite(lengthMs) || !Number.isFinite(start)
       || start <= videoOffsetMs || start >= videoOffsetMs + lengthMs) return 0;

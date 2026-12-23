@@ -14,7 +14,7 @@ import type { AuthState } from "../../src/shared/auth-types.ts";
 import { ApiError, fetchJev, fetchReadiness, fetchState, fetchSurvivalAgent, fetchThoughts, mutate, openSession, removeJev, saveJev,
   startSurvivalAgent, stopSurvivalAgent, type JevState } from "./api.ts";
 import { itemImage, spriteImage } from "./art.ts";
-import { activityLabel, clock, deaths, freshFeed, modelLabel, pathList, REASONING_NAMES, resultLabel, savingLabel, thoughtFeed, vitals } from "./components.ts";
+import { activityLabel, clock, deaths, freshFeed, modelLabel, pathList, presentationCaption, REASONING_NAMES, resultLabel, savingLabel, thoughtFeed, vitals } from "./components.ts";
 import { h, reconcile } from "./dom.ts";
 import { HistoryView } from "./history.ts";
 import { GOAL_ICONS, GOAL_NAMES, Ladder } from "./milestones.ts";
@@ -412,7 +412,8 @@ function observeEvents() {
 function presentationScreen() {
   const snapshot = agent!;
   const current = ladder.current, now = ladder.steps[current], next = ladder.steps.slice(current + 1).find((_, offset) => !ladder.done(current + offset + 1));
-  const caption = snapshot.phase === "playing" ? liveThought ?? thoughts.at(-1)?.text : null;
+  const caption = snapshot.phase === "playing" && snapshotFresh
+    ? presentationCaption(liveThought, thoughts.at(-1), snapshot.elapsedMs, plan.revisedAt) : null;
   const action = snapshot.strategy === "model" ? plan.current() : null;
   return h("div", { class: "pv", id: "presentation-screen" }, videoSurface(),
     h("div", { class: "ptop" },
@@ -420,7 +421,7 @@ function presentationScreen() {
         h("p", {}, snapshot.phase === "ended" ? resultLabel(snapshot.result, snapshot.won)
           : snapshot.phase === "stopping" ? snapshot.status : snapshot.phase === "starting" ? "Starting Minecraft"
           : snapshot.status.startsWith("waiting for furnace") ? activityLabel(snapshot.status) : action ? action.label
-          : snapshot.strategy === "model" ? "Awaiting plan" : now ? h("span", {}, "Now ", h("b", {}, now.label)) : "Unknown",
+          : snapshot.strategy === "model" ? activityLabel(snapshot.status) || "Awaiting plan" : now ? h("span", {}, "Now ", h("b", {}, now.label)) : "Unknown",
           snapshot.strategy !== "model" && snapshot.won !== true && next ? h("span", {}, " › next ", h("i", {}, next.label)) : null)),
       h("div", { class: "pr" }, liveStatus(),
         snapshot.phase === "starting" ? null : h("div", { class: "presentation-vitals" }, ...vitals(snapshot.health, snapshot.food, true)),

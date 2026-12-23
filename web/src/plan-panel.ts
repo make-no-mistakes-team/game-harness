@@ -57,6 +57,7 @@ export class PlanPanel {
     }
   }
 
+  get revisedAt() { return this.items.at(-1)?.atMs ?? 0; }
   current() { return this.items.at(-1)?.nodes.find(n => n.kind === "step" && n.status === "active"); }
 
   view(ladder: Ladder, atMs: number, expand?: () => void) {

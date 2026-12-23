@@ -1,5 +1,14 @@
 import { expect, test } from "bun:test";
-import { activityLabel, duration, firstGameplayTime, modelLabel, resultLabel, savingLabel } from "./components.ts";
+import { activityLabel, duration, firstGameplayTime, modelLabel, presentationCaption, resultLabel, savingLabel } from "./components.ts";
+
+test("presentation retires an old thought without dropping live text or its matching plan", () => {
+  const thought = { atMs: 40_000, text: "Looking for trees" };
+  expect(presentationCaption(null, thought, 44_000, 40_620)).toBe(thought.text);
+  expect(presentationCaption(null, thought, 44_000, 43_000)).toBeNull();
+  expect(presentationCaption(null, thought, 151_000, 40_620)).toBeNull();
+  expect(presentationCaption("Looking for ore", thought, 151_000, 102_000)).toBe("Looking for ore");
+  expect(presentationCaption(null, undefined, 0, 0)).toBeNull();
+});
 
 test("the header separates useful waits, route waits and save verification", () => {
   expect(activityLabel("waiting for furnace (18s)")).toBe("Furnace · 18s remaining");

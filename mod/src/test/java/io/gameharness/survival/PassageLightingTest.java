@@ -364,6 +364,25 @@ final class PassageLightingTest {
         assertFalse(WorkstationPlacement.leavesExit(here, aim.target(), sight::get));
     }
 
+    @Test void collectingAnOverheadTableChecksTheExitOnlyAfterLanding() {
+        var here = BlockPos.ORIGIN;
+        var sight = new HashMap<BlockPos, BlockState>();
+        tread(sight, here);
+        tread(sight, here.east());
+        tread(sight, here.east(2));
+        sight.put(here.west(), Blocks.AIR.getDefaultState());
+        for (int tick = 0; tick <= 7; tick++) {
+            assertEquals(PassageLighting.Site.LAND, PassageLighting.checkSite(false, false, tick,
+                () -> fail("the high cell cannot be a stance")));
+        }
+        assertEquals(PassageLighting.Site.CLEAR, PassageLighting.checkSite(true, false, 8,
+            () -> WorkstationPlacement.leavesExit(here, here.west(), sight::get)));
+        assertEquals(PassageLighting.Site.BLOCKED, PassageLighting.checkSite(true, false, 9,
+            () -> WorkstationPlacement.leavesExit(here, here.east(), sight::get)));
+        assertEquals(PassageLighting.Site.BLOCKED, PassageLighting.checkSite(false, false, 16, () -> true));
+        assertEquals(PassageLighting.Site.BLOCKED, PassageLighting.checkSite(true, true, 1, () -> true));
+    }
+
     @Test void preserveStairClearanceAndBendsForDiscretionaryFurnaces() {
         var here = BlockPos.ORIGIN;
         var sight = new HashMap<BlockPos, BlockState>();

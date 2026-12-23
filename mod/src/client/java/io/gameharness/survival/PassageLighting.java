@@ -2,6 +2,7 @@ package io.gameharness.survival;
 
 import io.gameharness.survival.TaskRunner.Task;
 import io.gameharness.survival.TaskRunner.TaskKind;
+import java.util.function.BooleanSupplier;
 import java.util.function.Function;
 import java.util.function.Supplier;
 import java.util.function.ToIntFunction;
@@ -64,6 +65,16 @@ final class PassageLighting {
     static boolean optionalFurnace(Task work) {
         return work != null && work.kind() == TaskKind.SMELT && "local".equals(work.source())
             && "charcoal".equals(work.target()) && work.pos() == null;
+    }
+
+    enum Site { LAND, CLEAR, BLOCKED }
+
+    // Collecting a high table drop can finish at the apex of a jump.
+    // Check clearance at the landing, never from that transient feet cell.
+    static Site checkSite(boolean grounded, boolean wet, int activeTicks, BooleanSupplier leavesExit) {
+        if (wet) return Site.BLOCKED;
+        if (!grounded) return activeTicks < 16 ? Site.LAND : Site.BLOCKED;
+        return leavesExit.getAsBoolean() ? Site.CLEAR : Site.BLOCKED;
     }
 
     /** A torch in the offhand cannot be staged by the main-inventory swap. */

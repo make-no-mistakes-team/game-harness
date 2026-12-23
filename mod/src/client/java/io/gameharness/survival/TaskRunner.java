@@ -4123,10 +4123,17 @@ final class TaskRunner {
         }
         BlockPos furnace = placedFurnacePos;
         if (furnace == null) {
-            if (PassageLighting.optionalFurnace(active) && placement.target() == null
-                    && findPlacementSpotNearPlayer(player, world, null, true) == null) {
-                finishActive("blocked", "no safe furnace site for passage lighting", currentTick);
-                return;
+            if (PassageLighting.optionalFurnace(active) && placement.target() == null) {
+                var site = PassageLighting.checkSite(player.isOnGround(), player.isTouchingWater() || player.isInLava(),
+                    activeTicks, () -> findPlacementSpotNearPlayer(player, world, null, true) != null);
+                if (site == PassageLighting.Site.LAND) {
+                    statusText = "landing before placing the furnace";
+                    return;
+                }
+                if (site == PassageLighting.Site.BLOCKED) {
+                    finishActive("blocked", "no safe furnace site for passage lighting", currentTick);
+                    return;
+                }
             }
             if (client.currentScreen == null && prepareSmeltFuel(player, needed, 0)) return;
             if (GuiHands.countFuelUnits(player) == 0) {

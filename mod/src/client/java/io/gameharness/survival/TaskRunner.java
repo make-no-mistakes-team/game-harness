@@ -4636,7 +4636,7 @@ final class TaskRunner {
         if (work != null && work.kind() == TaskKind.CRAFT
                 && "local".equals(work.source()) && "stone_pickaxe".equals(work.target())) return null;
         int ready = GuiHands.countEdibleFood(player, false);
-        if (urgent ? ready > 0 : FoodRecovery.wellSupplied(ready, hunger)) return null;
+        if (FoodRecovery.hasRecoveryMeal(hp, hunger, ready)) return null;
         int raw = countRawMeat(player);
         if (raw > 0) {
             // A meal collected on the way can be cooked now instead of waiting

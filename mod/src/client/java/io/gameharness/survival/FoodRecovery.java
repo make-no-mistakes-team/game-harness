@@ -120,6 +120,12 @@ final class FoodRecovery {
         return ready >= (hunger <= 12 ? 4 : 3);
     }
 
+    // Let explicit orders decide whether to prepare extra meals. A healthy
+    // miner with a full stomach and a spare meal can carry uncooked meat.
+    static boolean hasRecoveryMeal(float hp, int hunger, int ready) {
+        return ready > 0 && (needed(hp, hunger) || hp >= 18 && hunger >= 17 || wellSupplied(ready, hunger));
+    }
+
     // Keep an explicit hunt while there's prey, produce or a pickup to pursue.
     // With no lead, even a useful top-up needn't cost a full trip out of a deep mine.
     static boolean deferSearch(int ready, int hunger, int ascentCost, boolean lead) {

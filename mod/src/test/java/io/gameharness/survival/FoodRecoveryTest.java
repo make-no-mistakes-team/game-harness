@@ -152,6 +152,15 @@ final class FoodRecoveryTest {
         assertTrue(recovery.canPrepare(701));
     }
 
+    @Test void oneCookedMealInReserveAfterEatingDoesNotTriggerAnotherFurnaceStop() {
+        assertTrue(FoodRecovery.hasRecoveryMeal(20, 18, 1));
+        assertFalse(FoodRecovery.hasRecoveryMeal(20, 18, 0));
+        assertFalse(FoodRecovery.hasRecoveryMeal(17, 15, 1), "stock up before descending hurt");
+        assertTrue(FoodRecovery.hasRecoveryMeal(17, 15, 3));
+        assertTrue(FoodRecovery.hasRecoveryMeal(12, 9, 1), "eat first in an emergency");
+        assertFalse(FoodRecovery.hasRecoveryMeal(12, 9, 0));
+    }
+
     @Test void cookingMustHaveFuelLeftAfterMakingTheTable() {
         assertEquals(FoodRecovery.Preparation.FUEL, FoodRecovery.prepare(false, true, false, 0, 1, 1, true));
         assertEquals(FoodRecovery.Preparation.COOK, FoodRecovery.prepare(false, true, false, 0, 2, 3, true));

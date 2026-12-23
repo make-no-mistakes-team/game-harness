@@ -49,6 +49,12 @@ final class TrunkAccess {
             && feet.getY() <= log.getY() && feet.getY() >= log.getY() - 5;
     }
 
+    /** A diagonal ray can reach the base of a tree through a hole in a
+     * cave ceiling. Its drop still lands on the higher shelf. */
+    static boolean canCollect(BlockPos feet, BlockPos log, Perception sight) {
+        return beside(feet, log) && MiningFace.dropPath(log, sight, feet, null);
+    }
+
     // When the side is screened, a cleared trunk often provides a straight
     // view of the next cut. Use only a level step with known headroom.
     static BlockPos underTrunk(BlockPos feet, BlockPos log, LedgeExit.Probe probe) {
@@ -63,11 +69,11 @@ final class TrunkAccess {
 
     // A clear swing from a canopy or the far side of a gap needn't have a
     // collection route. Prefer an observed side tread before starting the cut.
-    static Pathfinder.Goal besideTrunk(BlockPos from, BlockPos log, Predicate<BlockPos> safe) {
+    static Pathfinder.Goal besideTrunk(BlockPos from, BlockPos log, Perception sight, Predicate<BlockPos> safe) {
         return new Pathfinder.Goal() {
             public boolean isSatisfied(int x, int y, int z) {
                 var p = new BlockPos(x, y, z);
-                return beside(p, log) && safe.test(p);
+                return canCollect(p, log, sight) && safe.test(p);
             }
 
             public boolean allowsStep(Pathfinder.Step step) {

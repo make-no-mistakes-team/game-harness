@@ -34,7 +34,7 @@ final class TimberPickupTest {
     }
 
     private Pathfinder.Plan close(BlockPos feet) {
-        var goal = TrunkAccess.besideTrunk(feet, BASE, this::safe);
+        var goal = TrunkAccess.besideTrunk(feet, BASE, sight, this::safe);
         return new Pathfinder().search(sight, null, feet, goal, HarvestPickup.WALK);
     }
 
@@ -62,6 +62,29 @@ final class TimberPickupTest {
         var access = new TrunkAccess();
         assertEquals(high, access.nearby(List.of(high, feet.west(4)), feet, null, high.down(), 5, false,
             p -> true, p -> true, p -> true));
+    }
+
+    @Test void aClearSwingPastAnEarthenLipIsNotACollectionRoute() {
+        var feet = BASE.east().north();
+        tread(feet);
+        var log = BASE.up(5);
+        sight.recordObserved(log, Blocks.BIRCH_LOG.getDefaultState(), false);
+        for (int h = 0; h <= 3; h++) sight.recordObserved(BASE.up(h), Blocks.AIR.getDefaultState(), false);
+        sight.recordObserved(BASE.down(), Blocks.STONE.getDefaultState(), false);
+        assertFalse(TrunkAccess.canCollect(feet, log, sight), "no evidence of the final drop cell");
+        sight.recordObserved(log.down(), Blocks.GRASS_BLOCK.getDefaultState(), false);
+        assertTrue(TrunkAccess.beside(feet, log));
+        assertFalse(TrunkAccess.canCollect(feet, log, sight));
+        var below = TrunkAccess.besideTrunk(feet, log, sight, this::safe);
+        assertFalse(new Pathfinder().search(sight, null, feet, below, HarvestPickup.WALK).complete());
+        var bank = log.east();
+        tread(bank);
+        assertTrue(TrunkAccess.canCollect(bank, log, sight));
+        sight.recordObserved(log.down(), Blocks.AIR.getDefaultState(), false);
+        assertTrue(TrunkAccess.canCollect(feet, log, sight), "the gap is clear through to the floor");
+        assertTrue(TrunkAccess.canCollect(BASE, log, sight), "can collect directly underneath");
+        sight.recordObserved(BASE.down(), Blocks.LAVA.getDefaultState(), false);
+        assertFalse(TrunkAccess.canCollect(feet, log, sight));
     }
 
     @Test void aLowerCutOnACanopyFirstNeedsASideTreadWithinPickupHeight() {

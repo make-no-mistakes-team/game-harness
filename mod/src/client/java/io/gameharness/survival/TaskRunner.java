@@ -2114,7 +2114,7 @@ final class TaskRunner {
                 return;
             }
             if (direct || cut != null && canCutLeaf(player, cut)) {
-                if (direct && !TrunkAccess.beside(feet, log)) {
+                if (direct && !TrunkAccess.canCollect(feet, log, perception)) {
                     closeOnTrunk(player, log, currentTick);
                     return;
                 }
@@ -2147,7 +2147,7 @@ final class TaskRunner {
             retireTree(log, false, tick, true);
             return;
         }
-        var goal = TrunkAccess.besideTrunk(feet, log, p ->
+        var goal = TrunkAccess.besideTrunk(feet, log, perception, p ->
             dryMiningRim(p) && safeQuarry(player, p) && !behindRetreat(feet, p));
         var walk = pathfinder.search(perception, player, feet, goal, HarvestPickup.WALK);
         if (walk.complete() && !walk.isEmpty() && walk.steps().size() <= 6) {
@@ -12113,7 +12113,8 @@ final class TaskRunner {
         return trunkAccess.nearby(perception.observedLogs(), feet, site, lastChoppedLogPos, lastTick, directOnly,
             p -> !behindRetreat(feet, p) && !minePursuit.declined(p) && (portal == null || !portal.protects(p))
                 && !MiningFace.supports(player.getBoundingBox(), p) && safeMineCut(p, false),
-            p -> canAimAt(player, p) && world.getBlockState(p).isIn(BlockTags.LOGS),
+            p -> (!TrunkAccess.beside(feet, p) || TrunkAccess.canCollect(feet, p, perception))
+                && canAimAt(player, p) && world.getBlockState(p).isIn(BlockTags.LOGS),
             p -> !blacklistedTargets.contains(p) && isSelectableTreeLog(Math.hypot(p.getX() - feet.getX(), p.getZ() - feet.getZ()),
                 p.getY() - feet.getY(), perception.observedLogs().contains(p.down()), blocks));
     }

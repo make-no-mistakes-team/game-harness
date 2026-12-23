@@ -356,18 +356,25 @@ final class MiningFace {
                                java.util.function.Function<BlockPos, net.minecraft.block.BlockState> live) {
         int dx = Math.abs(ore.getX() - x), dz = Math.abs(ore.getZ() - z), dy = ore.getY() - y;
         if (dx > 1 || dz > 1 || dy < -1 || dy > 4 || dx + dz == 0 && dy < 2) return false;
+        return dropPath(ore, sight, new BlockPos(x, y, z), live);
+    }
+
+    static boolean dropPath(BlockPos ore, Perception sight, BlockPos feet,
+                            java.util.function.Function<BlockPos, net.minecraft.block.BlockState> live) {
+        int y = feet.getY();
+        boolean side = feet.getX() != ore.getX() || feet.getZ() != ore.getZ();
         // Floor seams are mined from beside them, never by standing on the cut. Don't
         // send a drop down a known hole; unexposed base rock under a seam is still unknown.
-        if (dx + dz > 0) {
+        if (side) {
             int floor = Math.min(ore.getY() - 1, y);
-            if (dy > 0 && Pathfinder.dry(sight.getObserved(ore.getX(), y, ore.getZ()))) floor--;
+            if (ore.getY() > y && Pathfinder.dry(sight.getObserved(ore.getX(), y, ore.getZ()))) floor--;
             var below = sight.getObserved(ore.getX(), floor, ore.getZ());
             if (below != null && !Perception.isSolidSupport(below)) return false;
             if (below != null && live != null
                     && !Perception.isSolidSupport(live.apply(new BlockPos(ore.getX(), floor, ore.getZ())))) return false;
         }
         // A stance's own head cell is necessarily clear (or part of the planned opening).
-        for (int h = ore.getY() - 1; h > (dx + dz == 0 ? y + 1 : y); h--) {
+        for (int h = ore.getY() - 1; h > (side ? y : y + 1); h--) {
             if (!Pathfinder.dry(sight.getObserved(ore.getX(), h, ore.getZ()))) return false;
         }
         return true;

@@ -213,9 +213,14 @@ export class JourneyReview {
         found.push({ kind: "upper_masonry", x: top.x, y: top.y, z: top.z, visible: true, near: false, tick });
       }
     }
+    const lookingForWood = state.dimension === "minecraft:overworld" && state.activeTask?.kind === "gather_wood"
+      && !state.environment?.rememberedLogs && !Object.keys(state.inventory).some(k => k.endsWith("_log"));
     for (const point of state.travelLeads?.nearest ?? []) {
       const near = point.dist <= 56;
-      if (point.kind === "nether_fortress_clue") {
+      if (lookingForWood && (point.kind === "planks" || point.kind === "chest" || point.kind === "rail")
+          && (near || point.dist <= Number(state.environment?.sightRangeBlocks) && (point.ageTicks ?? Infinity) <= 100)) {
+        found.push({ kind: point.kind, x: point.x, y: point.y, z: point.z, visible: true, near, tick });
+      } else if (point.kind === "nether_fortress_clue") {
         if (!near && !(point.dist <= Number(state.environment?.sightRangeBlocks)
             && point.ageTicks !== undefined && point.ageTicks >= 0 && point.ageTicks <= 20 * 5)) continue;
         if (!this.wall || distance(this.wall.last, point) > 16) this.wall = { anchor: point, last: point };

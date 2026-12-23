@@ -663,6 +663,14 @@ export function composeMacroStrategist(options: StrategistOptions,
     }, POLL_MS);
     const parts: string[] = [];
     if (options.objective) parts.push(`Objective: ${options.objective}`);
+    if (st.activeTask?.kind === "gather_wood" && st.dimension === "minecraft:overworld"
+        && st.environment?.rememberedLogs === 0 && !st.tools?.woodPlanks) {
+      parts.push("No remembered logs. Check travelLeads for exposed planks, rails, workstations and chests. " +
+        "Rails can lead to wooden supports. A door does not prove a wooden building. Inspect an opening from close enough to see inside. " +
+        "Use gather_block with the actual plank block ID for salvage, then budget recipes directly from planks. " +
+        "gather_wood asks for logs and will keep looking for trees even with planks in the pack. " +
+        "In barren country look across rivers and choose fresh ground. Don't spend hunger chasing distant rabbits empty-handed.");
+    }
     if (st.dimension === "minecraft:the_nether") {
       parts.push("Nether travel: there is no daylight surface, working water bucket or safe bed. Preserve a way back to an observed gate. " +
         "Use explore seek:<purpose> to survey open ground and flanks, with short probes through rock. Optional x,y,z give a bearing AND preferred elevation. " +

@@ -1791,6 +1791,7 @@ final class Perception {
             }
             if (b == Blocks.GILDED_BLACKSTONE) return "bastion_clue";
         } else if (dimension == World.OVERWORLD) {
+            if (st.isIn(BlockTags.PLANKS)) return "planks";
             if (b == Blocks.STONE_BRICKS || b == Blocks.CRACKED_STONE_BRICKS || b == Blocks.MOSSY_STONE_BRICKS
                     || b == Blocks.STONE_BRICK_STAIRS) return "stronghold_clue";
             if (b == Blocks.BELL) return "village_clue";

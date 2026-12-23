@@ -197,6 +197,24 @@ final class PerceptionTest {
         assertNull(lead("farm_clue"));
     }
 
+    @Test void aPlankIsUsableMaterialEvenWhenItDoesNotProveABuilding() {
+        sight.enterDimension(World.OVERWORLD);
+        var wood = FEET.east(34);
+        see(wood, Blocks.DARK_OAK_PLANKS);
+        assertNull(lead("building_clue"));
+        assertTrue(sight.observedLogs().isEmpty());
+        var sighting = lead("planks");
+        assertNotNull(sighting);
+        assertEquals("dark_oak_planks", sighting.get("block").getAsString());
+        assertTrue(TaskRunner.matchesGatherTarget(sight.getObserved(wood), sighting.get("block").getAsString()));
+        see(wood, Blocks.AIR);
+        assertNull(lead("planks"));
+        see(wood, Blocks.OAK_SLAB);
+        assertNull(lead("planks"));
+        sight.recordObserved(wood, Blocks.OAK_PLANKS.getDefaultState(), true);
+        assertNull(lead("planks"));
+    }
+
     @Test void landmarksReportObservedMaterialsNotUnseenStructuresOrLoot() {
         sight.enterDimension(World.OVERWORLD);
         see(FEET.east(), Blocks.NETHER_BRICK_FENCE);

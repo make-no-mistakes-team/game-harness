@@ -10,6 +10,21 @@ function route(second: number, x: number, kind = "explore", target = "surface") 
   };
 }
 
+test("a treeless trip notices planks, rails and containers without chasing a whole settlement", () => {
+  const review = new JourneyReview();
+  const trip = { ...route(0, 0, "gather_wood", "logs"), inventory: {},
+    environment: { rememberedLogs: 0, sightRangeBlocks: 150 } };
+  const seen = (kind: string, dist: number, ageTicks: number) => ({ kind, x: dist, y: 73, z: 0, dist, ageTicks });
+  const state = { ...trip, travelLeads: { nearest: [seen("planks", 84, 3), seen("rail", 120, 85),
+    seen("chest", 49, 200), seen("building_clue", 15, 1), seen("rail", 97, 150)] } };
+  expect(review.discoveries({ ...state, inventory: { birch_log: 1 } })).toEqual([]);
+  expect(review.discoveries({ ...state, activeTask: { kind: "navigate", target: "bank" } })).toEqual([]);
+  const found = review.discoveries(state);
+  expect(found.map(f => f.kind)).toEqual(["planks", "rail", "chest"]);
+  review.reportedDiscoveries(found);
+  expect(review.discoveries(state)).toEqual([]);
+});
+
 test("a series of new orders and a brief pause do not hide an expensive loop", () => {
   const review = new JourneyReview();
   for (let t = 0; t <= 90; t++) {

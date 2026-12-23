@@ -81,11 +81,11 @@ final class CraftBatchTest {
         Task catchFood = order(GATHER_FOOD, "food", 5);
         Task stove = order(CRAFT, "furnace", 1);
         var pending = new ArrayDeque<>(List.of(catchFood, stove));
-        assertTrue(batch.resume(pick, pending, 20));
+        assertTrue(batch.resume(pick, pending, 20, false));
         assertTrue(batch.nearby(catchFood, 21, 4));
         assertFalse(batch.nearby(catchFood, 22, 4), "pack before an actual hunt");
         assertEquals(List.of(catchFood, stove), List.copyOf(pending));
-        assertFalse(batch.resume(pick, new ArrayDeque<>(List.of(catchFood, order(DIG_DOWN, "stone", 16))), 30));
+        assertFalse(batch.resume(pick, new ArrayDeque<>(List.of(catchFood, order(DIG_DOWN, "stone", 16))), 30, true));
     }
 
     @Test void nearbyStoneCutsCanSupplyTheNextRecipeWithoutASecondPlacement() {
@@ -94,7 +94,8 @@ final class CraftBatchTest {
         Task stone = order(MINE_STONE, "stone", 3);
         Task tool = order(CRAFT, "stone_pickaxe", 1);
         var pending = new ArrayDeque<>(List.of(stone, tool));
-        assertTrue(batch.resume(pick, pending, 20));
+        assertFalse(batch.resume(pick, pending, 20, false), "pack before walking to distant stone");
+        assertTrue(batch.resume(pick, pending, 20, true));
         assertTrue(batch.nearby(stone, 88, 8));
         pending.removeFirst();
         assertFalse(batch.promoteFollowUp(stone, pending, 3, 0));

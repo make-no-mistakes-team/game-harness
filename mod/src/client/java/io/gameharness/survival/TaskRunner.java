@@ -1833,7 +1833,9 @@ final class TaskRunner {
         boolean nearbyWork = placedTablePos != null && modelControlled && "completed".equals(outcome)
             && !WorkstationPlacement.inDescent(client.player.getBlockPos(), placedTablePos,
                 route.stairHintDx(tick), route.stairHintDz(tick))
-            && craftBatch.resume(active, queue, tick);
+            && craftBatch.resume(active, queue, tick, next != null && next.kind() == TaskKind.MINE_STONE
+                && next.pos() == null && (GuiHands.countStone(client.player) >= next.count()
+                    || perception.nearestObserved(perception.observedStone(), client.player.getBlockPos(), 3, blacklistedTargets) != null));
         if (!nearbyWork) {
             craftBatch.clear();
             if (!keepOpen && !needsTable(next)) packTable(world);
@@ -9946,7 +9948,8 @@ final class TaskRunner {
 
     private void beginRecovery(BlockPos site, Item item) {
         mealFurnace = false;
-        packing = new WorkstationRecovery(site, item, GuiHands.countItem(client.player, item));
+        packing = WorkstationRecovery.start(site, item, GuiHands.countItem(client.player, item), route);
+        replanCooldown = 0;
     }
 
     private void endRecovery() {
@@ -10003,6 +10006,11 @@ final class TaskRunner {
                 return true;
             }
             case STRIKE -> {
+                // The old stance is not a route to the dropped item.
+                if (route.hasPlan()) {
+                    route.clear();
+                    replanCooldown = 0;
+                }
                 motor.minePassage(site, () -> packing == job && job.permits(block, player.getMainHandStack(), player.getInventory()));
                 statusText = "picking up workstation";
                 return true;

@@ -20,6 +20,13 @@ final class WorkstationRecovery {
     private float damage;
     private PickupClaim claim;
 
+    static WorkstationRecovery start(BlockPos site, Item item, int before, RouteExecutor route) {
+        // A table retained over nearby work may still have an active
+        // departure route. Recovery must plan from here back to the site.
+        route.clear();
+        return new WorkstationRecovery(site, item, before);
+    }
+
     WorkstationRecovery(BlockPos site, Item item, int before) {
         this.site = site.toImmutable();
         this.item = item;

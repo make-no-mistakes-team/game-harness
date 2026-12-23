@@ -5,6 +5,7 @@ import net.minecraft.inventory.SimpleInventory;
 import net.minecraft.item.ItemStack;
 import net.minecraft.item.Items;
 import net.minecraft.util.math.BlockPos;
+import java.util.List;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
 
@@ -21,6 +22,24 @@ final class WorkstationRecoveryTest {
     private final SimpleInventory pack = new SimpleInventory(41);
     private final WorkstationRecovery table = new WorkstationRecovery(site, Items.CRAFTING_TABLE, 1);
     private final WorkstationRecovery furnace = new WorkstationRecovery(site, Items.FURNACE, 0);
+
+    @Test void packingNeverFollowsTheInterruptedMiningRouteAwayFromTheTable() {
+        var route = new RouteExecutor(null, null, null);
+        BlockPos feet = site.west(3);
+        for (var destination : List.of(feet.west(), feet.west().down())) {
+            var step = new Pathfinder.Step(feet, destination, destination.getY() == feet.getY()
+                ? Pathfinder.MoveKind.WALK : Pathfinder.MoveKind.STAIR_DOWN, List.of(), List.of(), 2);
+            route.setPlan(new Pathfinder.Plan(List.of(step), true, destination, true));
+            assertTrue(route.hasPlan());
+            var job = WorkstationRecovery.start(site, Items.CRAFTING_TABLE, 0, route);
+            assertFalse(route.hasPlan());
+            assertEquals(APPROACH, job.next(Blocks.CRAFTING_TABLE.getDefaultState(), pack, false, 0));
+            assertEquals(STRIKE, job.next(Blocks.CRAFTING_TABLE.getDefaultState(), pack, true, 0));
+            assertEquals(COLLECT, job.next(Blocks.AIR.getDefaultState(), pack, false, 0));
+            assertEquals(site, job.claim().target());
+            assertEquals(COLLECTED, job.claim().observe(4, 1, null, false));
+        }
+    }
 
     @Test void displacedHandCutCanFinishAfterTwoInterruptedSwingsAndASecondApproach() {
         var block = Blocks.CRAFTING_TABLE.getDefaultState();

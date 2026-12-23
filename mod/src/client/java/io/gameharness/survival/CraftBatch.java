@@ -86,11 +86,11 @@ final class CraftBatch {
     // The first task can settle from inventory (e.g. bringing a catch straight
     // to the furnace) or finish a few local cuts. Do not pack and replace the
     // table across that check. Longer trips still take it along.
-    boolean resume(Task craft, ArrayDeque<Task> pending, int tick) {
+    boolean resume(Task craft, ArrayDeque<Task> pending, int tick, boolean localStone) {
         var it = pending.iterator();
         Task work = it.hasNext() ? it.next() : null;
         if (work != null && it.hasNext() && it.next().kind() == TaskKind.CRAFT
-                && (work.kind() == TaskKind.GATHER_FOOD || work.kind() == TaskKind.MINE_STONE)) {
+                && (work.kind() == TaskKind.GATHER_FOOD || localStone && work.kind() == TaskKind.MINE_STONE)) {
             interrupted = work;
             packBy = tick + (work.kind() == TaskKind.GATHER_FOOD ? 2 : 140);
             return true;
@@ -110,6 +110,6 @@ final class CraftBatch {
     }
 
     boolean nearby(Task work, int tick, double eyeDistanceSq) {
-        return interrupted != null && work == interrupted && tick < packBy && eyeDistanceSq <= 3.75 * 3.75;
+        return interrupted != null && work == interrupted && tick < packBy && eyeDistanceSq <= 3 * 3;
     }
 }

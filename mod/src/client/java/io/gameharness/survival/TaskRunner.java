@@ -8565,6 +8565,9 @@ final class TaskRunner {
                 || fish && (hunt.avoidedSchool(animal.getPos(), tick) || player.getAir() < 260)) return false;
         double distance = player.distanceTo(animal);
         boolean reachable = distance < 5 && Motor.distanceToBox(player.getEyePos(), animal.getBoundingBox()) <= 3;
+        if (animal instanceof net.minecraft.entity.passive.RabbitEntity
+                && !mode.chaseRabbit(Motor.bestHotbarWeaponScore(player), player.getHungerManager().getFoodLevel(),
+                    reachable, hunt.tracking(), distance)) return false;
         return mode.affordable(fish, reachable, distance, animal.getY() - player.getY(), player.getHealth())
             && safeQuarry(player, animal.getBlockPos());
     }

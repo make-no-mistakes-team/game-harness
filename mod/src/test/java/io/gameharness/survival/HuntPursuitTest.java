@@ -8,6 +8,24 @@ import net.minecraft.util.math.Vec3d;
 import org.junit.jupiter.api.Test;
 
 final class HuntPursuitTest {
+    @Test void bareHandsDoNotSendAResourceTripAfterEveryDistantRabbit() {
+        var brief = HuntPursuit.Mode.PASS_BY;
+        assertFalse(brief.chaseRabbit(1, 11, false, false, 8));
+        assertTrue(brief.chaseRabbit(1, 11, true, false, 2));
+        assertTrue(brief.chaseRabbit(1, 11, false, true, 6));
+        var meal = HuntPursuit.Mode.FORAGE;
+        assertFalse(meal.chaseRabbit(1, 8, false, false, 11));
+        assertTrue(meal.chaseRabbit(8, 8, false, false, 6));
+        assertTrue(meal.chaseRabbit(1, 2, false, false, 7));
+        assertTrue(HuntPursuit.Mode.SPECIES.chaseRabbit(1, 11, false, false, 20));
+        var sightings = new HuntPursuit();
+        sightings.remember("rabbit", 9, new Vec3d(5, 0, 0), 30);
+        assertNull(sightings.recall(null, Vec3d.ZERO, 31));
+        assertEquals(9, sightings.recall("rabbit", Vec3d.ZERO, 31).id());
+        sightings.remember("pig", 12, new Vec3d(6, 0, 0), 31);
+        assertEquals(12, sightings.recall(null, Vec3d.ZERO, 32).id());
+    }
+
     @Test
     void aHealthyUnarmedWoodOrderDoesNotSpendTheTripPunchingAHerd() {
         var wood = new Opportunity(false, true, false, 0, 20, 1);

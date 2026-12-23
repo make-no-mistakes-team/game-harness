@@ -38,6 +38,14 @@ final class HuntPursuit {
     enum Mode {
         PASS_BY, FORAGE, SPECIES;
 
+        /** A rabbit runs before a slow melee chase reaches it. Preserve an
+         * explicit hunt, a real contact and a last chance when starving. */
+        boolean chaseRabbit(double weapon, int hunger, boolean contact, boolean pursuing, double distance) {
+            if (this == SPECIES || contact || pursuing) return true;
+            if (this == PASS_BY) return weapon >= 4 && distance <= 5;
+            return distance <= (weapon >= 4 || hunger <= 3 ? 9 : 4);
+        }
+
         /** A fish on the far side of the water is not an incidental meal. */
         boolean affordable(boolean fish, boolean inReach, double distance, double dy, float health) {
             if (inReach) return true;
@@ -118,6 +126,7 @@ final class HuntPursuit {
             if (species != null && !species.equals(entry.getKey()) || tick - lead.tick() > 300
                     || !accepts(lead.id(), tick) || lead.fish() && avoidedSchool(lead.pos(), tick)) continue;
             double distance = from.squaredDistanceTo(lead.pos());
+            if (species == null && "rabbit".equals(entry.getKey())) continue;
             // A remembered school moves too quickly for a general food search.
             if (lead.fish() && species == null && tick - lead.tick() > 40) continue;
             if (distance < nearest && mode.affordable(lead.fish(), false, Math.sqrt(distance), lead.pos().y - from.y, health)) {

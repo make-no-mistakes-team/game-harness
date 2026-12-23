@@ -166,6 +166,30 @@ final class TravelGazeTest {
         assertFalse(Motor.clearRunway(sight, new Vec3d(.5, -.125, .5), 1, 0));
     }
 
+    @Test void checkedTravelResumesAfterARealBrakeButNotAfterALostSprint() {
+        for (boolean hit : new boolean[]{false, true}) {
+            var gait = new Motor.SprintCadence();
+            boolean running = false;
+            for (int i = 0; i < 21; i++) running = gait.sprint(true, running, false, true);
+            assertTrue(running);
+            assertFalse(gait.sprint(false, true, hit, false));
+            for (int i = 1; i < 4; i++) assertFalse(gait.sprint(true, false, false, true));
+            assertEquals(!hit, gait.sprint(true, false, false, true));
+        }
+    }
+
+    @Test void straightObservedSegmentCanStartTheNextRunButAStopStillWins() {
+        var a = BlockPos.ORIGIN;
+        var lane = List.of(step(a, a.east(), WALK), step(a.east(), a.east(2), WALK),
+            step(a.east(2), a.east(3), WALK));
+        assertTrue(RouteExecutor.sprintRunway(lane, 0, false));
+        assertFalse(RouteExecutor.sprintRunway(lane, 1, false));
+        assertFalse(RouteExecutor.sprintRunway(lane, 2, true));
+        var edge = new java.util.ArrayList<>(lane);
+        edge.add(step(a.east(3), a.east(4).down(), DROP));
+        assertFalse(RouteExecutor.sprintRunway(edge, 0, false));
+    }
+
     @Test void oneStepUpWithAWideExitCarriesMomentumUntilActualTouchdown() {
         VanillaTags.load();
         var a = BlockPos.ORIGIN;

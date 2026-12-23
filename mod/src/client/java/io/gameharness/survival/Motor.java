@@ -398,7 +398,7 @@ final class Motor {
     static final class SprintCadence {
         private int clearTicks;
         private int restartDelay;
-        private boolean pressed;
+        private boolean pressed, deliberateBrake;
         private int runningTicks;
 
         boolean sprint(boolean requested, boolean sprinting, boolean interrupted) {
@@ -409,11 +409,14 @@ final class Motor {
             if (interrupted || pressed && (!sprinting || !requested) || !pressed && sprinting) {
                 // A failed launch or short burst is evidence that this lane
                 // isn't open. Don't retry on each landing or weapon cooldown.
+                deliberateBrake = !interrupted && pressed && sprinting && !requested && runningTicks >= 8;
                 restartDelay = runningTicks < 8 ? 24 : 12;
             } else if (restartDelay > 0) restartDelay--;
             clearTicks = requested && !interrupted && !sprinting ? Math.min(8, clearTicks + 1) : 0;
-            // A priced route has already verified the next four treads.
-            // Wait for a stable key bearing, not another two blocks of walking.
+            // A voluntary brake at the end of one leg need not cost the
+            // next leg. Require fresh forward input over checked ground.
+            // Collisions, hits, failed launches and brief bursts still rest.
+            if (deliberateBrake && runway && clearTicks >= 4) restartDelay = 0;
             pressed = requested && !interrupted && restartDelay == 0
                 && (pressed && sprinting || clearTicks >= (runway ? 3 : 8));
             runningTicks = pressed ? Math.min(8, runningTicks + 1) : 0;
@@ -422,7 +425,7 @@ final class Motor {
 
         void reset() {
             clearTicks = restartDelay = runningTicks = 0;
-            pressed = false;
+            pressed = deliberateBrake = false;
         }
     }
 
@@ -734,6 +737,15 @@ final class Motor {
         // actual key-direction and live footing checks in guardMovement.
         routeRunway = runway && wantSprint;
         pace = !runway ? "walk" : routeRunway ? "runway" : "turn";
+    }
+
+    // Open-country travel often has a bearing without an A* plan. Give
+    // a sustained stride the same start as a routed one. guardMovement
+    // still checks the requested keys and observed ground before launch.
+    void followHeading(Vec3d target, boolean dry, boolean jump) {
+        moveToward(target, dry, jump, false, false);
+        routeRunway = dry && wantSprint && !shortApproach && !jump;
+        pace = !dry ? "wet" : routeRunway ? "bearing" : jump ? "rise" : "turn";
     }
 
     void moveToward(Vec3d target, boolean sprint, boolean jump, boolean sneak, boolean steerLook) {

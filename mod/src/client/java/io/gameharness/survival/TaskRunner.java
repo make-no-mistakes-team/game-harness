@@ -11390,7 +11390,7 @@ final class TaskRunner {
         if (landmark != null)
             motor.lookAlongTravel(moveYaw, 8, Math.sqrt(landmark.getSquaredDistance(player.getBlockPos())));
         else motor.lookAroundHumanized(moveYaw, 4.0f, 52.0f, 8.0f, currentTick, Motor.LookMode.NORMAL);
-        motor.moveToward(target, !player.isTouchingWater(), jump, false, false);
+        motor.followHeading(target, !player.isTouchingWater(), jump);
     }
 
     /** True when an unjumpable obstacle sits immediately ahead: 2+ block solid wall OR >1.25-block collision shape (fences, stone walls, closed gates). */

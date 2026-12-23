@@ -1134,7 +1134,7 @@ final class RouteExecutor {
         List<Pathfinder.Step> steps = plan.steps();
         boolean running = player.isSprinting();
         if (!sprintRunway(steps, idx, running)) return false;
-        for (int i = idx + 1; i < idx + (running ? 2 : 4); i++) {
+        for (int i = idx + 1; i < Math.min(steps.size(), idx + (running ? 2 : 4)); i++) {
             Pathfinder.Step next = steps.get(i);
             if (flood != null && flood.blocks(next) || Pathfinder.besideCliff(perception, next.to())
                     || nearLavaEdge(next.to())) return false;
@@ -1145,8 +1145,10 @@ final class RouteExecutor {
     }
 
     static boolean sprintRunway(List<Pathfinder.Step> steps, int idx, boolean running) {
-        int end = idx + (running ? 2 : 4);
-        if (end > steps.size()) return false;
+        // A three-step leg can still have a clear launch. When the next
+        // step is known, also check it for a turn, drop or worksite.
+        if (idx + (running ? 2 : 3) > steps.size()) return false;
+        int end = Math.min(steps.size(), idx + (running ? 2 : 4));
         for (int i = idx; i < end; i++) {
             Pathfinder.Step step = steps.get(i);
             if (!flat(step) && !(running && isAscent(step))

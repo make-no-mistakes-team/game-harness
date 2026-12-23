@@ -125,7 +125,8 @@ Model advice is asynchronous; local play continues without a reply.
 Build with bun run build:agent first; requires Java 21, FFmpeg, EULA consent and an official Launcher session.
 Stop with bun run stop:agent RUN_BASENAME. Only a verified goal exits 0.`;
 
-type Diagnostic = "pool" | "incident-replay";
+type Regeneration = { sourceRun: string; seed: bigint };
+type Diagnostic = "pool" | "incident-replay" | Regeneration;
 
 const parallelWorldUsage = "--parallel-world is only available for ordinary fresh or clean continuation runs.";
 
@@ -869,6 +870,26 @@ export function serverProperties(port: number, provisioned = false) {
   ].join("\n");
 }
 
+// An operator can supply the generator value from a failed run to this
+// diagnostic only. Never copy player state, feed the value to strategy,
+// or promote the result into ordinary history or expedition experience.
+export function regeneration(goal: Goal, source: Regeneration) {
+  if (!RUN_BASENAME.test(source.sourceRun) || source.sourceRun.slice(25, -7) !== goal
+      || typeof source.seed !== "bigint" || BigInt.asIntN(64, source.seed) !== source.seed)
+    throw new Error("Expected a matching Survival source and a signed 64-bit generation value.");
+  return {
+    world: { type: "vanilla-regeneration", mode: "survival", difficulty: "normal",
+      fresh: true, seed: "reused", sourceRun: source.sourceRun },
+    properties: `level-seed=${source.seed}\n`,
+  };
+}
+
+export function retryGeneratedWorld(goal: Goal, source: Regeneration, model: StrategyOptions) {
+  if (!GOALS.includes(goal) || !model || model.strategy !== "model" || model.task || goal === "custom")
+    throw new Error("Select a built-in Survival goal and an explicit model for a generation retry.");
+  return run(goal, undefined, { ...source }, model);
+}
+
 async function run(goal: Goal, parentRun: string | undefined, diagnostic: Diagnostic | undefined,
     strategyOptions?: StrategyOptions,
     { recoveryMode, orphanScope, parallelWorld = false, revealOres = false }: {
@@ -876,7 +897,8 @@ async function run(goal: Goal, parentRun: string | undefined, diagnostic: Diagno
     } = {}) {
   const x11 = macOS ? null : await isolatedDisplay();
   const actorJar = AGENT_JAR;
-  const localOptions = !diagnostic ? strategyOptions : undefined;
+  const retry = typeof diagnostic === "object" ? regeneration(goal, diagnostic) : undefined;
+  const localOptions = !diagnostic || retry ? strategyOptions : undefined;
   const requiresModelActor = localOptions !== undefined;
   const { java, ffmpeg } = await verifyInputs(actorJar, requiresModelActor);
   const executionSlot = diagnostic ? undefined : parallelWorld ? "parallel" : "primary";
@@ -888,7 +910,7 @@ async function run(goal: Goal, parentRun: string | undefined, diagnostic: Diagno
     throw new Error("Unknown Survival artifact campaign.");
   if (artifactCampaign && diagnostic)
     throw new Error("The recovery-development artifact campaign is only available for ordinary Survival runs.");
-  const claimScope = revealOres ? "ore-assisted-diagnostic" : diagnostic === "incident-replay" ? "incident-replay" :
+  const claimScope = retry ? "seed-retry" : revealOres ? "ore-assisted-diagnostic" : diagnostic === "incident-replay" ? "incident-replay" :
     provisioned ? "prepared-diagnostic" : parentRun ? "continuation-chain" : "fresh-attempt";
   const oreAssistance = revealOres
     ? { kind: "diagnostic-loaded-ore-coordinates" as const, ores: ["coal", "iron", "diamond"] as const, campaignProof: false as const }
@@ -974,19 +996,19 @@ async function run(goal: Goal, parentRun: string | undefined, diagnostic: Diagno
       model: localOptions.model,
       ...(capture ? { elapsedMs: () => clock.stamp().elapsedMs } : {}),
       dir, goal, startedAt, objective: localOptions.task ?? "", authDirectory: process.env.GAMEHARNESS_DATA_DIR ?? RUNTIME,
-      ...(!revealOres ? { experiencePath: path.join(AGENT_LOCAL, `experience-${executionSlot}.json`) } : {}),
+      ...(!revealOres && executionSlot ? { experiencePath: path.join(AGENT_LOCAL, `experience-${executionSlot}.json`) } : {}),
       signal,
       onAccessFailure: kind => abort("interrupted", `Strategist unavailable: ${kind}.`),
       assertDisplay: () => {
         if (!display.stillOwned()) throw new Error("The run no longer owns its private Minecraft display.");
       },
     });
-    const world = diagnostic === "pool" ? poolDiagnosticWorld : {
+    const world = retry?.world ?? (diagnostic === "pool" ? poolDiagnosticWorld : {
       type: diagnostic === "incident-replay" ? "vanilla-incident-replay" : "vanilla",
       mode: "survival", difficulty: "normal",
       ...(parentRun ? { fresh: false, parentRun, ...(recovery ? { crashAutosave: recovery.provenance } : {}) } :
         { fresh: true, seed: "random" }),
-    };
+    });
     let mayUpdateLive = false;
     let stage = "declaration";
     let server: Owned | undefined;
@@ -1045,6 +1067,7 @@ async function run(goal: Goal, parentRun: string | undefined, diagnostic: Diagno
         ...(executionSlot ? { executionSlot } : {}),
         pauseDiagnostics: PAUSE_DIAGNOSTICS,
         ...(benchmark ? { benchmark, strategy: expeditionAdvisor?.declaration ?? DETERMINISTIC_STRATEGY } : {}),
+        ...(retry ? { campaignProof: false, strategy: expeditionAdvisor!.declaration } : {}),
         inactivity: { unchangedMs: STALL_MS, ...(goal === "custom" ? {} : { noGoalMilestoneMs: GOAL_STALL_MS }),
           action: provisioned ? "end_diagnostic" : "record_only" },
         connection: { host: "127.0.0.1", port, auth: "host-verified-official-launcher" },
@@ -1142,7 +1165,7 @@ async function run(goal: Goal, parentRun: string | undefined, diagnostic: Diagno
       const serverTmp = path.join(worldDir, "tmp");
       await mkdir(serverTmp, { mode: 0o700 });
       await writeFile(path.join(worldDir, "eula.txt"), "eula=true\n");
-      await writeFile(path.join(worldDir, "server.properties"), serverProperties(port, provisioned));
+      await writeFile(path.join(worldDir, "server.properties"), serverProperties(port, provisioned) + (retry?.properties ?? ""));
       const serverErr = await open(path.join(dir, "server.stderr.log"), "wx", 0o600);
       try {
         startup.throwIfAborted();
@@ -1503,6 +1526,7 @@ async function run(goal: Goal, parentRun: string | undefined, diagnostic: Diagno
         ...(operatorStop ? { operatorStop: { serverSaved: saveEvidence } } : {}),
         ...(pauseEvidence ? { pauseEvidence } : {}),
         ...(benchmark ? { benchmark: { ...benchmark, confirmed: benchmarkConfirmed }, strategy } : {}),
+        ...(retry ? { campaignProof: false, strategy } : {}),
         lifecycle: { ...life, receiptFile: LIFE_RECEIPTS, evidenceReadable: lifeEvidenceReadable,
           savedDeaths: recordedDeaths && { ...recordedDeaths, agreesWithObserved: recordedDeaths.attempt === ledger.deaths },
           goalClaim: goalClaim && { ...goalClaim, monotonicNs: claimNs?.toString() },

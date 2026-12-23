@@ -4,6 +4,13 @@ import { StringDecoder } from "node:string_decoder";
 import type { SurvivalThought } from "../shared/goals.ts";
 import { displayThought } from "../strategist/thought-text.ts";
 
+// Keep summaries as text. A provider may wrap a streamed heading in
+// emphasis marks before it emits the rest of the line.
+function caption(value: string) {
+  const plain = value.replace(/(^|\s)\*\*([^*\n]+)\*\*/g, "$1$2")
+    .replace(/^\*\*([^*\n]*)\*?$/, "$1");
+  return displayThought(plain);
+}
 
 /** Wall-clock start encoded in a run directory name such as 2026-12-07T03-22-42.241Z-goal-abc123. */
 export function runStartMs(run: string): number | null {
@@ -89,7 +96,7 @@ export class ThoughtLog {
       if (value.event !== "plan_published" || typeof value.at !== "string") return;
       const summary = typeof value.summary === "string" ? value.summary.trim() : "";
       const rationale = typeof value.rationale === "string" ? value.rationale.trim() : "";
-      const text = displayThought(summary || rationale);
+      const text = caption(summary || rationale);
       const at = Date.parse(value.at);
       if (!text || !Number.isFinite(at)) return;
       const atMs = typeof value.elapsedMs === "number" && Number.isSafeInteger(value.elapsedMs) && value.elapsedMs >= 0
@@ -109,7 +116,7 @@ export class ThoughtLog {
       const info = await handle.stat();
       if (!info.isFile() || info.size > 8192 || info.uid !== process.getuid?.() || info.nlink !== 1) { this.live = null; return; }
       const value = JSON.parse(await handle.readFile("utf8")) as { text?: unknown; done?: unknown };
-      this.live = value.done === false && typeof value.text === "string" ? displayThought(value.text) || null : null;
+      this.live = value.done === false && typeof value.text === "string" ? caption(value.text) || null : null;
     } catch { this.live = null; }
     finally { await handle?.close().catch(() => {}); }
   }

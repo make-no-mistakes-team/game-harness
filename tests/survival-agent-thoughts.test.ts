@@ -8,6 +8,20 @@ import { AgentVideo } from "../src/server/video.ts";
 import { displayThought } from "../src/strategist/thought-text.ts";
 
 const start = Date.parse("2026-12-01T10:00:00.000Z");
+test("streaming and replay captions show plain headings without interpreting model text", async () => {
+  const root = await mkdtemp(join(tmpdir(), "gameharness-caption-"));
+  try {
+    const dir = join(root, "strategist");
+    await mkdir(dir);
+    await writeFile(join(dir, "events.jsonl"), line(1, "**Checking the quarry**") +
+      line(2, "Use 2 * 3 and **check** ore.") + line(3, "**/home/example/key**"));
+    await writeFile(join(dir, "thinking.json"), JSON.stringify({ done: false, text: "**Digging a stair" }));
+    const log = new ThoughtLog(root, start);
+    await log.poll();
+    expect(log.live).toBe("Digging a stair");
+    expect(log.items.map(i => i.text)).toEqual(["Checking the quarry", "Use 2 * 3 and check ore.", "[redacted]"]);
+  } finally { await rm(root, { recursive: true, force: true }); }
+});
 const line = (n: number, text = `Thought ${n}`) => JSON.stringify({ event: "plan_published", at: new Date(start + n).toISOString(), rationale: text }) + "\n";
 test("thoughts retain every earlier line beyond 5000 and share concurrent polling", async () => {
   const root = await mkdtemp(join(tmpdir(), "gameharness-thoughts-"));

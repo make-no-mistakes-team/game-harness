@@ -108,13 +108,19 @@ if (typeof customElements !== "undefined" && !customElements.get("gh-plan")) {
 
     connectedCallback() {
       this.onscroll = () => {
+        if (this.scrollHeight <= this.clientHeight + 1) {
+          this.syncJump();
+          return;
+        }
         if (this.following && !this.frame && Math.abs(this.scrollTop - this.followTop) > 1) {
           this.following = false;
-          const jump = this.querySelector<HTMLButtonElement>(".plan-view__jump");
-          if (jump) jump.hidden = false;
+          this.syncJump();
         }
       };
-      this.resize ??= new ResizeObserver(() => this.scheduleFollow());
+      this.resize ??= new ResizeObserver(() => {
+        this.syncJump();
+        this.scheduleFollow();
+      });
       this.resize.observe(this);
       this.paint();
     }
@@ -144,10 +150,21 @@ if (typeof customElements !== "undefined" && !customElements.get("gh-plan")) {
       this.paint();
     };
 
+    private syncJump() {
+      const jump = this.querySelector<HTMLButtonElement>(".plan-view__jump");
+      if (this.scrollHeight <= this.clientHeight + 1) {
+        this.following = true;
+        if (jump) jump.hidden = true;
+      } else if (jump) {
+        jump.hidden = this.following;
+      }
+    }
+
     private scheduleFollow() {
       if (this.frame || !this.following) return;
       this.frame = requestAnimationFrame(() => {
         this.frame = 0;
+        this.syncJump();
         if (!this.following) return;
         const current = this.querySelector<HTMLElement>('[aria-current="step"]');
         if (current) {
@@ -186,6 +203,7 @@ if (typeof customElements !== "undefined" && !customElements.get("gh-plan")) {
       if (list) rows.forEach((row, i) => {
         if (!row.parent && row.expanded) (list.children[i] as HTMLElement).style.setProperty("--span", String(row.span));
       });
+      this.syncJump();
       this.scheduleFollow();
     }
   });

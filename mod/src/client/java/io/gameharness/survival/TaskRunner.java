@@ -1669,7 +1669,8 @@ final class TaskRunner {
         // Do not interrupt this route or clear inventory for an optional
         // furnace if the only available placement would close the exit.
         if (findNearbyWorkstation(player, client.world, Blocks.FURNACE, 14.0) == null
-                && findPlacementSpotNearPlayer(player, client.world, null, true) == null) return false;
+                && findPlacementSpotNearPlayer(player, client.world, null, true) == null
+                && findLightingAlcove(player, client.world) == null) return false;
         if (InventoryTriage.freeSlots(player) < InventoryTriage.WORKSPACE_SLOTS) return startWorkspaceClear(player, tick);
         nextLightingStop = tick + 1200;
         queue.addFirst(active);
@@ -4154,12 +4155,14 @@ final class TaskRunner {
         if (furnace == null) {
             if (PassageLighting.optionalFurnace(active) && placement.target() == null) {
                 var site = PassageLighting.checkSite(player.isOnGround(), player.isTouchingWater() || player.isInLava(),
-                    activeTicks, () -> findPlacementSpotNearPlayer(player, world, null, true) != null);
+                    activeTicks, () -> findPlacementSpotNearPlayer(player, world, null, true) != null
+                        || findLightingAlcove(player, world) != null);
                 if (site == PassageLighting.Site.LAND) {
                     statusText = "landing before placing the furnace";
                     return;
                 }
                 if (site == PassageLighting.Site.BLOCKED) {
+                    nextLightingStop = Math.min(nextLightingStop, currentTick + 120);
                     finishActive("blocked", "no safe furnace site for passage lighting", currentTick);
                     return;
                 }
@@ -12827,6 +12830,13 @@ final class TaskRunner {
             spot = findPlacementSpotNearPlayer(player, world, placement, keepExit);
             if (spot == null) {
                 if (keepExit) {
+                    BlockPos alcove = findLightingAlcove(player, world);
+                    if (alcove != null) {
+                        workMineFace(player, world, alcove, "clearing space for " + label);
+                        statusText = "clearing space for " + label;
+                        return null;
+                    }
+                    nextLightingStop = Math.min(nextLightingStop, tick + 120);
                     finishActive("blocked", "no safe furnace site for passage lighting", tick);
                     return null;
                 }
@@ -12944,6 +12954,29 @@ final class TaskRunner {
             }
         }
         return score;
+    }
+
+    private BlockPos findLightingAlcove(ClientPlayerEntity player, ClientWorld world) {
+        if (!player.isOnGround() || player.isTouchingWater() || player.isInLava() || !canMineNow(player)) return null;
+        BlockPos feet = player.getBlockPos();
+        BlockPos best = null;
+        double bestScore = Double.POSITIVE_INFINITY;
+        for (Direction side : Direction.Type.HORIZONTAL) {
+            BlockPos wall = feet.offset(side);
+            if (!Perception.isSolidSupport(world.getBlockState(wall.down()))
+                    || !isSafePassageBlocker(player, world, wall)
+                    || !WorkstationPlacement.leavesExit(feet, wall, pos -> {
+                        if (pos.equals(wall)) return Blocks.AIR.getDefaultState();
+                        var seen = perception.getObserved(pos);
+                        return seen != null && seen.equals(world.getBlockState(pos)) ? seen : null;
+                    })) continue;
+            double score = wall.equals(miningFace.target()) ? Double.NEGATIVE_INFINITY : mineScore(player, wall, false);
+            if (score < bestScore) {
+                best = wall;
+                bestScore = score;
+            }
+        }
+        return best;
     }
 
     /** When in a tight 1x2 tunnel with no free placement cell, carve a 1-block wall alcove for our workstation! */
@@ -13224,7 +13257,9 @@ final class TaskRunner {
                 tracer.event("task_finish", result);
             }
             if (!observing && !"completed".equals(outcome) && !"replaced".equals(outcome)
-                    && !"interrupted".equals(outcome) && "local".equals(active.source())) {
+                    && !"interrupted".equals(outcome) && "local".equals(active.source())
+                    && !(PassageLighting.optionalFurnace(active)
+                        && "no safe furnace site for passage lighting".equals(detail))) {
                 if (!modelControlled && active.kind() == TaskKind.MINE_ORE)
                     localOreMisses.remember(refusedOre(), tick + LOCAL_TASK_FAILURE_COOLDOWN_TICKS);
                 localTaskFailureCooldownUntil.put(

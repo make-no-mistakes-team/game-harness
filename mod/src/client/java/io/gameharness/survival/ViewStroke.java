@@ -34,8 +34,8 @@ final class ViewStroke {
         boolean urgent = mode == Motor.LookMode.COMBAT;
         boolean deliberate = working && !urgent;
         routine = mode == Motor.LookMode.NORMAL && !deliberate;
-        maxTurn = deliberate ? 16 : urgent ? 36 : routine ? 17 : 24;
-        maxRate = deliberate ? 640 : urgent ? 1850 : 1550;
+        maxTurn = deliberate ? 14 : urgent ? 24 : 15;
+        maxRate = deliberate ? 640 : urgent ? 1450 : 1050;
         double pace = -deviation(sample, 8);
         // Close turns often keep a similar pace. Preserve the new target's direction,
         // amplitude and braking profile, even when the previous turn was interrupted.

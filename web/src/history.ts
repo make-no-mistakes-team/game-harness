@@ -39,7 +39,8 @@ export class HistoryView {
     } finally { if (this.controller === controller) { this.loading = false; this.changed(); } }
   }
 
-  view(close: () => void, replay: (id: string) => void, continueRun: (run: SurvivalRun) => void, locked = false) {
+  view(close: () => void, replay: (id: string) => void, continueRun: (run: SurvivalRun) => void, locked = false,
+      catalog: readonly { provider: string; id: string; name: string }[] = []) {
     const dialog = h("dialog", { id: "history-dialog", class: "history-dialog raise", "aria-labelledby": "history-title",
       oncancel: (event: Event) => { event.preventDefault(); close(); } },
     h("div", { class: "dialog-heading" }, h("h2", { id: "history-title" }, "History"),
@@ -56,7 +57,7 @@ export class HistoryView {
       content.append(h("article", { class: "history-run", "data-key": run.run },
         h("div", { class: "history-facts" },
           h("h3", {}, run.objective ?? GOAL_NAMES[run.goal], run.continuedFrom ? h("span", { class: "continued" }, "Continued") : null),
-          h("p", { class: "muted" }, run.strategy === "model" ? `With model · ${modelLabel(run)}` : "Player only"),
+          h("p", { class: "muted" }, run.strategy === "model" ? modelLabel(run, catalog) : "Player only"),
           h("p", { class: "history-outcome" }, resultLabel(run.result, run.won), h("span", { class: "muted" }, ` · ${duration(run.durationMs)} · ${deaths(run.deaths)}`)),
           h("time", { class: "muted", dateTime: run.startedAt }, new Date(run.startedAt).toLocaleString("en", { month: "short", day: "numeric", hour: "numeric", minute: "2-digit" }))),
         h("div", { class: "history-actions" }, h("button", { class: "btn", id: `watch-${run.run}`, onclick: () => replay(run.run) }, "Watch replay"),

@@ -35,6 +35,13 @@ export function activityLabel(status: string) {
   if (wait) return +wait[1]! > 0 ? `Furnace · ${wait[1]}s remaining` : "Checking the furnace";
   if (status.startsWith("awaiting route")) return "Waiting for a route";
   if (status === "using inventory/workstation") return "Using the inventory";
+  if (/^walking overland to -?\d+, -?\d+, -?\d+$/i.test(status)) return "Walking overland";
+  if (/^navigating to -?\d+, -?\d+, -?\d+$/i.test(status)) return "Navigating";
+  if (/^crossing to observed land at -?\d+, -?\d+, -?\d+$/i.test(status)) return "Crossing to land";
+  const firm = /^returning to firm ground for (.+)$/i.exec(status);
+  if (firm) return "Finding firm ground";
+  const dig = /^descending to y=(-?\d+) for (.+)$/i.exec(status);
+  if (dig) return `Digging down for ${dig[2]}`;
   if (!status || status === "Playing Survival.") return "";
   return status[0]!.toUpperCase() + status.slice(1);
 }
@@ -82,12 +89,18 @@ export function pathList(ladder: Ladder, compact = false) {
   const list = h("ol", { class: compact ? "path-compact" : "adv", "aria-label": "Milestones" });
   ladder.steps.forEach((step, index) => {
     const state = ladder.done(index) ? "done" : index === ladder.current ? "now" : "todo";
-    list.append(h("li", { class: `${state}${index === ladder.steps.length - 1 ? " last" : ""}`, "data-key": step.label,
+    list.append(h("li", { class: `${state}${index === ladder.steps.length - 1 ? " last" : ""}`, "data-key": step.label, ...(compact ? { title: step.label } : {}),
       "aria-label": `${step.label}: ${state === "done" ? "reached" : state === "now" ? "current" : "not observed"}`,
       ...(state === "now" ? { "aria-current": "step" } : {}) },
     h("span", { class: "fr" }, spriteImage(step.icon, compact ? 24 : 26)), compact ? null : h("span", {}, step.label)));
   });
   return list;
+}
+
+export function milestoneStrip(ladder: Ladder) {
+  const step = ladder.steps[Math.min(ladder.current, ladder.steps.length - 1)];
+  return h("div", { class: "ms-strip" }, pathList(ladder, true),
+    h("p", { class: "ms-caption" }, step ? h("b", {}, step.label) : null, `${ladder.count}/${ladder.steps.length}`));
 }
 
 export function vitals(health: number | null, food: number | null, big = false) {
@@ -99,8 +112,9 @@ export function vitals(health: number | null, food: number | null, big = false) 
     const size = big ? 26 : 20;
     for (let i = 0; i < 10; i++) {
       const fill = Math.max(0, Math.min(2, value - i * 2));
+      // Icons sit directly on the panel. An empty slot is a dim silhouette of the full icon, not a boxed container.
       const cell = h("span", { class: fill === 2 ? "full" : fill > 0 ? "half" : "empty" },
-        spriteImage(kind === "heart" ? "gui/sprites/hud/heart/container" : "gui/sprites/hud/food_empty", size));
+        spriteImage(kind === "heart" ? "gui/sprites/hud/heart/full" : "gui/sprites/hud/food_full", size, "px ghost"));
       if (fill > 0) cell.append(spriteImage(kind === "heart" ? `gui/sprites/hud/heart/${fill === 2 ? "full" : "half"}` : `gui/sprites/hud/food_${fill === 2 ? "full" : "half"}`, size));
       wrap.append(cell);
     }
@@ -158,6 +172,6 @@ export function thoughtFeed(options: {
       options.changed();
     } }, "Latest");
   return h("section", { class: "book", "aria-label": "Model thoughts" },
-    h("div", { class: "book-heading" }, h("h3", {}, "Model Thoughts"), latest), scroller,
+    h("div", { class: "book-heading" }, h("h3", {}, "Model thoughts"), latest), scroller,
     options.unavailable && thoughts.length > 0 ? h("p", { class: "muted feed-error", role: "status" }, "Thoughts unavailable") : null);
 }

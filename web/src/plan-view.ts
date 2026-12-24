@@ -49,7 +49,7 @@ export function planRows(revision: PlanRevision, previous: PlanRevision | undefi
 }
 
 const statusNames: Record<PlanNode["status"], string> = {
-  planned: "Planned", active: "Active", completed: "Completed", blocked: "Blocked", cancelled: "Cancelled",
+  planned: "Planned", active: "Active", completed: "Completed", blocked: "Blocked", cancelled: "Dropped",
 };
 
 function renderRow(row: Row, life: number, toggle: (id: string) => void, archived = false) {

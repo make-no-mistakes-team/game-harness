@@ -192,7 +192,7 @@ img.px{image-rendering:pixelated;display:block}
 .feed li:has(.thought-seek){display:block}
 .thought-seek:hover p{text-decoration:underline;text-underline-offset:3px}
 .goal h2{font-size:28px;line-height:1.2}
-.ladder-panel{min-height:0;overflow-y:auto;scrollbar-width:thin}
+.ladder-panel{min-height:0;overflow-y:auto;scrollbar-width:thin;scrollbar-color:#4f5e60 #1a2123}
 .adv{padding:12px 14px;gap:8px}.adv:before{left:32px;top:32px;bottom:32px}
 .adv li{gap:12px;font-size:16px;line-height:1.2}.adv .now{font-size:17px}
 .adv .fr{width:40px;height:40px}.adv .done:after,.adv .now:after{left:18px;top:-8px;height:8px}
@@ -214,7 +214,7 @@ img.px{image-rendering:pixelated;display:block}
 .launch{overflow:auto;min-height:0}
 
 /* Dialogs use the browser's focus containment, inert backdrop and Escape semantics. */
-.H dialog{position:fixed;inset:0;margin:auto;color:var(--ink);border:0;background:var(--panel);max-height:calc(100dvh - 40px);max-width:calc(100vw - 40px);padding:24px;overflow:auto}
+.H dialog{position:fixed;inset:0;margin:auto;color:var(--ink);border:0;background:var(--panel);max-height:calc(100dvh - 40px);max-width:calc(100vw - 40px);padding:24px;overflow:auto;scrollbar-width:thin;scrollbar-color:#4f5e60 #1a2123}
 .H dialog::backdrop{background:rgba(10,13,14,.78)}
 .dialog-heading{display:flex;align-items:center;justify-content:space-between;gap:20px;margin-bottom:18px;flex:none}
 .dialog-heading h2{font:800 26px/1.2 var(--body)}
@@ -311,3 +311,62 @@ img.px{image-rendering:pixelated;display:block}
 }
 @media(prefers-reduced-motion:reduce){.H *{scroll-behavior:auto!important;animation:none!important;transition:none!important}}
 @media(forced-colors:active){.H .btn,.H .g,.fr,.it,.book,.raise{border:1px solid CanvasText}.now .fr,.g.sel{outline:2px solid Highlight}.replay-marker{background:ButtonText!important}}
+
+/* ---- Refinement pass: calmer labels, unboxed vitals, round milestone chips ---- */
+.sel-row label,.objective-field,.settings label{letter-spacing:0;text-transform:none}
+.sel-row label{font-size:14px;width:auto;min-width:64px}
+.settings h3{font-size:16px;letter-spacing:0;text-transform:none;color:var(--ink)}
+.book h3,.book .book-heading h3{text-transform:none;letter-spacing:.01em;font-size:15px;color:#d8b97a}
+.book-heading{border-bottom:1px solid #4a4134}
+.lp{padding-top:30px}
+.go{border-radius:2px}
+.H .go:disabled{opacity:.42;filter:saturate(.45)}
+
+/* Vitals: bare icons on the panel; empty slots are a faint silhouette. */
+.vit{background:none;box-shadow:none;padding:2px 0;gap:8px}
+.hud{gap:3px}
+.hud>span{background:none!important;box-shadow:none!important;position:relative}
+.hud img.ghost{filter:brightness(0) opacity(.3)}
+.hud img{position:absolute;inset:0;width:100%;height:100%}
+
+/* Rail header and progress area */
+.goal{display:flex;align-items:center;gap:12px}
+.goal>.item-art,.goal>img{flex:none;width:32px!important;height:32px!important}
+.plan-panel{gap:12px}
+.plan-head{display:flex;align-items:center;justify-content:space-between;flex:none}
+.plan-head h3{font:800 15px var(--body);color:var(--ink)}
+.plan-head .text-button{font-size:13px;color:var(--mut);text-decoration:none;padding:4px 10px;border-radius:999px;background:#2b3638;min-height:28px;display:inline-flex;align-items:center}
+.plan-head .text-button:hover{color:var(--ink);background:#33403f}
+.plan-diagram{background:#1f2729;border-radius:16px;box-shadow:inset 0 0 0 1px #33403f;overflow:hidden}
+.plan-meta{border-bottom:1px solid #33403f}
+.pchain .fr>.item-art{width:22px!important;height:22px!important}
+@media(max-width:800px){.pchain .fr>.item-art{width:17px!important;height:17px!important}}
+.ms-strip{display:grid;gap:8px;flex:none}
+.ms-strip .path-compact{list-style:none;display:flex;align-items:center;flex-wrap:wrap;row-gap:6px}
+.ms-strip .path-compact li{display:flex;align-items:center}
+.ms-strip .path-compact li+li:before{content:"";width:8px;height:2px;background:#3a4648;border-radius:1px}
+.ms-strip .path-compact li.done+li:before,.ms-strip .path-compact li.now:before{background:var(--teal)}
+.ms-strip .fr,.H .ms-strip .path-compact .fr{width:30px;height:30px}
+.ms-strip .fr>.item-art{width:18px!important;height:18px!important}
+.ms-caption{font:700 13px var(--body);color:var(--mut);display:flex;gap:8px;align-items:baseline}
+.ms-caption b{color:var(--acc);font-weight:800}
+.ms-caption{justify-content:space-between}
+.ms-caption b{margin-right:auto}
+
+/* Round milestone chips replace the advancement frames. */
+.H .fr{background-image:none!important;background-color:#283133;border-radius:50%;box-shadow:inset 0 0 0 2px #435356;filter:none}
+.H .done .fr{background-color:#1f4a45;box-shadow:inset 0 0 0 2px var(--teal)}
+.H .now .fr{background-color:#4a3a14;box-shadow:inset 0 0 0 2px var(--acc);filter:none;animation:ms-pulse 2.2s ease-out infinite}
+.H .last .fr{box-shadow:inset 0 0 0 2px #6a7d7d}
+.H .last.done .fr{box-shadow:inset 0 0 0 2px var(--teal)}
+.H .last.now .fr{box-shadow:inset 0 0 0 2px var(--acc)}
+@keyframes ms-pulse{0%{box-shadow:0 0 0 0 rgba(244,185,66,.55),inset 0 0 0 2px var(--acc)}70%,100%{box-shadow:0 0 0 9px rgba(244,185,66,0),inset 0 0 0 2px var(--acc)}}
+.adv:before{border-radius:2px}
+.ladder-panel{border-radius:16px;background:#1f2729;box-shadow:inset 0 0 0 1px #33403f}
+
+/* End card: one stats line, gold next action */
+.endcard .end-milestones{display:none}
+.btn.primary,.H .btn.primary:hover:not(:disabled){background:var(--acc);color:var(--acc-ink);box-shadow:0 0 0 2px var(--lo),inset 2px 2px 0 #ffd98a,inset -2px -2px 0 var(--acc-d)}
+.H .btn.primary:hover:not(:disabled){background:#ffc65a}
+.H .row .btn{white-space:nowrap}
+.history-actions{display:flex;flex-wrap:wrap;gap:10px}

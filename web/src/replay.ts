@@ -132,7 +132,8 @@ export class ReplayView {
     return offset !== null && !this.mediaError && this.lengthMs > 0 && atMs >= offset && atMs <= offset + this.lengthMs;
   }
 
-  view(close: () => void, back: () => void, continueRun: (run: SurvivalRun) => void, locked = false) {
+  view(close: () => void, back: () => void, continueRun: (run: SurvivalRun) => void, locked = false,
+      catalog: readonly { provider: string; id: string; name: string }[] = []) {
     const title = this.data ? GOAL_NAMES[this.data.run.goal] : "Watch replay";
     const heading = h("div", { class: "dialog-heading" }, h("h2", { id: "replay-title" }, title),
       h("div", { class: "row" }, h("button", { class: "btn", id: "replay-back", onclick: back }, "History"),
@@ -194,8 +195,8 @@ export class ReplayView {
       data.run.continuedFrom ? h("span", { class: "continued" }, "Continued") : null,
       data.run.strategy === "model" && (!data.run.hasVideo || this.synced) ? this.plan.view(this.ladder, this.atMs)
         : this.ladder.steps.length ? h("div", { class: "raise" }, pathList(this.ladder)) : null,
-      h("div", { class: "vit raise" }, ...vitals(this.synced || !data.run.hasVideo ? point?.health ?? null : null, this.synced || !data.run.hasVideo ? point?.food ?? null : null)),
-      h("span", { class: "model" }, data.run.strategy === "model" ? `${modelLabel(data.run)} · With model` : "Player only"),
+      h("div", { class: "vit" }, ...vitals(this.synced || !data.run.hasVideo ? point?.health ?? null : null, this.synced || !data.run.hasVideo ? point?.food ?? null : null)),
+      h("span", { class: "model" }, data.run.strategy === "model" ? modelLabel(data.run, catalog) : "Player only"),
       data.run.canContinue ? h("button", { class: "btn", disabled: locked, title: locked ? "A run is already in progress." : "", onclick: () => continueRun(data.run) }, "Continue this world") : null);
     dialog.append(h("div", { class: "replay-layout" }, left, aside));
     return dialog;

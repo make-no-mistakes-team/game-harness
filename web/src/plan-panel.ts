@@ -1,6 +1,6 @@
 import type { PlanRevision } from "../../src/shared/plan.ts";
 import { fetchPlan } from "./api.ts";
-import { clock, pathList } from "./components.ts";
+import { clock, milestoneStrip } from "./components.ts";
 import { h } from "./dom.ts";
 import type { Ladder } from "./milestones.ts";
 import { planView } from "./plan-view.ts";
@@ -21,7 +21,6 @@ export class PlanPanel {
   private run?: string;
   private error = false;
   private ready = false;
-  private milestones = false;
   private final = false;
 
   constructor(private readonly changed: () => void, private readonly replay: boolean) {}
@@ -30,7 +29,7 @@ export class PlanPanel {
     this.request?.abort();
     this.run = this.request = undefined;
     this.items = [];
-    this.ready = this.milestones = this.error = this.final = false;
+    this.ready = this.error = this.final = false;
   }
 
   async update(id: string, ended: boolean) {
@@ -42,8 +41,8 @@ export class PlanPanel {
       const page = await fetchPlan(id, this.items.at(-1)?.seq ?? 0, AbortSignal.any([controller.signal, AbortSignal.timeout(10000)]));
       if (controller.signal.aborted) return;
       for (const item of page.items) if (item.seq > (this.items.at(-1)?.seq ?? 0)) this.items.push(item);
-      updated ||= ended && !this.final;
       if (!this.replay && this.items.length > 2) this.items.splice(0, this.items.length - 2);
+      updated ||= ended && !this.final;
       this.final = ended;
       this.error = false;
       updated ||= page.items.length > 0;
@@ -57,26 +56,22 @@ export class PlanPanel {
     }
   }
 
-  get revisedAt() { return this.items.at(-1)?.atMs ?? 0; }
   current() { return this.items.at(-1)?.nodes.find(n => n.kind === "step" && n.status === "active"); }
+  get revisedAt() { return this.items.at(-1)?.atMs ?? 0; }
 
   view(ladder: Ladder, atMs: number, expand?: () => void) {
-    const mode = this.milestones && ladder.steps.length > 0;
     return h("section", { class: "plan-panel", "aria-label": "Run progress" },
-      h("div", { class: "plan-switch" },
-        ladder.steps.length ? h("button", { class: `btn${mode ? "" : " sel"}`, "aria-pressed": String(!mode),
-          onclick: () => { this.milestones = false; this.changed(); } }, "Plan") : h("h3", {}, "Plan"),
-        ladder.steps.length ? h("button", { class: `btn${mode ? " sel" : ""}`, "aria-pressed": String(mode),
-          onclick: () => { this.milestones = true; this.changed(); } }, "Milestones") : null,
-        expand && !mode ? h("button", { class: "text-button", id: "expand-plan", onclick: expand }, "Expand") : null),
-      mode ? h("div", { class: "raise ladder-panel" }, pathList(ladder)) : this.diagram(atMs));
+      ladder.steps.length ? milestoneStrip(ladder) : null,
+      h("div", { class: "plan-head" }, h("h3", {}, this.final && !this.replay ? "Final plan" : "Plan"),
+        expand ? h("button", { class: "text-button", id: "expand-plan", onclick: expand }, "Expand") : null),
+      this.diagram(atMs));
   }
 
   diagram(atMs: number) {
     const index = revisionIndex(this.items, atMs);
     const item = this.items[index];
-    return h("div", { class: "plan-diagram raise" },
-      item ? h("div", { class: "plan-meta" }, h("span", {}, `Life ${item.life}`), h("time", {}, clock(item.atMs))) : null,
+    return h("div", { class: "plan-diagram" },
+      item && item.life > 1 ? h("div", { class: "plan-meta" }, h("span", {}, `Life ${item.life}`), h("time", {}, clock(item.atMs))) : null,
       planView(item, this.items[index - 1], { loading: !this.ready, error: this.error, replay: this.replay,
         archived: this.final && !this.replay }),
       this.error && this.run ? h("button", { class: "btn", onclick: () => void this.update(this.run!, this.replay) }, "Reload plan") : null);

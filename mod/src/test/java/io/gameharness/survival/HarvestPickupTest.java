@@ -139,4 +139,32 @@ final class HarvestPickupTest {
         assertTrue(Perception.ripeForage(Blocks.HAY_BLOCK.getDefaultState()));
         assertNull(HarvestPickup.produce(Blocks.STONE.getDefaultState()));
     }
+
+    @Test void fallingOverheadLogNeverTracksMidAirItemCoordinatesOrStallsAtGroundLevel() {
+        var wood = new TaskRunner.Task("trees", TaskRunner.TaskKind.GATHER_WOOD, "logs", 3, null, true, "model");
+        var overhead = new BlockPos(4, 67, -2);
+        var pickup = new HarvestPickup(wood, overhead, Items.JUNGLE_LOG, 2, 100, false);
+        // Simulate a falling log dropping through mid-air across several ticks.
+        Vec3d first = null;
+        for (int t = 101; t <= 112; t++) {
+            double y = 67.2 - 0.35 * (t - 100);
+            Vec3d falling = new Vec3d(4.4 + 0.05 * (t - 100), y, -1.7);
+            assertTrue(pickup.observe(Items.JUNGLE_LOG, 55, falling, Box.of(falling, .25, .25, .25), t, false, false));
+            Vec3d view = pickup.watchFall(t, 64.0);
+            assertNotNull(view);
+            if (first == null) first = view;
+            // Must stay anchored to ONE static landing spot, never tracking the airborne item!
+            assertEquals(first, view, "watchFall must not aimbot-track airborne coordinates at tick " + t);
+            assertEquals(64.35, view.y, 1e-6);
+        }
+        // Must expire promptly after bounded fall time rather than stalling for 2+ seconds.
+        assertNull(pickup.watchFall(120, 64.0));
+        // A ground-level cut never stalls for seconds either.
+        var ground = new HarvestPickup(wood, new BlockPos(4, 64, -2), Items.JUNGLE_LOG, 2, 200, false);
+        assertNull(ground.watchFall(207, 64.0));
+        // Once landed, watchFall ends immediately.
+        assertTrue(pickup.observe(Items.JUNGLE_LOG, 55, new Vec3d(4.5, 64.0, -1.5),
+            Box.of(new Vec3d(4.5, 64.125, -1.5), .25, .25, .25), 110, true, false));
+        assertNull(pickup.watchFall(110, 64.0));
+    }
 }

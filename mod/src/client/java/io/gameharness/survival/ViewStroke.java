@@ -34,8 +34,8 @@ final class ViewStroke {
         boolean urgent = mode == Motor.LookMode.COMBAT;
         boolean deliberate = working && !urgent;
         routine = mode == Motor.LookMode.NORMAL && !deliberate;
-        maxTurn = deliberate ? 14 : urgent ? 24 : 15;
-        maxRate = deliberate ? 640 : urgent ? 1450 : 1050;
+        maxTurn = deliberate ? 16 : urgent ? 32 : travel ? 22 : routine ? 18 : 24;
+        maxRate = deliberate ? 640 : urgent ? 1850 : 1550;
         double pace = -deviation(sample, 8);
         // Close turns often keep a similar pace. Preserve the new target's direction,
         // amplitude and braking profile, even when the previous turn was interrupted.
@@ -66,9 +66,10 @@ final class ViewStroke {
             }
             if (routine) {
                 // Short cuts and turns should still have an approach, a
-                // transfer and a landing on an uneven render schedule.
-                double floor = (.093 + .0021 * span) * (1 + .10 * pace);
-                duration = Math.max(duration * 1.10, floor);
+                // transfer and a landing on an uneven render schedule,
+                // without dragging large 90-degree turns into slow pans.
+                double floor = (.075 + .0014 * span) * (1 + .10 * pace);
+                duration = Math.max(duration, floor);
             }
             if (mode == Motor.LookMode.FINE && Math.min(Math.abs(yaw), Math.abs(pitch)) < 1) bend = 0;
             // Limit the horizontal excursion when looking nearly straight up or down.
@@ -115,10 +116,10 @@ final class ViewStroke {
         }
         // Coarse travel aim enters its acceptance band before the sampled endpoint.
         if (travel) {
-            // Spread the first frame of an ordinary turn and shorten its slow tail.
-            duration *= action ? 1.28 : 1.22;
-            center -= action ? .13 : .10;
-            power *= 1.14;
+            // Spread the first frame of an ordinary turn and keep 90-degree turns brisk.
+            duration *= action ? 1.24 : 1.08;
+            center -= action ? .12 : .08;
+            power *= 1.12;
         }
         center = Math.clamp(center, .25, .75);
         power = Math.clamp(power, 1.15, 3.15);
@@ -205,7 +206,7 @@ final class ViewStroke {
             // Integrate braking over this frame. A long frame can otherwise
             // swallow the entire slow tail just before the first valid hit.
             double distance = Math.hypot(yaw, pitch);
-            double left = Math.sqrt(distance) - dt * Math.sqrt(3300.0 / 2);
+            double left = Math.sqrt(distance) - dt * Math.sqrt(4600.0 / 2);
             if (left > 0) limit = Math.min(limit, distance - left * left);
         }
         for (int attempt = 0; ; attempt++) {

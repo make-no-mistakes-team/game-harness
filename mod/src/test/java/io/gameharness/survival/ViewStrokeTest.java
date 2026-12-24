@@ -257,4 +257,29 @@ final class ViewStrokeTest {
             assertEquals(0, Math.hypot(yaw, pitch), .1);
         }
     }
+
+    @Test void ninetyDegreeTravelTurnsStayResponsiveAcrossRefreshRates() {
+        var rng = new SplittableRandom(909);
+        for (double hz : new double[]{20, 30, 60, 120}) {
+            double dt = 1 / hz;
+            double[] times = new double[128];
+            for (int i = 0; i < times.length; i++) {
+                var motion = new CameraMotion();
+                double yaw = 0, pitch = 0, t = 0;
+                motion.begin(90, 6, Motor.LookMode.NORMAL, rng.nextLong(), true);
+                while (t < 1.2 && Math.hypot(90 - yaw, 6 - pitch) > 2.0) {
+                    motion.step(90 - yaw, 6 - pitch, dt);
+                    yaw += motion.yawStep;
+                    pitch += motion.pitchStep;
+                    t += dt;
+                }
+                assertTrue(Math.hypot(90 - yaw, 6 - pitch) <= 2.0, "settled 90deg turn at " + hz + " Hz");
+                times[i] = t;
+            }
+            Arrays.sort(times);
+            double median = times[64];
+            assertTrue(median >= 0.16 && median <= 0.42,
+                "90deg travel turn median " + median + "s at " + hz + " Hz");
+        }
+    }
 }

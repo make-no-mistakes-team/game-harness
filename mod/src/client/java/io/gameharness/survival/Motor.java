@@ -68,6 +68,7 @@ final class Motor {
     private boolean focused;
     private boolean working;
     private final WorkStance workStance = new WorkStance();
+    private final MiningStance miningStance = new MiningStance(seed ^ 0x4D494E45L);
     private boolean walkingWorkPad;
     private boolean releaseForStep;
     private int tick;
@@ -213,6 +214,7 @@ final class Motor {
         cuts.reset();
         footing.reset();
         workStance.reset();
+        miningStance.reset();
         gait.reset();
         motion.reset();
         glanceHoldUntilTick = -1;
@@ -1281,11 +1283,78 @@ final class Motor {
         if (slot < 0 || !HeldMining.permits(contact, inv.getStack(slot), purpose, player.getBlockPos(), hitPos))
             return false;
         if (slot != inv.selectedSlot) inv.selectedSlot = slot;
+        boolean startedDrift = false;
+        if (hitPos.equals(pos) && (purpose == HeldMining.Purpose.ORDINARY
+                || purpose == HeldMining.Purpose.HARVEST || purpose == HeldMining.Purpose.ROUTE)) {
+            Vec3d center = Vec3d.ofCenter(pos);
+            miningStance.observeBreak(pos, tick, player.getPos(), center, step != null);
+            boolean canShift = player.isOnGround() && !wantSneak && !player.isTouchingWater() && !player.isInLava()
+                && !player.isOnFire() && !wantForward && !wantBack && !wantLeft && !wantRight && !wantJump
+                && (perception == null || !perception.isCombatFlowActive());
+            Vec3d activeAim = aim;
+            MiningStance.Move shift = miningStance.decideMove(tick, pos, player.getPos(), center,
+                canShift, m -> safeMiningStep(world, player, pos, activeAim, m));
+            if (shift != null) {
+                moveRelativeToYaw(shift.dx(), shift.dz(), false, false);
+            }
+            if (cachedAimBlock != null && cachedAimBlock.equals(pos) && cachedAimFace != null && cachedAimPoint != null) {
+                double[] uv = miningStance.nextFaceDrift(tick, pos, cachedAimFace);
+                if (uv != null) {
+                    Vec3d drifted = pointOnFace(pos, cachedAimFace, uv[0], uv[1]);
+                    Vec3d mid = cachedAimPoint.lerp(drifted, 0.5);
+                    Vec3d eye = player.getEyePos();
+                    if (eye.squaredDistanceTo(drifted) <= REACH_SQ
+                            && rayHitsBlock(world, player, eye, mid, pos)
+                            && rayHitsBlock(world, player, eye, drifted, pos)) {
+                        cachedAimPoint = drifted;
+                        working = true;
+                        lookAtPoint(drifted, LookMode.FINE);
+                        startedDrift = true;
+                    }
+                }
+            }
+        }
         // Let an acquired face hold the swing. A missed ray on the next
         // tick acquires it again; a leaf on the way is not the final target.
-        if (hitPos.equals(pos) && currentAimErrorDeg() <= 2.5) clearAim();
+        if (!startedDrift && hitPos.equals(pos) && currentAimErrorDeg() <= 2.5) clearAim();
         mining.request(HeldMining.arm(tick, world, player, hitPos, contact, purpose, guard));
         return false;
+    }
+
+    private boolean safeMiningStep(ClientWorld world, ClientPlayerEntity player, BlockPos target,
+                                   Vec3d aimPoint, MiningStance.Move move) {
+        BlockPos feet = player.getBlockPos();
+        BlockState hereBelow = world.getBlockState(feet.down());
+        if (hereBelow.isAir() || !hereBelow.getFluidState().isEmpty()
+                || hereBelow.getBlock() instanceof LeavesBlock || Perception.isHazardBlock(hereBelow)
+                || !hereBelow.isSideSolidFullSquare(world, feet.down(), Direction.UP)) {
+            return false;
+        }
+        for (double dist : new double[]{0.38, 0.68}) {
+            double nx = player.getX() + move.dx() * dist;
+            double nz = player.getZ() + move.dz() * dist;
+            BlockPos cell = BlockPos.ofFloored(nx, player.getY(), nz);
+            if (cell.equals(target) || cell.up().equals(target)) return false;
+            BlockState atFeet = world.getBlockState(cell);
+            BlockState atHead = world.getBlockState(cell.up());
+            BlockState below = world.getBlockState(cell.down());
+            if (!Perception.isPassable(atFeet) || !atFeet.getFluidState().isEmpty() || Perception.isHazardBlock(atFeet))
+                return false;
+            if (!Perception.isPassable(atHead) || !atHead.getFluidState().isEmpty() || Perception.isHazardBlock(atHead))
+                return false;
+            if (below.isAir() || !below.getFluidState().isEmpty() || below.getBlock() instanceof LeavesBlock
+                    || Perception.isHazardBlock(below) || !below.isSideSolidFullSquare(world, cell.down(), Direction.UP))
+                return false;
+            if (perception != null && perception.isNearKnownLava(cell.getX(), cell.getY(), cell.getZ()))
+                return false;
+        }
+        double maxReach = REACH - 0.35;
+        for (double dist : new double[]{0.35, 0.65}) {
+            Vec3d candEye = player.getEyePos().add(move.dx() * dist, 0, move.dz() * dist);
+            if (candEye.squaredDistanceTo(aimPoint) > maxReach * maxReach
+                    || !rayHitsBlock(world, player, candEye, aimPoint, target)) return false;
+        }
+        return true;
     }
 
     private static boolean isSafeObstructorToDig(BlockState state) {
@@ -1901,7 +1970,7 @@ final class Motor {
         // Keep a valid cut through pickups. A newly available harvest tool
         // still matters if finishing with this hand would lose the drop.
         if (continuing && (!contact.isToolRequired() || held.isSuitableFor(contact))) return selected;
-        boolean spare = !continuing && needlessWear(held, contact);
+        boolean spare = !continuing && (needlessWear(held, contact) || isWorkstationItem(held));
         int best = selected;
         double bestScore = toolScore(held, contact);
         for (int i = 0; i < 9; i++) {
@@ -1929,6 +1998,14 @@ final class Motor {
                 && !inv.getStack(best).isSuitableFor(contact) && WaypointTools.upgrade(inv, contact) != null)
             return -1;
         return best;
+    }
+
+    private static boolean isWorkstationItem(ItemStack stack) {
+        if (stack.isEmpty()) return false;
+        Item it = stack.getItem();
+        return it == Items.CRAFTING_TABLE || it == Items.FURNACE || it == Items.BLAST_FURNACE
+            || it == Items.SMOKER || it == Items.CHEST || it == Items.BARREL
+            || (it instanceof BlockItem bi && bi.getBlock() instanceof net.minecraft.block.BedBlock);
     }
 
     // Break ties only when already putting a tool away. A free hand or

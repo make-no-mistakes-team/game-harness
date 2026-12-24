@@ -101,6 +101,7 @@ final class HarvestPickup {
     Vec3d aim() { return aim; }
     int gained() { return gained; }
     int id() { return id; }
+    boolean landed() { return landed; }
     boolean waterborne() { return waterborne; }
     void routeFailed() { failures++; }
 
@@ -128,11 +129,19 @@ final class HarvestPickup {
     }
 
     // A floating log can drift. Only this tick's water contact can justify
-    // walking along the bank. A falling log still needs a landing.
+    // walking along the bank. For a falling overhead log, glance calmly ONCE
+    // toward its static ground landing spot — NEVER track an airborne item
+    // tick-by-tick through mid-air or stall for seconds over a ground-level cut.
     Vec3d watchFall(int tick, double feetY) {
-        if (waterborne ? tick == seenAt && atWaterline(stack, feetY) : landed) return null;
-        double lower = Math.min(Math.max(0, aim.y - feetY), .35 * (tick - seenAt));
-        return aim.subtract(0, lower, 0);
+        if (waterborne) {
+            return tick == seenAt && atWaterline(stack, feetY)
+                ? null : new Vec3d(plant.getX() + .5, feetY + .25, plant.getZ() + .5);
+        }
+        if (landed) return null;
+        int height = plant.getY() - (int) Math.floor(feetY);
+        int maxWait = height > 1 ? Math.min(22, 12 + 2 * height) : 6;
+        if (tick - started > maxWait) return null;
+        return new Vec3d(plant.getX() + .5, Math.min(plant.getY(), feetY) + .35, plant.getZ() + .5);
     }
 
     Result update(TaskRunner.Task work, int count, Vec3d position, Box body, int tick, boolean safe) {

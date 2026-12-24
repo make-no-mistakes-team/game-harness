@@ -64,6 +64,8 @@ final class MiningHandTest {
         for (int i = 3; i < 8; i++) pack.setStack(i, new ItemStack(Items.OAK_LOG));
         assertEquals(2, choose(8, Blocks.DIRT, false));
         assertEquals(0, choose(0, Blocks.DIRT, true), "do not reset a swing");
+        assertTrue(pack.getStack(choose(0, Blocks.DIRT, false)).isEmpty()
+            || choose(0, Blocks.DIRT, false) == 2, "put away crafting table before digging dirt");
         assertEquals(8, choose(2, Blocks.STONE, false));
     }
 

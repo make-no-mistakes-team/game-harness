@@ -4562,12 +4562,22 @@ final class TaskRunner {
                 statusText = "collecting a log under the trunk";
                 return true;
             }
-            Vec3d view = raised ? aim : pickup.watchFall(tick, player.getY());
+            Vec3d view = raised ? Vec3d.ofBottomCenter(BlockPos.ofFloored(aim)).add(0, .25, 0)
+                : pickup.watchFall(tick, player.getY());
             if (view != null) {
                 route.clear();
-                motor.lookAtPoint(view, Motor.LookMode.NORMAL);
+                // If we still need more logs on this same trunk, look calmly toward
+                // the next log instead of staring down at the stump. Never track a
+                // falling item through mid-air.
+                var next = pickup.plant.up();
+                Vec3d calmView = !raised && woodTask() && perception.observedLogs().contains(next)
+                    && TrunkAccess.atSite(next, requestedGrove())
+                    && !haveWood(player, GuiHands.countLogs(player) + 1)
+                    ? motor.findAimPoint(next) : null;
+                Vec3d targetView = calmView != null ? calmView : view;
+                motor.lookAtPoint(targetView, Motor.LookMode.NORMAL);
                 perception.inspectChannelPoint(view);
-                statusText = "watching for the log to land";
+                statusText = "waiting for the log to settle";
                 return true;
             }
         }
@@ -4593,8 +4603,11 @@ final class TaskRunner {
                 route.clear();
             }
         }
-        motor.lookAtPoint(aim.add(0, .15, 0), Motor.LookMode.NORMAL);
-        perception.inspectChannelPoint(aim);
+        Vec3d settledAim = pickup.landed()
+            ? aim.add(0, .15, 0)
+            : Vec3d.ofBottomCenter(BlockPos.ofFloored(aim)).add(0, .25, 0);
+        motor.lookAtPoint(settledAim, Motor.LookMode.NORMAL);
+        perception.inspectChannelPoint(settledAim);
         statusText = pickup.timber ? "checking footing near the log" : "checking footing near harvested food";
         return true;
     }
@@ -10229,7 +10242,7 @@ final class TaskRunner {
             var st = navigateToward(player, Pathfinder.Goal.near(at, .6),
                 Pathfinder.Options.surface(scaffoldCount(player), false), lastTick);
             if (st == RouteExecutor.Status.STUCK || st == RouteExecutor.Status.COMPLETE)
-                motor.lookAtPoint(spot, Motor.LookMode.NORMAL);
+                motor.lookAtPoint(Vec3d.ofBottomCenter(at).add(0, .25, 0), Motor.LookMode.NORMAL);
         }
         return true;
     }

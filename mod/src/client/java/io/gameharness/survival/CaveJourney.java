@@ -314,4 +314,36 @@ final class CaveJourney {
         for (var blocked : rejected) if (blocked.getSquaredDistance(pos) <= 4) return false;
         return safe.test(pos);
     }
+
+    /** When mining is paused beside a flood breach, walk back to witnessed dry
+     * footing clear of the breach instead of aborting the journey in one tick. */
+    boolean retreatDry(BlockPos feet, Perception terrain, Predicate<BlockPos> safe, Predicate<BlockPos> stillWet) {
+        if (terrain == null || survey) return false;
+        double heading = distance.hasBearing() ? distance.bearing() : 0;
+        double best = Double.NEGATIVE_INFINITY;
+        BlockPos choice = null;
+        for (int range = 5; range <= 12; range++) {
+            for (int step = 0; step < 16; step++) {
+                double angle = heading + step * Math.PI / 8;
+                var column = feet.add((int) Math.round(range * Math.cos(angle)), 0,
+                    (int) Math.round(range * Math.sin(angle)));
+                for (int y = -3; y <= 3; y++) {
+                    var stand = column.up(y);
+                    if (feet.getSquaredDistance(stand) < 16 || !LavaSurvey.tread(terrain, stand)
+                            || !usable(stand, safe) || stillWet.test(stand)) continue;
+                    double turn = Math.abs(Math.atan2(Math.sin(angle - heading), Math.cos(angle - heading)));
+                    double score = -range - 0.5 * turn - Math.abs(y) * 0.75;
+                    if (score > best) {
+                        best = score;
+                        choice = stand;
+                    }
+                }
+            }
+        }
+        if (choice == null) return false;
+        legTicks = stalled = 0;
+        target = choice;
+        excavating = false;
+        return true;
+    }
 }

@@ -199,4 +199,23 @@ final class CaveJourneyTest {
         for (int i = 0; i < 50; i++) trip.stalled(i % 2 == 0 ? FEET : FEET.east(), 1);
         assertTrue(trip.stalled(FEET, 1));
     }
+
+    @Test void floodNearFeetWalksBackToDryTunnelInsteadOfStoppingInOneTick() {
+        VanillaTags.load();
+        var sight = new Perception(null, false);
+        trip.admit(seek("underground:another iron seam", FEET.east(30)), START, true);
+        trip.observe(START, "plains", 0, 1);
+        for (int x = 1; x <= 7; x++) {
+            var dry = FEET.west(x);
+            sight.recordObserved(dry, Blocks.AIR.getDefaultState(), false);
+            sight.recordObserved(dry.up(), Blocks.AIR.getDefaultState(), false);
+            sight.recordObserved(dry.down(), Blocks.STONE.getDefaultState(), false);
+        }
+        trip.plan(FEET, List.of(), p -> p, p -> true, false, sight);
+        assertFalse(trip.hasLeg(), "forward search alone ignores the dry tunnel behind");
+        assertTrue(trip.retreatDry(FEET, sight, p -> true, p -> p.getX() > FEET.getX() - 5));
+        assertTrue(trip.hasLeg());
+        assertFalse(trip.excavating());
+        assertEquals(FEET.west(5), trip.target());
+    }
 }

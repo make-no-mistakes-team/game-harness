@@ -7025,6 +7025,11 @@ final class TaskRunner {
             caveJourney.plan(feet, perception.observedCaveSights(), pos -> caves.observedTread(perception, pos),
                 pos -> LavaSearch.safeColumn(perception, pos) && !behindRetreat(feet, pos),
                 !caveJourney.exhausted() && hasAnyPickaxe(player) && !reflexes.flood.near(feet), perception);
+            if (!caveJourney.hasLeg() && reflexes.flood.near(feet) && !player.isTouchingWater()) {
+                caveJourney.retreatDry(feet, perception,
+                    pos -> LavaSearch.safeColumn(perception, pos) && !behindRetreat(feet, pos),
+                    reflexes.flood::near);
+            }
             if (tracer != null && caveJourney.hasLeg()) tracer.event("cave_leg", "from", feet.toShortString(),
                 "target", caveJourney.target().toShortString(), "cut", caveJourney.excavating());
             if (!caveJourney.hasLeg()) {

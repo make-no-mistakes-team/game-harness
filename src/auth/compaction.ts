@@ -228,8 +228,7 @@ async function dispatchCompaction(
         const headers = new Headers(init?.headers);
         const text = requestBodyText(init);
         const url = input instanceof Request ? input.url : input.toString();
-        if (text && Buffer.byteLength(text) > limit) result.refusal = "capacity";
-        else if (!text || url !== resolveCodexResponsesUrl(model.baseUrl) || init?.method !== "POST" ||
+        if (!text || url !== resolveCodexResponsesUrl(model.baseUrl) || init?.method !== "POST" ||
             headers.get(OPENAI_HEADERS.ACCOUNT_ID) !== accountId || !validPayload(session, snapshot, JSON.parse(text), true) ||
             original !== fingerprint(snapshot)) result.refusal = "invalid_history";
         if (result.refusal) throw new Error("Compaction request failed preflight");

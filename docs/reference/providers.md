@@ -118,9 +118,10 @@ it. The [strategist](../../src/strategist/conversation.ts) keeps complete
 exchanges in memory for the current visit. A plan enters the conversation
 only after the player accepts it. Later observations show what succeeded.
 
-The working budget starts at 96,000 tokens or the smaller available input
-limit. As it fills, the same provider can [compact](../../src/auth/compaction.ts)
-the history in the background. Later exchanges stay in order. If the result
+The strategist uses the full input budget available to the account and
+model after reserving space for the reply and request overhead. As the
+history grows, the provider can [compact](../../src/auth/compaction.ts)
+it in the background. Later exchanges stay in order. If the result
 is late or unusable, the strategist carries forward recent decisions and
 notes instead. A death or dimension change also starts a new conversation
 with fresh observations. Closing the run discards its conversation.

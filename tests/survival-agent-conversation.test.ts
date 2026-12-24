@@ -136,12 +136,22 @@ test("an unsupported adapter is local, a real access refusal reaches the run own
   expect(d.scheduler.status().suspended).toBe(true);
 });
 
+test("a visit retains accepted work past 96k until the session input limit", () => {
+  const c = new Conversation(player,"instructions");
+  const first = feed(c,1," oak".repeat(100_000));
+  const next = c.prepare(basis(2),"check inventory",tools);
+  expect(next.estimated).toBeGreaterThan(96_000);
+  expect(next.context.messages[1]).toBe(first.message);
+  expect(next.context.messages[2]).toMatchObject({role:"toolResult",toolCallId:first.call.id});
+  expect(c.prepare(basis(3)," oak".repeat(40_000),tools).handoff).toBe("budget");
+});
+
 test("the ordinary span leaves room for several foreground revisions during a slow compaction", async () => {
   const b = background();
   const c = new Conversation(player,"instructions",undefined,b.scheduler);
-  expect(c.budget).toBe(96_000);
+  expect(c.budget).toBe(128_000);
   let tick=1;
-  while (!b.scheduler.status().attempts && tick<14) feed(c,tick++," oak".repeat(7300));
+  while (!b.scheduler.status().attempts && tick<20) feed(c,tick++," oak".repeat(7300));
   expect(b.scheduler.status().attempts).toBe(1);
   const signal = await b.started.promise;
   const first = feed(c,tick++," oak".repeat(7300));

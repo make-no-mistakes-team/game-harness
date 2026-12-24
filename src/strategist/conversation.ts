@@ -36,10 +36,10 @@ export class Conversation {
   private readonly ceiling: number;
   private previousTokens = 0;
   private growth = 8_000;
-  constructor(private session: SelectedAccountInferenceSession, private instructions: string, initialBudget = 96_000,
+  constructor(private session: SelectedAccountInferenceSession, private instructions: string, initialBudget?: number,
               private maintenance?: ContextMaintenance) {
     this.ceiling = conversationLimits(session).inputCeiling;
-    this.workingBudget = Math.min(this.ceiling, initialBudget);
+    this.workingBudget = Math.min(this.ceiling, initialBudget ?? this.ceiling);
   }
 
   private reopen(reason: string) {

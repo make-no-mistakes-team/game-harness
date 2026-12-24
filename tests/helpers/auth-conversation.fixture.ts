@@ -5,6 +5,7 @@ import type { Context, Tool } from "@oh-my-pi/pi-ai";
 import { AuthStorage } from "@oh-my-pi/pi-ai/auth-storage";
 import { requestBodyText } from "@oh-my-pi/pi-ai/utils/request-body";
 import { isBunTestRuntime } from "@oh-my-pi/pi-utils";
+import { Conversation } from "../../src/strategist/conversation.ts";
 import { AuthManager } from "../../src/auth/manager.ts";
 import { CODEX_WIRE_VERSION } from "../../src/auth/catalog.ts";
 import { conversationLimits, inferConversation, measureConversation } from "../../src/auth/conversation.ts";
@@ -287,6 +288,18 @@ if (Bun.env.EXPECT_DEBUG === "1") {
     const observe = (input: Context): Context => ({ ...input, messages: [...input.messages, {
       role: "user", timestamp: Date.now(), content: "new evidence",
     }] });
+    // A long history can exceed the numeric token ceiling in bytes while fitting in tokens.
+    const longText = " oak".repeat(180_000);
+    const conversation = new Conversation(session, "Offline provider proof");
+    assert.equal(conversation.budget, limits.inputCeiling);
+    const at = { tick: 1, life: 1, dimension: "minecraft:overworld" };
+    const turn = conversation.prepare(at, longText, tools);
+    assert.ok(Buffer.byteLength(longText) > limits.inputCeiling);
+    assert.ok(turn.estimated > 96_000 && turn.estimated < limits.inputCeiling);
+    const longSnapshot = await exchange(turn.context, "extended");
+    next = () => sse(compaction);
+    assert.equal((await compactConversation(session, longSnapshot, { signal })).refusal, undefined);
+
     const snapshot = await exchange(context, "snapshot");
     const gate = Promise.withResolvers<ReadableStreamDefaultController<Uint8Array>>();
     next = () => new Response(new ReadableStream({ start(c) { gate.resolve(c); } }));

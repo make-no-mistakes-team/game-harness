@@ -46,8 +46,8 @@ export function conversationLimits(session: Session): ContextLimits {
   };
 }
 
-/** Soft estimate including schemas, framing and retained native reasoning.
- * The hard check also bounds the actual (decompressed) wire bytes. */
+/** Estimate input tokens including schemas, framing and retained native reasoning.
+ * The serialized request size in bytes is not a token count. */
 export function measureConversation(context: Context, session?: Session): number {
   const tokenizer = new Tokenizer(session?.model);
   const count = (value: unknown) => tokenizer.countTokens(JSON.stringify(value), "strict");
@@ -97,12 +97,11 @@ export async function inferConversation(
   const observer = new AbortController();
   const observed = AbortSignal.any([signal, observer.signal]);
   let proof: Promise<NativeResponse> | undefined;
-  let refused: "capacity" | "invalid_history" | undefined;
+  let refused: "invalid_history" | undefined;
   const inspectFetch: NonNullable<SimpleStreamOptions["fetch"]> = async (input, init) => {
     const text = requestBodyText(init);
     const url = input instanceof Request ? input.url : input.toString();
-    if (text && Buffer.byteLength(text) > limits.inputCeiling) refused = "capacity";
-    else if (!text || url !== resolveCodexResponsesUrl(model.baseUrl) || init?.method !== "POST" ||
+    if (!text || url !== resolveCodexResponsesUrl(model.baseUrl) || init?.method !== "POST" ||
         new Headers(init.headers).get("version") !== CODEX_WIRE_VERSION ||
         !validPayload(session, context, JSON.parse(text))) refused = "invalid_history";
     if (refused) throw new Error("Provider request failed preflight");

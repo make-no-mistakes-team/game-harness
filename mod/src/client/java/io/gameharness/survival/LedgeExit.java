@@ -191,6 +191,13 @@ final class LedgeExit {
         return lip;
     }
 
+    static boolean hasWalkableExit(BlockPos feet, Probe probe) {
+        for (Direction side : Direction.Type.HORIZONTAL) {
+            if (walkable(feet.offset(side), probe)) return true;
+        }
+        return false;
+    }
+
     private static boolean walkable(BlockPos neighbor, Probe probe) {
         return tread(neighbor, probe) || tread(neighbor.up(), probe)
             || probe.at(neighbor.up()) == Cell.OPEN && tread(neighbor.down(), probe);
@@ -236,6 +243,50 @@ final class LedgeExit {
         int dx = target.getX() - tread.getX(), dz = target.getZ() - tread.getZ();
         int steps = Math.max(Math.abs(dx), Math.abs(dz));
         return steps > 0 && steps <= 3 && target.equals(landing(tread, dx, dz, steps, health, probe));
+    }
+
+    /** When confined on a tree canopy with no 1-3 block step, allow a witnessed 4-5 block drop onto solid ground when healthy. */
+    static BlockPos canopyGroundDrop(BlockPos feet, double heading, float health, Probe probe, Predicate<BlockPos> visited) {
+        if (health < 18) return null;
+        double bestScore = Double.NEGATIVE_INFINITY;
+        BlockPos best = null;
+        double forwardX = Math.cos(heading), forwardZ = Math.sin(heading);
+        for (int dx = -2; dx <= 2; dx++) {
+            for (int dz = -2; dz <= 2; dz++) {
+                int steps = Math.max(Math.abs(dx), Math.abs(dz));
+                if (steps == 0) continue;
+                BlockPos landing = canopyLanding(feet, dx, dz, steps, health, probe);
+                if (landing == null || visited.test(landing)) continue;
+                double distance = Math.hypot(dx, dz);
+                double score = -2 * distance - 6 * (feet.getY() - landing.getY())
+                    + 2 * (dx * forwardX + dz * forwardZ) / distance;
+                if (score > bestScore) {
+                    bestScore = score;
+                    best = landing;
+                }
+            }
+        }
+        return best;
+    }
+
+    static boolean validCanopyDrop(BlockPos tread, BlockPos target, float health, Probe probe) {
+        int dx = target.getX() - tread.getX(), dz = target.getZ() - tread.getZ();
+        int steps = Math.max(Math.abs(dx), Math.abs(dz));
+        return steps > 0 && steps <= 2 && target.equals(canopyLanding(tread, dx, dz, steps, health, probe));
+    }
+
+    private static BlockPos canopyLanding(BlockPos feet, int dx, int dz, int steps, float health, Probe probe) {
+        if (health < 18) return null;
+        BlockPos edge = feet.add(dx, 0, dz);
+        if (probe.at(edge) != Cell.OPEN || probe.at(edge.up()) != Cell.OPEN
+                || !clearApproach(feet, dx, dz, steps, probe)) return null;
+        for (int drop = 0; drop <= 5; drop++) {
+            BlockPos floor = edge.down(drop + 1);
+            Cell cell = probe.at(floor);
+            if (cell == Cell.OPEN) continue;
+            return drop >= 4 && cell == Cell.GROUND ? floor.up() : null;
+        }
+        return null;
     }
 
     private static BlockPos landing(BlockPos feet, int dx, int dz, int steps, float health, Probe probe) {

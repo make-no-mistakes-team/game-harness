@@ -237,6 +237,8 @@ public final class AgentClient implements ClientModInitializer {
         // 2. Check goal victory!
         boolean arriving = arrival.active(tick);
         if (!arriving && hasAchievedGoal(player)) {
+            // Settle a just-finished craft receipt before exporting the final plan snapshot.
+            tasks.settleAchievedGoal(player, (int) tick);
             // A transfer can end the attempt before the next periodic state.
             if (strategist != null) publishStrategy(client);
             publishProgress(client, "goal reached: " + goal, true, "playing");

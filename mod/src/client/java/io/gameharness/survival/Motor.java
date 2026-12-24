@@ -586,7 +586,7 @@ final class Motor {
     }
 
     static float gradePitch(double rise) {
-        return (float) (7.5 - (rise > 0 ? 5.2 : 6.6) * Math.clamp(rise, -3, 3));
+        return (float) (8.5 - (rise > 0 ? 3.8 : 4.2) * Math.clamp(rise, -2.5, 2.5));
     }
 
     private void setAim(float yaw, float pitch, LookMode mode, boolean travel) {
@@ -754,6 +754,15 @@ final class Motor {
 
     void moveToLanding(BlockPos destination, boolean steerLook) {
         moveToward(Vec3d.ofBottomCenter(destination), false, false, false, steerLook);
+        var player = client.player;
+        if (player != null && (player.getHealth() > 10 || player.getY() - destination.getY() <= 3)) {
+            landing = destination;
+        }
+    }
+
+    /** Continuous downhill/slope steering that keeps multi-step lookahead while authorizing this witnessed landing. */
+    void followSlope(Vec3d target, BlockPos destination, boolean sprint, boolean steerLook) {
+        moveToward(target, sprint, false, false, steerLook);
         var player = client.player;
         if (player != null && (player.getHealth() > 10 || player.getY() - destination.getY() <= 3)) {
             landing = destination;

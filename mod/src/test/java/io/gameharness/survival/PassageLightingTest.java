@@ -785,4 +785,17 @@ final class PassageLightingTest {
         pack.setStack(15, new ItemStack(Items.IRON_PICKAXE));
         assertFalse(PassageLighting.needsSpare(dig, -32, pack, List.of(), 3));
     }
+
+    @Test void queuedIronCraftReservesSmeltingFuelAgainstAutoCharcoal() {
+        var dig = order(TaskKind.DIG_DOWN, "staircase", 16);
+        var ironPick = List.of(order(TaskKind.MINE_ORE, "iron", 3), order(TaskKind.CRAFT, "iron_pickaxe", 1));
+        // 2 logs + 2 planks + 3 sticks: burning 1 log + 1 plank leaves only 1 log + 1 plank (=5 wood)
+        // which cannot pay for handle (2 planks -> 4 sticks) + return/repair (3) + iron smelt (2).
+        var tight = kit(2, 2, 3);
+        assertEquals(1, supply(tight).charcoal(dig, 48, List.of()), "without iron craft, 1 charcoal is affordable");
+        assertEquals(0, supply(tight).charcoal(dig, 48, ironPick), "queued iron_pickaxe reserves its smelting fuel");
+        // If ingots are already smelted, no extra smelting fuel is reserved.
+        tight.setStack(7, new ItemStack(Items.IRON_INGOT, 3));
+        assertEquals(1, supply(tight).charcoal(dig, 48, ironPick));
+    }
 }

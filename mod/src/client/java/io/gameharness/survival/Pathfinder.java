@@ -450,11 +450,11 @@ final class Pathfinder {
         }
 
         if (doorway) return;
-        // 2. Diagonal moves (only when passable without digging, checking both corners so movement is smooth & 360-deg!)
+        // 2. Diagonal moves (flat, step-up, and gentle slope drop when both inside shoulders are safe)
         for (int[] d : DIAGONALS) {
             int nx = x + d[0];
             int nz = z + d[1];
-            tryDiagonal(p, from, nx, y, nz, inWater, opts.observedTravel(), out);
+            tryDiagonal(p, from, nx, y, nz, inWater, opts, out);
         }
 
         // 3. Pillar up (+1 Y in place) when allowed
@@ -602,9 +602,10 @@ final class Pathfinder {
                     // Landed on solid at ly; feet are at ly + 1!
                     int landY = ly + 1;
                     if (landY < y) {
-                        double fallPenalty = opts.observedTravel() && y - landY >= 3 ? 14 : 0;
+                        int dropDist = y - landY;
+                        double fallPenalty = opts.observedTravel() ? (dropDist >= 3 ? 14 : dropDist == 2 ? 8 : 0) : 0;
                         out.add(new Step(from, new BlockPos(nx, landY, nz), MoveKind.DROP, List.of(), List.of(),
-                            6.5 + (y - landY) * 2.2 + fallPenalty));
+                            6.5 + dropDist * 2.2 + fallPenalty));
                         return;
                     }
                     // Flat ground (landY == y): fall through to allow STAIR_DOWN excavation!
@@ -692,22 +693,58 @@ final class Pathfinder {
         out.add(new Step(from, new BlockPos(nx, ny, nz), MoveKind.STAIR_DOWN, breaks, List.of(), 7.5 + digCost + turnPenalty));
     }
 
+    private static boolean safeDiagonalShoulder(Perception p, int sx, int y, int sz, int landY, boolean ascending) {
+        if (!columnClear(p, sx, y, sz)) return false;
+        if (ascending && !dry(p.getObserved(sx, y + 2, sz))) return false;
+        // Support must be witnessed dry solid within at most a 1-block slope below min(y, landY) — never a cliff or fluid.
+        int maxDown = Math.max(1, y - landY + 1);
+        for (int d = 1; d <= maxDown; d++) {
+            BlockState st = p.getObserved(sx, y - d, sz);
+            if (st == null || Perception.isHazardBlock(st) || !st.getFluidState().isEmpty()) return false;
+            if (Perception.isSolidSupport(st)) {
+                return !isAdjacentToOpenLavaDrop(p, sx, y - d + 1, sz);
+            }
+            if (!dry(st)) return false;
+        }
+        return false;
+    }
+
     private static void tryDiagonal(Perception p, BlockPos from, int nx, int y, int nz,
-                                    boolean inWater, boolean travel, List<Step> out) {
+                                    boolean inWater, Options opts, List<Step> out) {
         if (inWater) return;
         int x = from.getX(), z = from.getZ();
-        // Both shoulders sweep through the inside corners. Air alone isn't a safe shoulder by a ravine.
-        if (!columnClear(p, nx, y, z) || !columnClear(p, x, y, nz)
-                || !Perception.isSolidSupport(p.getObserved(nx, y - 1, z))
-                || !Perception.isSolidSupport(p.getObserved(x, y - 1, nz))) return;
         if (columnClear(p, nx, y, nz) && Perception.isSolidSupport(p.getObserved(nx, y - 1, nz))) {
+            if (!safeDiagonalShoulder(p, nx, y, z, y, false)
+                    || !safeDiagonalShoulder(p, x, y, nz, y, false)) return;
             double cost = 4.2 * Math.sqrt(2) + (isAdjacentToOpenLavaDrop(p, nx, y, nz) ? 36 : 0);
             out.add(new Step(from, new BlockPos(nx, y, nz), MoveKind.DIAGONAL, List.of(), List.of(), cost));
-        } else if (travel && Perception.isSolidSupport(p.getObserved(nx, y, nz))
+        } else if (opts.observedTravel() && Perception.isSolidSupport(p.getObserved(nx, y, nz))
                 && columnClear(p, nx, y + 1, nz) && dry(p.getObserved(x, y + 2, z))
-                && dry(p.getObserved(nx, y + 2, z)) && dry(p.getObserved(x, y + 2, nz))
+                && safeDiagonalShoulder(p, nx, y, z, y + 1, true)
+                && safeDiagonalShoulder(p, x, y, nz, y + 1, true)
                 && !isAdjacentToOpenLavaDrop(p, nx, y + 1, nz)) {
             out.add(new Step(from, new BlockPos(nx, y + 1, nz), MoveKind.STEP_UP, List.of(), List.of(), 9.5));
+        } else if (columnClear(p, nx, y, nz)) {
+            // Natural hillside diagonal descent (1-2 blocks) when both shoulders are safe dry slope treads.
+            int limit = Math.min(2, opts.maxDrop);
+            for (int drop = 1; drop <= limit; drop++) {
+                int ly = y - drop;
+                BlockState at = p.getObserved(nx, ly, nz);
+                if (at == null || Perception.isHazardBlock(at) || !at.getFluidState().isEmpty()) return;
+                if (Perception.isSolidSupport(at)) return; // already handled above when ly == y - 1
+                if (!dry(at)) return;
+                BlockState floor = p.getObserved(nx, ly - 1, nz);
+                if (floor == null || Perception.isHazardBlock(floor) || !floor.getFluidState().isEmpty()) return;
+                if (Perception.isSolidSupport(floor)) {
+                    if (!safeDiagonalShoulder(p, nx, y, z, ly, false)
+                            || !safeDiagonalShoulder(p, x, y, nz, ly, false)
+                            || isAdjacentToOpenLavaDrop(p, nx, ly, nz)) return;
+                    double dropPenalty = opts.observedTravel() && drop >= 2 ? 8 : 0;
+                    out.add(new Step(from, new BlockPos(nx, ly, nz), MoveKind.DROP, List.of(), List.of(),
+                        7.6 + drop * 2.1 + dropPenalty));
+                    return;
+                }
+            }
         }
     }
 
@@ -850,7 +887,9 @@ final class Pathfinder {
         if (opts.observedTravel()) {
             if (falling || !travelObstacle(st, player)) return -1.0;
             double ticks = Math.ceil(30 * st.getHardness(null, BlockPos.ORIGIN) / bestHotbarSpeed(player, st));
-            return 5 + Math.max(2, ticks);
+            // Clearing blocking leaves/snow stays cheap; prefer walking along open slopes over punching sand/dirt.
+            boolean foliage = st.getBlock() instanceof LeavesBlock || st.isOf(Blocks.SNOW) || st.isOf(Blocks.SNOW_BLOCK);
+            return (foliage ? 5 : 35) + Math.max(2, ticks);
         }
         // Strongly avoid undermining falling sand/gravel directly overhead when climbing out or cutting passages.
         double gravelPenalty = falling ? (player != null && y >= player.getBlockY() ? 90.0 : 20.0) : 0.0;

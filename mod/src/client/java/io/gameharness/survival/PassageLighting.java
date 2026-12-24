@@ -244,7 +244,7 @@ final class PassageLighting {
      * furnace, a future pickup, or tools and offhand stacks as fuel. */
     static final class Supply {
         private static final FurnaceBatch COLD = new FurnaceBatch(0, 0, 0, 0, 0, 200);
-        private int logs, planks, sticks, coal, minedCoal, stone;
+        private int logs, planks, sticks, coal, minedCoal, stone, ironIngots, goldIngots;
         private int logStacks, plankStacks;
         private boolean furnace, table;
         private int picks;
@@ -256,6 +256,8 @@ final class PassageLighting {
                 int count = stack.getCount();
                 if (stack.isOf(Items.FURNACE)) furnace = true;
                 else if (stack.isOf(Items.CRAFTING_TABLE)) table = true;
+                else if (stack.isOf(Items.IRON_INGOT)) ironIngots += count;
+                else if (stack.isOf(Items.GOLD_INGOT)) goldIngots += count;
                 else if (stack.isOf(Items.COBBLESTONE) || stack.isOf(Items.COBBLED_DEEPSLATE)
                         || stack.isOf(Items.BLACKSTONE)) stone += count;
                 else if (TaskRunner.pickaxeTier(stack.getItem()) >= 2 && stack.getMaxDamage() - stack.getDamage() > 8) picks++;
@@ -362,6 +364,8 @@ final class PassageLighting {
             int wood = (logs - charcoal) * 4 + planks - burn;
             int handles = batches + 2; // Keep a replacement pick feasible.
             int fuel = coal + charcoal - batches;
+            int iron = ironIngots;
+            int gold = goldIngots;
             // If the fire leaves no planks, the fuel helper cuts another
             // log before cooking. Only promise a compatible stack once.
             int stack = planks == burn && logStacks == 1 && logs > charcoal ? 4
@@ -385,10 +389,35 @@ final class PassageLighting {
                     wood -= cost;
                     stack = Math.max(0, stack - cost);
                     if (recipe.needsTable && !table) reserve = Math.max(reserve, 4);
+                    // Queued metal crafts auto-smelt missing ingots locally; protect their smelting fuel too.
+                    int smeltNeed = 0;
+                    int ironNeed = TaskPolicy.ingredientCount(recipe.rows, 'i') * times;
+                    if (ironNeed > 0) {
+                        smeltNeed += Math.max(0, ironNeed - iron);
+                        iron = Math.max(0, iron - ironNeed);
+                    }
+                    int goldNeed = TaskPolicy.ingredientCount(recipe.rows, 'g') * times;
+                    if (goldNeed > 0) {
+                        smeltNeed += Math.max(0, goldNeed - gold);
+                        gold = Math.max(0, gold - goldNeed);
+                    }
+                    if (smeltNeed > 0) {
+                        int units = Math.min(fuel, Math.ceilDiv(smeltNeed, 8));
+                        fuel -= units;
+                        int missing = smeltNeed - units * 8;
+                        if (missing > 0) {
+                            var load = COLD.plan(missing, missing, stack, FurnaceBatch.PLANK_TICKS);
+                            int smeltCost = load != null && load.input() == missing ? load.fuel() : missing;
+                            stack = Math.max(0, stack - smeltCost);
+                            wood -= smeltCost;
+                        }
+                    }
                 }
                 if (next.kind() != TaskKind.SMELT) continue;
                 String item = FoodRecovery.target(next);
                 if (item.equals("charcoal") || TrunkAccess.exact(item)) return false;
+                if ("iron_ingot".equals(item) || "raw_iron".equals(item)) iron += count;
+                else if ("gold_ingot".equals(item) || "raw_gold".equals(item)) gold += count;
                 int units = Math.min(fuel, Math.ceilDiv(count, 8));
                 fuel -= units;
                 int missing = count - units * 8;

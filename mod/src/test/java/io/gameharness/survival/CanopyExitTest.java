@@ -74,4 +74,58 @@ final class CanopyExitTest {
             assertNull(exit.next(feet, 0, i, 20, view, p -> true));
         }
     }
+
+    @Test void giantTwoByTwoTrunkCanSpiralDescendSafelyToLowerCanopyOrGround() {
+        VanillaTags.load();
+        var sight = new Perception(null, false);
+        // 2x2 giant jungle trunk from y=70 to y=85 surrounded by air, standing on top at (0, 86, 0).
+        for (int y = 69; y <= 85; y++) {
+            for (int x = -1; x <= 2; x++) {
+                for (int z = -1; z <= 2; z++) {
+                    boolean trunk = x >= 0 && x <= 1 && z >= 0 && z <= 1 && y >= 70;
+                    boolean ground = y == 69;
+                    var state = ground ? net.minecraft.block.Blocks.GRASS_BLOCK.getDefaultState()
+                        : trunk ? net.minecraft.block.Blocks.JUNGLE_LOG.getDefaultState()
+                        : net.minecraft.block.Blocks.AIR.getDefaultState();
+                    sight.recordObserved(new BlockPos(x, y, z), state, false);
+                }
+            }
+        }
+        for (int x = -1; x <= 2; x++) for (int z = -1; z <= 2; z++) {
+            for (int y = 86; y <= 88; y++) {
+                sight.recordObserved(new BlockPos(x, y, z), net.minecraft.block.Blocks.AIR.getDefaultState(), false);
+            }
+        }
+        var plan = new Pathfinder().search(sight, null, new BlockPos(0, 86, 0),
+            Pathfinder.Goal.reachY(76), Pathfinder.Options.mining(0, true, true));
+        assertTrue(plan.complete(), "should plan a safe spiral descent down a 2x2 giant jungle trunk");
+        assertTrue(plan.bestNode().getY() <= 76);
+        assertTrue(plan.steps().stream().allMatch(s -> s.from().getY() - s.to().getY() <= 3));
+    }
+
+    @Test void confinedCanopyAllowsFourOrFiveBlockDropOntoWitnessedGroundWhenHealthy() {
+        var c = new CanopyExit();
+        var map = new HashMap<BlockPos, LedgeExit.Cell>();
+        // 2-block leaf canopy at y=75 over solid grass 5 blocks below (y=70, floor at y=69).
+        BlockPos perch = new BlockPos(0, 75, 0);
+        for (var p : java.util.List.of(perch, perch.west())) {
+            map.put(p.down(), LEAF);
+            map.put(p, OPEN);
+            map.put(p.up(), OPEN);
+        }
+        // Clear air column to the east down to grass floor at y=69 (landing at y=70, drop=5).
+        for (int dy = 1; dy >= -5; dy--) map.put(perch.east().up(dy), OPEN);
+        map.put(perch.east().down(6), GROUND);
+        LedgeExit.Probe probe = p -> map.getOrDefault(p, BLOCKED);
+        for (int t = 1; t <= 27; t++) assertNull(c.next(t % 2 == 0 ? perch.west() : perch, 0, t, 20, probe, p -> false));
+        // Hurt player must NOT jump 5 blocks.
+        assertNull(c.next(perch, 0, 28, 14, probe, p -> false));
+        // Healthy player steps cleanly onto witnessed solid grass 5 blocks below.
+        var step = c.next(perch, 0, 29, 20, probe, p -> false);
+        assertEquals(new CanopyExit.Move(STEP, perch.east().down(5)), step);
+        // A 6-block drop is still refused even at full health.
+        map.put(perch.east().down(6), OPEN);
+        map.put(perch.east().down(7), GROUND);
+        assertNull(LedgeExit.canopyGroundDrop(perch, 0, 20, probe, p -> false));
+    }
 }

@@ -42,6 +42,11 @@ final class TrunkAccess {
         return a.getX() == b.getX() && a.getZ() == b.getZ() && Math.abs(a.getY() - b.getY()) <= 8;
     }
 
+    private static boolean sameCluster(BlockPos a, BlockPos b) {
+        return Math.abs(a.getX() - b.getX()) <= 1 && Math.abs(a.getZ() - b.getZ()) <= 1
+            && Math.abs(a.getY() - b.getY()) <= 8;
+    }
+
     static boolean beside(BlockPos feet, BlockPos log) {
         // A log resting one block below the feet is outside the pickup box.
         // Conversely a fifth block overhead can be taken from its bottom face.
@@ -94,7 +99,11 @@ final class TrunkAccess {
     boolean permits(BlockPos log, BlockPos feet, boolean direct, int tick) {
         int tried = 0;
         for (Failure f : failures) {
-            if (tick - f.tick >= 600 || !sameTrunk(f.log, log)) continue;
+            if (tick - f.tick >= 600) continue;
+            // Across-the-gap failures on a 2x2 giant trunk apply to all four adjacent columns.
+            boolean match = (direct && f.direct && !beside(f.feet, f.log))
+                ? sameCluster(f.log, log) : sameTrunk(f.log, log);
+            if (!match) continue;
             // A clear ray can settle a failed walk. A failed strike from
             // these same feet still needs another stance or a changed face.
             if (direct && !f.direct) continue;

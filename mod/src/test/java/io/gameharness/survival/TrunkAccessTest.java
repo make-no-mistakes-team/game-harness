@@ -155,4 +155,54 @@ final class TrunkAccessTest {
         assertNull(timber.nearby(List.of(LOG), LOG.west(2), LOG.east(7), null, 71, false,
             p -> true, p -> true, p -> true));
     }
+
+    @Test void lowCrownLeavesBesideTrunkCanBeClearedDuringCloseWalk() {
+        var sight = new Perception(null, false);
+        var feet = LOG.south(3);
+        for (int dx = -2; dx <= 2; dx++) {
+            for (int dz = -1; dz <= 4; dz++) {
+                var p = LOG.add(dx, 0, dz);
+                sight.recordObserved(p.down(), Blocks.GRASS_BLOCK.getDefaultState(), false);
+                sight.recordObserved(p, Blocks.AIR.getDefaultState(), false);
+                sight.recordObserved(p.up(), Blocks.AIR.getDefaultState(), false);
+            }
+        }
+        sight.recordObserved(LOG, Blocks.OAK_LOG.getDefaultState(), false);
+        sight.recordObserved(LOG.up(), Blocks.OAK_LOG.getDefaultState(), false);
+        // Low-crown leaves at head height around every adjacent cell of the trunk.
+        for (int dx = -1; dx <= 1; dx++) {
+            for (int dz = -1; dz <= 1; dz++) {
+                if (dx == 0 && dz == 0) continue;
+                sight.recordObserved(LOG.add(dx, 1, dz), Blocks.OAK_LEAVES.getDefaultState(), false);
+            }
+        }
+        var strictGoal = TrunkAccess.besideTrunk(feet, LOG, sight,
+            p -> Perception.isPassable(sight.getObserved(p)) && Perception.isPassable(sight.getObserved(p.up()))
+                && Perception.isSolidSupport(sight.getObserved(p.down())));
+        assertFalse(new Pathfinder().search(sight, null, feet, strictGoal, HarvestPickup.WALK).complete(),
+            "old walk without leaf clearing fails on low-crown trees");
+
+        var leafGoal = TrunkAccess.besideTrunk(feet, LOG, sight, p -> TaskRunner.dryTrunkPassage(sight, p));
+        var plan = new Pathfinder().search(sight, null, feet, leafGoal, TaskRunner.TRUNK_WALK);
+        assertTrue(plan.complete());
+        assertTrue(TrunkAccess.canCollect(plan.bestNode(), LOG, sight));
+
+        // Counterexample: flooded floor or lava beside the trunk stays rejected.
+        var wet = LOG.east();
+        sight.recordObserved(wet, Blocks.WATER.getDefaultState(), false);
+        assertFalse(TaskRunner.dryTrunkPassage(sight, wet));
+        sight.recordObserved(LOG.west().down(), Blocks.LAVA.getDefaultState(), false);
+        assertFalse(TaskRunner.dryTrunkPassage(sight, LOG.west()));
+    }
+
+    @Test void acrossTheGapFailureOnGiantTwoByTwoTrunkSuppressesAdjacentColumns() {
+        var feet = LOG.west(4); // across a 4-block canopy gap (!beside)
+        timber.failed(LOG, feet, true, 100);
+        // Adjacent columns of the same 2x2 giant trunk must also be suppressed from the same canopy perch.
+        assertFalse(timber.permits(LOG.east(), feet, true, 110));
+        assertFalse(timber.permits(LOG.south(), feet, true, 110));
+        assertFalse(timber.permits(LOG.east().south().up(), feet, true, 110));
+        // Once the player descends close enough to actually collect (closer to the trunk), it becomes permitted again.
+        assertTrue(timber.permits(LOG, LOG.west(), true, 120));
+    }
 }

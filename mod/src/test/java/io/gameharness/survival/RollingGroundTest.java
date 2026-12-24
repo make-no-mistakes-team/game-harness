@@ -96,4 +96,18 @@ final class RollingGroundTest {
         assertEquals(0, MathHelper.wrapDegrees(yaw + 90), 3);
         assertTrue(RouteExecutor.travelPitch(List.of(stride(start, start.east().down(3))), 0) >= 26);
     }
+
+    @Test void descendingHillsideKeepsPitchCalmWithoutFloorWhiplash() {
+        var steps = new ArrayList<Pathfinder.Step>();
+        var feet = new BlockPos(0, 108, 0);
+        for (int i = 0; i < 12; i++) {
+            var next = feet.add(1, -1, (i & 1) == 0 ? 1 : 0);
+            steps.add(stride(feet, next));
+            feet = next;
+        }
+        var trip = walk(steps, -45, 60, false);
+        assertTrue(trip.high <= 24, "downhill travel pitch must stay calm near human ~10-20 deg, got " + trip);
+        assertTrue(trip.high - trip.low <= 16, "downhill pitch must not bob violently per step, got " + trip);
+        assertTrue(trip.tilt < 40, "downhill total pitch travel must stay calm, got " + trip);
+    }
 }

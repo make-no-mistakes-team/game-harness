@@ -590,6 +590,9 @@ final class RouteExecutor {
         // stair or an exposed lip still needs the ordinary landing brake.
         boolean through = !nearLavaDrop && !cliff && step.kind() == Pathfinder.MoveKind.STEP_UP
             && riseLane(plan.steps(), stepIndex, player.getPos(), player.getYaw(), perception::getObserved, flood);
+        boolean smoothSlope = !nearLavaDrop && !cliff && !align && !player.isTouchingWater()
+            && slopeFlow(plan.steps(), stepIndex, perception, flood);
+        Vec3d slopeTarget = smoothSlope ? slopeLookahead(plan.steps(), stepIndex, perception, flood) : null;
         // Stay with the landing until contact. Continuing to press forward until the
         // center is underfoot carries a jumping player off a one-block-wide tread.
         if (!player.isOnGround() && !player.isTouchingWater()
@@ -597,7 +600,10 @@ final class RouteExecutor {
                     || step.kind() == Pathfinder.MoveKind.STAIR_DOWN)) {
             if (through) motor.followRoute(Vec3d.ofBottomCenter(plan.steps().get(stepIndex + 3).to()),
                 player.isSprinting(), false, false, false);
-            else motor.moveToward(flightTarget(step, player.getVelocity()), false, false, false, false);
+            else if (smoothSlope && slopeTarget != null) {
+                if (step.kind() == Pathfinder.MoveKind.DROP) motor.followSlope(slopeTarget, step.to(), false, false);
+                else motor.followRoute(slopeTarget, false, false, false, false);
+            } else motor.moveToward(flightTarget(step, player.getVelocity()), false, false, false, false);
             return Status.RUNNING;
         }
 
@@ -608,7 +614,8 @@ final class RouteExecutor {
             motor.moveToward(Vec3d.ofBottomCenter(step.from()), false, false, false, false);
             return Status.RUNNING;
         }
-        Vec3d steerTarget = computeLookaheadTarget(plan.steps(), stepIndex, player.isTouchingWater(), flood);
+        Vec3d steerTarget = slopeTarget != null ? slopeTarget
+            : computeLookaheadTarget(plan.steps(), stepIndex, player.isTouchingWater(), flood);
         boolean needJump = shouldJump(player, step);
         boolean nextIsBridge = plan != null && stepIndex + 1 < plan.steps().size()
             && plan.steps().get(stepIndex + 1).kind() == Pathfinder.MoveKind.BRIDGE;
@@ -625,7 +632,7 @@ final class RouteExecutor {
         if (align) {
             // Keep the guard and its residual-motion checks. Only the
             // witnessed, aligned forward stride may leave the rim.
-            motor.lookAtAngles(landingYaw(step), 28, Motor.LookMode.NORMAL);
+            motor.lookAtAngles(landingYaw(step), 22, Motor.LookMode.NORMAL);
             var input = landingInput(step, player.getPos(), player.getBoundingBox(), player.getVelocity(),
                 player.getYaw(), perception::getObserved, world::getBlockState);
             if (input == LandingInput.CENTER) {
@@ -643,7 +650,8 @@ final class RouteExecutor {
             motor.moveToward(clearance, false, false, sneak, false);
         } else if (!nearLavaDrop && !player.isTouchingWater()
                 && (step.kind() == Pathfinder.MoveKind.DROP || step.kind() == Pathfinder.MoveKind.STAIR_DOWN)) {
-            motor.moveToLanding(step.to(), false);
+            if (smoothSlope && slopeTarget != null) motor.followSlope(slopeTarget, step.to(), false, steerLook);
+            else motor.moveToLanding(step.to(), false);
         } else {
             motor.followRoute(steerTarget, canSprint, needJump, sneak && !player.isTouchingWater(), steerLook);
         }
@@ -948,7 +956,14 @@ final class RouteExecutor {
             boolean afloat = player.isTouchingWater()
                 && (s.kind() == Pathfinder.MoveKind.SWIM || s.kind() == Pathfinder.MoveKind.DROP)
                 && world.getFluidState(s.to()).isIn(FluidTags.WATER);
-            if (reached(player.getPos(), player.isOnGround() || afloat, s, tightTurn, i + 1 == steps.size())) {
+            boolean slopeGlide = !player.isOnGround() && !player.isTouchingWater()
+                && i == stepIndex && i + 1 < steps.size()
+                && s.kind() == Pathfinder.MoveKind.DROP && s.from().getY() - s.to().getY() == 1
+                && !PortalWorksite.exposedDrop(perception, s.from(), s.to())
+                && slopeFlow(steps, i, perception, flood)
+                && Math.hypot(player.getX() - (s.to().getX() + 0.5), player.getZ() - (s.to().getZ() + 0.5)) <= 0.58
+                && player.getY() <= s.to().getY() + 0.85 && player.getY() >= s.to().getY() - 0.5;
+            if (slopeGlide || reached(player.getPos(), player.isOnGround() || afloat, s, tightTurn, i + 1 == steps.size())) {
                 if (s.kind() == Pathfinder.MoveKind.STAIR_DOWN) {
                     int dx = s.to().getX() - s.from().getX();
                     int dz = s.to().getZ() - s.from().getZ();
@@ -1048,9 +1063,59 @@ final class RouteExecutor {
     }
 
     private static boolean needsCenter(Pathfinder.Step step, Pathfinder.Step next) {
-        if (!flat(next) && !isAscent(next) || !next.toPlace().isEmpty()) return true;
+        boolean oneDrop = next.kind() == Pathfinder.MoveKind.DROP && next.from().getY() - next.to().getY() == 1
+            && next.toBreak().isEmpty() && next.toPlace().isEmpty();
+        if (!flat(next) && !isAscent(next) && !oneDrop || !next.toPlace().isEmpty()) return true;
         int dx = step.to().getX() - step.from().getX(), dz = step.to().getZ() - step.from().getZ();
         return dx * (next.to().getX() - step.to().getX()) + dz * (next.to().getZ() - step.to().getZ()) <= 0;
+    }
+
+    static boolean openSlopeStep(Pathfinder.Step step) {
+        if (!step.toBreak().isEmpty() || !step.toPlace().isEmpty()) return false;
+        return flat(step) || step.kind() == Pathfinder.MoveKind.STEP_UP
+            || step.kind() == Pathfinder.MoveKind.DROP && step.from().getY() - step.to().getY() == 1;
+    }
+
+    /** True on an unexposed, continuous 1-block hillside slope so movement flows smoothly instead of braking on every block. */
+    static boolean slopeFlow(List<Pathfinder.Step> steps, int idx, Perception sight, FloodResponse flood) {
+        if (sight == null || idx < 0 || idx + 1 >= steps.size()) return false;
+        Pathfinder.Step first = steps.get(idx);
+        Pathfinder.Step next = steps.get(idx + 1);
+        if (!openSlopeStep(first) || !openSlopeStep(next)) return false;
+        if (first.kind() == Pathfinder.MoveKind.WALK || first.kind() == Pathfinder.MoveKind.DIAGONAL) {
+            if (next.kind() != Pathfinder.MoveKind.DROP && next.kind() != Pathfinder.MoveKind.STEP_UP) return false;
+        }
+        if (flood != null && (flood.blocks(first) || flood.blocks(next))) return false;
+        int dx = first.to().getX() - first.from().getX(), dz = first.to().getZ() - first.from().getZ();
+        int ndx = next.to().getX() - next.from().getX(), ndz = next.to().getZ() - next.from().getZ();
+        if (dx * ndx + dz * ndz <= 0) return false;
+        for (BlockPos p : List.of(first.from(), first.to(), next.to())) {
+            if (Pathfinder.besideCliff(sight, p)
+                    || Pathfinder.isAdjacentToOpenLavaDrop(sight, p.getX(), p.getY(), p.getZ())
+                    || !dryTread(p, sight::getObserved)) return false;
+        }
+        return !PortalWorksite.exposedDrop(sight, first.from(), first.to());
+    }
+
+    static Vec3d slopeLookahead(List<Pathfinder.Step> steps, int idx, Perception sight, FloodResponse flood) {
+        Pathfinder.Step first = steps.get(idx);
+        BlockPos best = first.to();
+        int baseDx = first.to().getX() - first.from().getX(), baseDz = first.to().getZ() - first.from().getZ();
+        int prevDx = baseDx, prevDz = baseDz;
+        for (int i = idx + 1; i < Math.min(steps.size(), idx + 4); i++) {
+            Pathfinder.Step next = steps.get(i);
+            if (!openSlopeStep(next) || flood != null && flood.blocks(next)) break;
+            int ndx = next.to().getX() - next.from().getX(), ndz = next.to().getZ() - next.from().getZ();
+            if (baseDx * ndx + baseDz * ndz <= 0 || prevDx * ndx + prevDz * ndz <= 0) break;
+            BlockPos p = next.to();
+            if (Pathfinder.besideCliff(sight, p)
+                    || Pathfinder.isAdjacentToOpenLavaDrop(sight, p.getX(), p.getY(), p.getZ())
+                    || !dryTread(p, sight::getObserved)) break;
+            best = p;
+            prevDx = ndx;
+            prevDz = ndz;
+        }
+        return Vec3d.ofBottomCenter(best);
     }
 
     static boolean reached(Vec3d pos, boolean supported, Pathfinder.Step step, boolean tightTurn, boolean terminal) {
@@ -1228,14 +1293,21 @@ final class RouteExecutor {
         if (step.from().getX() != to.getX() && step.from().getZ() != to.getZ()) {
             BlockPos a = new BlockPos(step.from().getX(), step.from().getY(), to.getZ());
             BlockPos b = new BlockPos(to.getX(), step.from().getY(), step.from().getZ());
-            if (!safeCorner(world, a, isAscent(step)) || !safeCorner(world, b, isAscent(step))) return false;
+            if (!safeCorner(world, a, isAscent(step), to.getY()) || !safeCorner(world, b, isAscent(step), to.getY())) return false;
         }
         return true;
     }
 
-    private static boolean safeCorner(ClientWorld world, BlockPos pos, boolean ascending) {
-        return Perception.isSolidSupport(world.getBlockState(pos.down()))
-            && Pathfinder.dry(world.getBlockState(pos)) && Pathfinder.dry(world.getBlockState(pos.up()))
-            && (!ascending || Pathfinder.dry(world.getBlockState(pos.up(2))));
+    private static boolean safeCorner(ClientWorld world, BlockPos pos, boolean ascending, int destY) {
+        if (!Pathfinder.dry(world.getBlockState(pos)) || !Pathfinder.dry(world.getBlockState(pos.up()))
+                || ascending && !Pathfinder.dry(world.getBlockState(pos.up(2)))) return false;
+        int maxDown = Math.max(1, pos.getY() - destY + 1);
+        for (int d = 1; d <= maxDown; d++) {
+            BlockState st = world.getBlockState(pos.down(d));
+            if (Perception.isHazardBlock(st) || !st.getFluidState().isEmpty()) return false;
+            if (Perception.isSolidSupport(st)) return true;
+            if (!Pathfinder.dry(st)) return false;
+        }
+        return false;
     }
 }

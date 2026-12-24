@@ -66,6 +66,12 @@ final class CanopyExit {
             opened = -1;
             return new Move(Action.CUT, leaf);
         }
+        // No 1-3 block step or untried leaf window left: if healthy, step off a 4-5 block canopy edge onto witnessed ground.
+        var drop = LedgeExit.canopyGroundDrop(feet, heading, health, view, shelf::visited);
+        if (drop != null) {
+            shelf.issued(drop);
+            return new Move(Action.STEP, drop);
+        }
         return null;
     }
 
@@ -81,6 +87,16 @@ final class CanopyExit {
                 edge = null;
                 shelf.issued(landing);
                 return new Move(Action.STEP, landing);
+            }
+        }
+        if (tick - opened >= 6) {
+            for (int drop = 4; drop <= 5; drop++) {
+                var landing = edge.down(drop);
+                if (LedgeExit.validCanopyDrop(feet, landing, health, view) && !shelf.visited(landing)) {
+                    edge = null;
+                    shelf.issued(landing);
+                    return new Move(Action.STEP, landing);
+                }
             }
         }
         return tick - opened < 12 ? new Move(Action.LOOK, edge.down(3)) : null;

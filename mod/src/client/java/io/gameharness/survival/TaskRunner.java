@@ -2043,7 +2043,8 @@ final class TaskRunner {
                 activeTargetBlock = immediate;
             }
         }
-        if (settled && (activeTargetBlock == null || !TrunkAccess.local(activeTargetBlock, feet))
+        if (settled && (activeTargetBlock == null
+                || !TrunkAccess.canCollect(feet, activeTargetBlock, perception) && !treeApproach.closing(route.currentPlan()))
                 && tryCanopyExit(player, world, currentTick)) return;
         // Check the lip once, before committing to travel. Never interrupt a trunk or foliage route.
         if (!underground && site == null && activeTargetBlock == null && treeApproach.target == null && atLedge(player)
@@ -2168,6 +2169,11 @@ final class TaskRunner {
         approachTree(player, world, log, false, underground, currentTick);
     }
 
+    private boolean isOnTreeCanopy(BlockPos feet) {
+        BlockState under = perception.getObserved(feet.down());
+        return under != null && (LedgeExit.dryLeaf(under) || under.isIn(BlockTags.LOGS));
+    }
+
     private boolean tryCanopyExit(ClientPlayerEntity player, ClientWorld world, int tick) {
         BlockPos feet = player.getBlockPos();
         if (changingPlan || !canMineNow(player) || player.hasVehicle() || player.isOnFire() || player.isUsingItem()
@@ -2211,6 +2217,21 @@ final class TaskRunner {
         return true;
     }
 
+    static final Pathfinder.Options TRUNK_WALK = new Pathfinder.Options(true, false, false,
+        false, false, true, 1, 0);
+
+    static boolean dryTrunkPassage(Perception sight, BlockPos foot) {
+        if (sight.isNearKnownLava(foot.getX(), foot.getY(), foot.getZ())) return false;
+        if (!Perception.isSolidSupport(sight.getObserved(foot.down()))) return false;
+        BlockState body = sight.getObserved(foot);
+        BlockState head = sight.getObserved(foot.up());
+        boolean bodyOk = body != null && body.getFluidState().isEmpty()
+            && (Perception.isPassable(body) || LedgeExit.dryLeaf(body));
+        boolean headOk = head != null && head.getFluidState().isEmpty()
+            && (Perception.isPassable(head) || LedgeExit.dryLeaf(head));
+        return bodyOk && headOk;
+    }
+
     private void closeOnTrunk(ClientPlayerEntity player, BlockPos log, int tick) {
         var feet = player.getBlockPos();
         if (!treeApproach.advance(log, feet)) {
@@ -2218,8 +2239,8 @@ final class TaskRunner {
             return;
         }
         var goal = TrunkAccess.besideTrunk(feet, log, perception, p ->
-            dryMiningRim(p) && safeQuarry(player, p) && !behindRetreat(feet, p));
-        var walk = pathfinder.search(perception, player, feet, goal, HarvestPickup.WALK);
+            dryTrunkPassage(perception, p) && safeQuarry(player, p) && !behindRetreat(feet, p));
+        var walk = pathfinder.search(perception, player, feet, goal, TRUNK_WALK);
         if (walk.complete() && !walk.isEmpty() && walk.steps().size() <= 6) {
             treeApproach.close = walk;
             route.setPlan(walk);
@@ -3921,6 +3942,19 @@ final class TaskRunner {
                 || inTable && (modelControlled ? recipe == GuiHands.RecipeId.STONE_PICKAXE : queue.isEmpty());
         gui.startCraft(step.recipe(), step.executions(), keepOpen);
         statusText = "crafting " + step.recipe().name().toLowerCase();
+    }
+
+    /** Settle an active craft order whose output is already in inventory when a goal completes. */
+    void settleAchievedGoal(ClientPlayerEntity player, int tick) {
+        if (active == null || active.kind() != TaskKind.CRAFT || player == null) return;
+        GuiHands.RecipeId recipe = parseRecipe(active.target());
+        if (recipe == null || recipe.output == null) return;
+        int desired = Math.max(1, active.count());
+        int have = recipe == GuiHands.RecipeId.PLANKS ? GuiHands.countPlanks(player)
+            : recipe == GuiHands.RecipeId.BOAT ? SafeDescent.countBoats(player) : GuiHands.countItem(player, recipe.output);
+        if (have >= desired) {
+            finishActive("completed", (activeTicks == 0 ? "already carrying " : "crafted ") + active.target(), tick);
+        }
     }
 
     private boolean settleCraft(ClientWorld world, int tick, int have, int requested) {
@@ -10734,7 +10768,10 @@ final class TaskRunner {
             return;
         }
         boolean seeking = directedSurfaceLeg() && (escapeHeading == null || currentTick - escapedAt >= 100);
-        boolean lip = atLedge(player);
+        boolean settledOnCanopy = player.isOnGround() && !player.isTouchingWater() && !player.isInLava()
+            && !exploreClimbingOut && !route.hasPlan();
+        if (settledOnCanopy && tryCanopyExit(player, world, currentTick)) return;
+        boolean lip = !exploreClimbingOut && atLedge(player);
         if (seeking && (lip || course.drifting(currentTick) || course.selecting())) {
             boolean ready = currentTick >= nextPassageTick;
             if (tryTerrainPassage(player, world, null, currentTick)) return;
@@ -10761,6 +10798,28 @@ final class TaskRunner {
             if (descendFromLedge(player, world)) {
                 statusText = "descending to a lower tread";
                 return;
+            }
+            // Stranded on an elevated tree canopy/branch or pillar with no 1-3 block landing:
+            // take an affordable 4-5 block witnessed short drop if clear, else carve safely down the tree.
+            if (ledgeSearchTicks >= 15 && LedgeExit.elevated(feet, this::checkedTread)) {
+                if (descent.tryShortDrop(player, world, currentTick, progressMonitor)) {
+                    statusText = descent.statusText();
+                    return;
+                }
+                if (isOnTreeCanopy(feet) && (canMineNow(player) || scaffoldCount(player) > 0)) {
+                    exploreClimbingOut = true;
+                    exploreClimbTargetY = Math.max(60, feet.getY() - 10);
+                    exploreClimbTicks = 0;
+                    ledgeSearchTicks = ledgeStuckTicks = 0;
+                    pitConfinedTicks = 0;
+                    pitAnchorPos = null;
+                    route.clear();
+                    replanCooldown = 0;
+                    Pathfinder.Options climbOpts = Pathfinder.Options.mining(scaffoldCount(player), player.getHealth() > 10f, true);
+                    navigateToward(player, Pathfinder.Goal.reachY(exploreClimbTargetY), climbOpts, currentTick);
+                    statusText = "descending through tree canopy";
+                    return;
+                }
             }
             // No witnessed landing yet. Move to a supported vantage on the shelf,
             // without letting the ground detour planner turn us back at the lip.
@@ -10806,11 +10865,15 @@ final class TaskRunner {
             islandConfinedTicks = 0;
         }
 
-        // 2c. If latched into climbing out of a pit/overhang, finish climbing ALL the way out into open sky before resuming walking!
+        // 2c. If latched into climbing out of a pit/overhang or descending a stranded canopy, finish before resuming walking!
         if (exploreClimbingOut) {
             exploreClimbTicks++;
-            boolean clearSky = feet.getY() >= exploreClimbTargetY && !isUndergroundOrRoofed(player, world);
-            if (clearSky || exploreClimbTicks > 200) {
+            boolean descending = exploreClimbTargetY < feet.getY()
+                || (exploreClimbTargetY <= feet.getY() && isOnTreeCanopy(feet));
+            boolean done = descending
+                ? (feet.getY() <= exploreClimbTargetY && !isOnTreeCanopy(feet))
+                : (feet.getY() >= exploreClimbTargetY && !isUndergroundOrRoofed(player, world));
+            if (done || exploreClimbTicks > 240) {
                 exploreClimbCooldownUntilTick = currentTick + 100;
                 exploreClimbingOut = false;
                 exploreClimbTicks = 0;
@@ -10823,8 +10886,11 @@ final class TaskRunner {
                 route.clear();
             } else {
                 Pathfinder.Options climbOpts = Pathfinder.Options.mining(scaffoldCount(player), player.getHealth() > 10f, true);
-                RouteExecutor.Status cst = navigateToward(player, Pathfinder.Goal.climbToY(exploreClimbTargetY), climbOpts, currentTick);
-                statusText = "climbing out of tight terrain";
+                Pathfinder.Goal climbGoal = descending
+                    ? Pathfinder.Goal.reachY(exploreClimbTargetY)
+                    : Pathfinder.Goal.climbToY(exploreClimbTargetY);
+                RouteExecutor.Status cst = navigateToward(player, climbGoal, climbOpts, currentTick);
+                statusText = descending ? "descending through tree canopy" : "climbing out of tight terrain";
                 if (cst == RouteExecutor.Status.COMPLETE || cst == RouteExecutor.Status.STUCK) {
                     exploreClimbCooldownUntilTick = currentTick + 100;
                     exploreClimbingOut = false;
@@ -10858,6 +10924,33 @@ final class TaskRunner {
                 double next = scoreDryHeadings(player, world, exploreHeadingRad, false, false);
                 if (!Double.isFinite(next)) {
                     if (tryTerrainPassage(player, world, null, currentTick)) return;
+                    Vec3d cur = player.getPos();
+                    if (pitAnchorPos == null
+                            || Math.hypot(cur.x - (pitAnchorPos.getX() + 0.5), cur.z - (pitAnchorPos.getZ() + 0.5)) > 3.2
+                            || feet.getY() > pitAnchorPos.getY()) {
+                        pitAnchorPos = feet.toImmutable();
+                        pitConfinedTicks = 0;
+                    } else {
+                        pitConfinedTicks++;
+                    }
+                    if (pitConfinedTicks >= 30 && currentTick >= exploreClimbCooldownUntilTick
+                            && (canMineNow(player) || scaffoldCount(player) > 0)) {
+                        boolean onTree = isOnTreeCanopy(feet);
+                        exploreClimbingOut = true;
+                        exploreClimbTargetY = onTree ? Math.max(60, feet.getY() - 10) : feet.getY() + 2;
+                        exploreClimbTicks = 0;
+                        pitConfinedTicks = 0;
+                        pitAnchorPos = null;
+                        route.clear();
+                        replanCooldown = 0;
+                        Pathfinder.Options climbOpts = Pathfinder.Options.mining(scaffoldCount(player), player.getHealth() > 10f, true);
+                        Pathfinder.Goal climbGoal = onTree
+                            ? Pathfinder.Goal.reachY(exploreClimbTargetY)
+                            : Pathfinder.Goal.climbToY(exploreClimbTargetY);
+                        navigateToward(player, climbGoal, climbOpts, currentTick);
+                        statusText = onTree ? "descending through tree canopy" : "climbing out of confined ledge";
+                        return;
+                    }
                     statusText = "looking for a walkable exit";
                     motor.lookAroundHumanized((float) Math.toDegrees(axis) - 90, 26, 68, 12, currentTick, Motor.LookMode.SCAN);
                     return;
@@ -11468,9 +11561,12 @@ final class TaskRunner {
         }
         int nx = (int) Math.floor(player.getX() + dx * 0.95);
         int nz = (int) Math.floor(player.getZ() + dz * 0.95);
+        float moveYaw = (float) (Math.toDegrees(Math.atan2(dz, dx)) - 90.0);
         if (player.isOnGround() && hasDangerousDropAhead(nx, player.getBlockY(), nz)) {
             if (tryTerrainPassage(player, world, null, currentTick)) return;
-            motor.lookAtPoint(new Vec3d(nx + 0.5, player.getY() - 1, nz + 0.5), Motor.LookMode.NORMAL);
+            // Look calmly down the slope along the heading instead of snapping +70 deg straight at toes.
+            float inspectPitch = exploreStuckTicks >= 8 ? 32.0f : 20.0f;
+            motor.lookAlongTravel(moveYaw, inspectPitch, 6.0);
             exploreStuckTicks += 2;
             return;
         }
@@ -11496,13 +11592,33 @@ final class TaskRunner {
         boolean stepUpAhead = headroomClear && !unjumpableAhead && shouldStepUpAlongHeading(player, world, headingRad);
         boolean jump = stepUpAhead || (!unjumpableAhead && player.horizontalCollision && headroomClear) || player.isTouchingWater();
 
-        // Humanized discrete curved glances left/right while marching along the committed dry-land heading
-        // (holds each gaze fixation still instead of robotic continuous sine-wave camera panning!)
-        float moveYaw = (float) (Math.toDegrees(Math.atan2(dz, dx)) - 90.0);
-        if (landmark != null)
-            motor.lookAlongTravel(moveYaw, 8, Math.sqrt(landmark.getSquaredDistance(player.getBlockPos())));
-        else motor.lookAroundHumanized(moveYaw, 4.0f, 52.0f, 8.0f, currentTick, Motor.LookMode.NORMAL);
+        // Keep a calm forward travel gaze aligned with terrain grade instead of frantic +/-52 deg side-jerks.
+        float travelPitch = slopeTravelPitch(player, dx, dz);
+        double lookDist = landmark != null ? Math.sqrt(landmark.getSquaredDistance(player.getBlockPos())) : 12.0;
+        motor.lookAlongTravel(moveYaw, travelPitch, lookDist);
         motor.followHeading(target, !player.isTouchingWater(), jump);
+    }
+
+    /** Calm forward pitch matching observed slope grade ahead (~5..15 deg), like human overworld walking. */
+    private float slopeTravelPitch(ClientPlayerEntity player, double dx, double dz) {
+        int by = player.getBlockY();
+        double sumDy = 0;
+        int samples = 0;
+        for (int dist = 2; dist <= 4; dist++) {
+            int sx = (int) Math.floor(player.getX() + dx * dist);
+            int sz = (int) Math.floor(player.getZ() + dz * dist);
+            for (int y = by + 2; y >= by - 4; y--) {
+                BlockState floor = perception.getObserved(sx, y - 1, sz);
+                BlockState body = perception.getObserved(sx, y, sz);
+                if (floor != null && Perception.isSolidSupport(floor) && body != null && Perception.isPassable(body)) {
+                    sumDy += (y - by);
+                    samples++;
+                    break;
+                }
+            }
+        }
+        if (samples == 0) return 10.0f;
+        return Motor.gradePitch(sumDy / samples);
     }
 
     /** True when an unjumpable obstacle sits immediately ahead: 2+ block solid wall OR >1.25-block collision shape (fences, stone walls, closed gates). */
@@ -11912,6 +12028,8 @@ final class TaskRunner {
             return false;
         }
         if ((player.isTouchingWater() || shoreExit.active()) && leaveWater(player, tick)) return true;
+        if (player.isOnGround() && !player.isTouchingWater() && !player.isInLava()
+                && tryCanopyExit(player, world, tick)) return true;
         if (!stairApproach.active() && (!player.isOnGround() || !seekStairSite(perception, feet,
                 progressMonitor == null || progressMonitor.permitsStair(feet, threshold, tick), this::ledgeCell))) return false;
         var previous = stairApproach.target();
@@ -12314,9 +12432,18 @@ final class TaskRunner {
     static LedgePlan ledgePlan(BlockPos tread, double heading, float health, boolean followingRoute,
                                boolean recovering, LedgeExit.Probe probe,
                                java.util.function.Predicate<BlockPos> canCut) {
-        if (!recovering && (followingRoute || !LedgeExit.elevated(tread, probe)
+        boolean stranded = LedgeExit.elevated(tread, probe);
+        if (!recovering && (followingRoute || !stranded
                 && !LedgeExit.endsAhead(tread, heading, probe))) return new LedgePlan(LedgeAction.KEEP_ROUTE, null);
-        return lowerPlan(tread, heading, health, recovering, probe, canCut, p -> false);
+        LedgePlan plan = lowerPlan(tread, heading, health, recovering, probe, canCut, p -> false);
+        // Never leave walkable high ground via a one-way 2-3 block drop onto an isolated dead-end shelf.
+        if (!recovering && !stranded && plan.action() == LedgeAction.STEP
+                && tread.getY() - plan.target().getY() >= 2
+                && !LedgeExit.hasWalkableExit(plan.target(), probe)
+                && LedgeExit.choose(plan.target(), heading, health, probe, p -> p.getY() >= tread.getY()) == null) {
+            return new LedgePlan(LedgeAction.KEEP_ROUTE, null);
+        }
+        return plan;
     }
 
     private static LedgePlan lowerPlan(BlockPos tread, double heading, float health, boolean recovering,
@@ -12537,7 +12664,10 @@ final class TaskRunner {
             ledgeRetryTick = lastTick + 4;
         }
         if (ledgeExit != null) {
-            if (!LedgeExit.valid(tread, ledgeExit, player.getHealth(), this::checkedTread)) {
+            boolean validStep = LedgeExit.valid(tread, ledgeExit, player.getHealth(), this::checkedTread)
+                || LedgeExit.dryLeaf(perception.getObserved(tread.down()))
+                    && LedgeExit.validCanopyDrop(tread, ledgeExit, player.getHealth(), this::checkedTread);
+            if (!validStep) {
                 if (progressMonitor != null && progressMonitor.unresolvedEscape()) progressMonitor.escapeRefused("lower_step_unconfirmed");
                 blockedLedgeFloor = ledgeExit.down();
                 blockedLedgeUntil = lastTick + 100;
@@ -12546,7 +12676,8 @@ final class TaskRunner {
                 return true;
             }
             ledgeSearchTicks = 0;
-            motor.moveToLanding(ledgeExit);
+            motor.moveToLanding(ledgeExit, false);
+            motor.lookAlongTravel((float) Math.toDegrees(exploreHeadingRad) - 90, 18.0f, 6.0);
             return true;
         }
         if (ledgeStuckTicks >= 30) {
@@ -12555,8 +12686,8 @@ final class TaskRunner {
         }
         if (ledgeSearchTicks++ % 48 < 14) {
             float yaw = (float) Math.toDegrees(exploreHeadingRad) - 90
-                + (ledgeSearchTicks / 48 % 3 - 1) * 65;
-            motor.lookAroundHumanized(yaw, 49, 42, 8, lastTick, Motor.LookMode.SCAN);
+                + (ledgeSearchTicks / 48 % 3 - 1) * 50;
+            motor.lookAroundHumanized(yaw, 34, 30, 8, lastTick, Motor.LookMode.SCAN);
             return true;
         }
         return false;

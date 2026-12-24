@@ -54,7 +54,8 @@ final class CameraMotion {
         double turn = Math.abs(MathHelper.wrapDegrees(bearing - courseYaw));
         var path = fixation == null ? Vec3d.ZERO : pos.subtract(fixation);
         boolean advanced = fixation != null && path.horizontalLengthSquared() >= span * span;
-        if (fixation == null || advanced || turn > 58 || pitch > 25 && coursePitch < 17) {
+        if (fixation == null || advanced || turn > 58 || pitch > 32 && coursePitch < 20) {
+            boolean first = fixation == null;
             // On a short plan the next key can point straight across the
             // route. Keep looking along the ground actually traversed while
             // that step still fits a forward or diagonal stride.
@@ -62,7 +63,7 @@ final class CameraMotion {
                 float traveled = (float) Math.toDegrees(Math.atan2(-path.x, path.z));
                 float correction = MathHelper.wrapDegrees(bearing - traveled);
                 if (Math.abs(correction) < 70) bearing = traveled + .27f * correction;
-            } else if (fixation == null && Math.abs(MathHelper.wrapDegrees(bearing - yaw)) <= 48) {
+            } else if (first && Math.abs(MathHelper.wrapDegrees(bearing - yaw)) <= 48) {
                 bearing = yaw + .20f * MathHelper.wrapDegrees(bearing - yaw);
             }
             fixation = pos;
@@ -70,9 +71,9 @@ final class CameraMotion {
             side = (float) (((sample >>> 8 & 255) - 127.5) * .033);
             elevation = (float) (((sample >>> 16 & 255) - 127.5) * .038);
             courseYaw = bearing;
-            coursePitch = pitch;
+            coursePitch = first || pitch > 32 ? pitch : coursePitch + .45f * (pitch - coursePitch);
         }
-        if (pitch >= 25 || Math.abs(pitch - coursePitch) > 15) coursePitch = pitch;
+        if (pitch >= 32 || Math.abs(pitch - coursePitch) > 20) coursePitch = pitch;
         travelYaw = travelYaw(yaw, courseYaw + side, distance, tick);
         travelPitch = coursePitch + elevation;
     }

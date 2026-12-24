@@ -116,7 +116,9 @@ test("supersession is visible even while an old physical action is settling", as
       { id: "route-1", status: "superseded", workId: dig.id, reason: "" },
       { id: "new-1", status: "satisfied", workId: "", reason: "" },
     ] } };
-    expect(log.observe(next)!.nodes.filter(n => n.kind === "step").map(n => n.status)).toEqual(["cancelled", "completed"]);
+    const rev = log.observe(next)!;
+    expect(rev.nodes.filter(n => n.kind === "step").map(n => n.status)).toEqual(["cancelled", "completed"]);
+    expect(rev.nodes.filter(n => n.kind === "stage").map(n => n.status)).toEqual(["completed"]);
     expect(await log.drain()).toBe(true);
   } finally { await rm(dir, { recursive: true, force: true }); }
 });

@@ -166,7 +166,10 @@ if (typeof customElements !== "undefined" && !customElements.get("gh-plan")) {
         this.frame = 0;
         this.syncJump();
         if (!this.following) return;
-        const current = this.querySelector<HTMLElement>('[aria-current="step"]');
+        const current = this.querySelector<HTMLElement>('[aria-current="step"]')
+          ?? (this.data.archived
+            ? [...this.querySelectorAll<HTMLElement>('[data-kind="step"][data-status="active"], [data-kind="step"][data-status="completed"]')].at(-1) ?? null
+            : null);
         if (current) {
           const box = current.getBoundingClientRect();
           const top = box.top - this.getBoundingClientRect().top;

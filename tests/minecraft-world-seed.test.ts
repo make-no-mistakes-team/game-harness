@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test";
-import { regeneration, serverProperties } from "../src/agent/run.ts";
+import { regeneration, seededDiagnostic, serverProperties } from "../src/agent/run.ts";
 test("ordinary v2 worlds are fresh random Normal Survival worlds with no operator seed or diagnostic provisioning", () => {
   const properties = serverProperties(25565);
   expect(properties).toContain("server-ip=127.0.0.1\nserver-port=25565\n");
@@ -23,4 +23,13 @@ test("regeneration uses the exact signed long only for the server and labels evi
   expect(() => regeneration("stone_pickaxe", { sourceRun, seed: 1n << 63n })).toThrow();
   expect(() => regeneration("stone_pickaxe", { sourceRun: "../" + sourceRun, seed: 1n })).toThrow();
   expect(() => regeneration("iron_pickaxe", { sourceRun, seed: 1n })).toThrow();
+});
+
+test("seeded diagnostic validates signed 64-bit seeds and labels world separately", () => {
+  const diag = seededDiagnostic(-6836074408991795292n, [-235, 97, 202]);
+  expect(diag.properties).toBe("level-seed=-6836074408991795292\n");
+  expect(diag.world).toEqual({
+    type: "vanilla-seeded", seed: "seeded", spawn: [-235, 97, 202], fresh: true, mode: "survival", difficulty: "normal",
+  });
+  expect(() => seededDiagnostic(1n << 63n)).toThrow();
 });

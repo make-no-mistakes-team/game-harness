@@ -88,7 +88,7 @@ function tree(entries: Entry[], life: number): PlanNode[] {
     if (n.kind !== "stage") continue;
     const group = children.get(n.id)!;
     n.status = group.some(c => c.status === "active") ? "active" : group.some(c => c.status === "planned") ? "planned"
-      : group.every(c => c.status === "completed") ? "completed" : group.some(c => c.status === "blocked") ? "blocked" : "cancelled";
+      : group.some(c => c.status === "blocked") ? "blocked" : group.some(c => c.status === "completed") ? "completed" : "cancelled";
   }
   return nodes;
 }

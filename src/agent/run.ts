@@ -126,7 +126,8 @@ Build with bun run build:agent first; requires Java 21, FFmpeg, EULA consent and
 Stop with bun run stop:agent RUN_BASENAME. Only a verified goal exits 0.`;
 
 type Regeneration = { sourceRun: string; seed: bigint };
-type Diagnostic = "pool" | "incident-replay" | Regeneration;
+type SeededDiagnostic = { seed: bigint; spawn?: readonly [number, number, number] };
+type Diagnostic = "pool" | "incident-replay" | Regeneration | SeededDiagnostic;
 
 const parallelWorldUsage = "--parallel-world is only available for ordinary fresh or clean continuation runs.";
 
@@ -884,6 +885,25 @@ export function regeneration(goal: Goal, source: Regeneration) {
   };
 }
 
+export function seededDiagnostic(seed: bigint, spawn?: readonly [number, number, number]) {
+  if (typeof seed !== "bigint" || BigInt.asIntN(64, seed) !== seed)
+    throw new Error("Expected a signed 64-bit generation value.");
+  if (spawn && (spawn.length !== 3 || !spawn.every((v) => Number.isInteger(v))))
+    throw new Error("Expected integer [x, y, z] spawn coordinates.");
+  return {
+    world: { type: "vanilla-seeded", mode: "survival", difficulty: "normal",
+      fresh: true, seed: "seeded", ...(spawn ? { spawn: [...spawn] } : {}) },
+    properties: `level-seed=${seed}\n`,
+    spawn,
+  };
+}
+
+export function runSeededDiagnostic(goal: Goal, seed: bigint, model: StrategyOptions, spawn?: readonly [number, number, number]) {
+  if (!GOALS.includes(goal) || !model || model.strategy !== "model" || model.task || goal === "custom")
+    throw new Error("Select a built-in Survival goal and an explicit model for a seeded diagnostic.");
+  return run(goal, undefined, spawn ? { seed, spawn } : { seed }, model);
+}
+
 export function retryGeneratedWorld(goal: Goal, source: Regeneration, model: StrategyOptions) {
   if (!GOALS.includes(goal) || !model || model.strategy !== "model" || model.task || goal === "custom")
     throw new Error("Select a built-in Survival goal and an explicit model for a generation retry.");
@@ -897,7 +917,10 @@ async function run(goal: Goal, parentRun: string | undefined, diagnostic: Diagno
     } = {}) {
   const x11 = macOS ? null : await isolatedDisplay();
   const actorJar = AGENT_JAR;
-  const retry = typeof diagnostic === "object" ? regeneration(goal, diagnostic) : undefined;
+  const isRegen = typeof diagnostic === "object" && "sourceRun" in diagnostic;
+  const retry = typeof diagnostic === "object"
+    ? (isRegen ? regeneration(goal, diagnostic) : seededDiagnostic(diagnostic.seed, diagnostic.spawn))
+    : undefined;
   const localOptions = !diagnostic || retry ? strategyOptions : undefined;
   const requiresModelActor = localOptions !== undefined;
   const { java, ffmpeg } = await verifyInputs(actorJar, requiresModelActor);
@@ -910,7 +933,7 @@ async function run(goal: Goal, parentRun: string | undefined, diagnostic: Diagno
     throw new Error("Unknown Survival artifact campaign.");
   if (artifactCampaign && diagnostic)
     throw new Error("The recovery-development artifact campaign is only available for ordinary Survival runs.");
-  const claimScope = retry ? "seed-retry" : revealOres ? "ore-assisted-diagnostic" : diagnostic === "incident-replay" ? "incident-replay" :
+  const claimScope = retry ? (isRegen ? "seed-retry" : "seeded-diagnostic") : revealOres ? "ore-assisted-diagnostic" : diagnostic === "incident-replay" ? "incident-replay" :
     provisioned ? "prepared-diagnostic" : parentRun ? "continuation-chain" : "fresh-attempt";
   const oreAssistance = revealOres
     ? { kind: "diagnostic-loaded-ore-coordinates" as const, ores: ["coal", "iron", "diamond"] as const, campaignProof: false as const }
@@ -1192,6 +1215,11 @@ async function run(goal: Goal, parentRun: string | undefined, diagnostic: Diagno
         await serverErr.close();
       }
       await record("server_ready");
+      if (retry && "spawn" in retry && retry.spawn) {
+        const [sx, sy, sz] = retry.spawn;
+        server.child.stdin?.write(`gamerule spawnRadius 0\nsetworldspawn ${sx} ${sy} ${sz}\n`);
+        await delay(400, undefined, { signal: startup });
+      }
 
       stage = "recorder_startup";
       const ffmpegErr = await open(path.join(dir, "ffmpeg.log"), "wx", 0o600);

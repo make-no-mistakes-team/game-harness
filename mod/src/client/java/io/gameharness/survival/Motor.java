@@ -321,7 +321,8 @@ final class Motor {
             double dz = (forward * cos - right * sin) * length;
             Vec3d v = player.getVelocity();
             if (openHeading && wantSprint && !wantJump && !wantSneak && player.isSprinting()
-                    && player.getHealth() > 10 && !wet && !player.horizontalCollision && canJumpNow(player)
+                    && player.getHealth() > 10 && player.getHungerManager().getFoodLevel() > 10
+                    && !wet && !player.horizontalCollision && canJumpNow(player)
                     && DryJump.runningRise(player.getPos(), v, dx, dz, -sin, cos,
                         perception::getObserved, client.world::getBlockState)) {
                 wantJump = earlyRise = true;
@@ -352,7 +353,9 @@ final class Motor {
                 }
             }
             if (!wet && player.isOnGround() && wantSprint && !player.isSprinting()
-                    && (shortApproach && !routeRunway || wantJump || !clearRunway(perception, player.getPos(), dx, dz))) {
+                    && (shortApproach && !routeRunway || wantJump
+                        || !(openHeading ? clearTerrainRunway(perception, player.getPos(), dx, dz)
+                            : clearRunway(perception, player.getPos(), dx, dz)))) {
                 wantSprint = false;
                 if (pace != null) pace = "launch_blocked";
             }
@@ -391,6 +394,30 @@ final class Motor {
                     || !Pathfinder.dry(perception.getObserved(x, y + 1, z))) return false;
         }
         return true;
+    }
+
+    // Open-country travel crosses gentle dunes and slopes (+/- 1 block steps).
+    // Permit grounded sprint launches across verified single-block terrain steps
+    // while still rejecting cliffs, water, lava, cactus, fire, and unknown cells.
+    static boolean clearTerrainRunway(Perception perception, Vec3d pos, double dx, double dz) {
+        int y = perception.walkingFeet(BlockPos.ofFloored(pos), pos.y, true).getY();
+        for (int d = 1; d <= 3; d++) {
+            int x = MathHelper.floor(pos.x + dx * d);
+            int z = MathHelper.floor(pos.z + dz * d);
+            if (safeDryStep(perception, x, y, z)) continue;
+            if (safeDryStep(perception, x, y - 1, z) && Pathfinder.dry(perception.getObserved(x, y + 1, z))) continue;
+            if (safeDryStep(perception, x, y + 1, z) && Perception.isSolidSupport(perception.getObserved(x, y, z))) continue;
+            return false;
+        }
+        return true;
+    }
+
+    private static boolean safeDryStep(Perception perception, int x, int y, int z) {
+        var floor = perception.getObserved(x, y - 1, z);
+        var body = perception.getObserved(x, y, z);
+        var head = perception.getObserved(x, y + 1, z);
+        return Perception.isSolidSupport(floor) && !Perception.isHazardBlock(floor)
+            && Pathfinder.dry(body) && Pathfinder.dry(head);
     }
 
     private void recoverWater(ClientPlayerEntity player, Vec3d v) {
@@ -2046,22 +2073,46 @@ final class Motor {
         return scaffoldDisposableRank(item) < Integer.MAX_VALUE;
     }
 
+    private String reservedScaffoldTarget;
+
+    void setReservedScaffoldTarget(String cleanTarget) {
+        if (cleanTarget == null || cleanTarget.isBlank()) {
+            this.reservedScaffoldTarget = null;
+        } else {
+            this.reservedScaffoldTarget = VanillaRecipeCatalog.stripNamespace(cleanTarget.trim().toLowerCase(java.util.Locale.ROOT));
+        }
+    }
+
+    String reservedScaffoldTarget() {
+        return reservedScaffoldTarget;
+    }
+
+    static boolean isReservedScaffold(Item item, String reserved) {
+        if (reserved == null || reserved.isEmpty() || item == null) return false;
+        String clean = VanillaRecipeCatalog.stripNamespace(reserved.trim().toLowerCase(java.util.Locale.ROOT));
+        return net.minecraft.registry.Registries.ITEM.getId(item).getPath().equals(clean);
+    }
+
     int findHotbarScaffold() {
-        return findHotbarScaffold(false);
+        return findHotbarScaffold(false, null);
+    }
+
+    int findHotbarRouteScaffold() {
+        return findHotbarScaffold(false, reservedScaffoldTarget);
     }
 
     int findHotbarNonFlammableScaffold() {
-        return findHotbarScaffold(true);
+        return findHotbarScaffold(true, null);
     }
 
-    private int findHotbarScaffold(boolean nonFlammableOnly) {
+    private int findHotbarScaffold(boolean nonFlammableOnly, String exclude) {
         var player = client.player;
         if (player == null) return -1;
         int bestSlot = -1;
         int bestRank = Integer.MAX_VALUE;
         for (int i = 0; i < 9; i++) {
             ItemStack st = player.getInventory().getStack(i);
-            if (st.isEmpty()) continue;
+            if (st.isEmpty() || isReservedScaffold(st.getItem(), exclude)) continue;
             int rank = scaffoldDisposableRank(st.getItem());
             if (nonFlammableOnly && rank > 20) continue;
             if (rank < bestRank) {

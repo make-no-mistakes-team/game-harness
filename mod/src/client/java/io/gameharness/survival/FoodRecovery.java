@@ -256,7 +256,11 @@ final class FoodRecovery {
                 || !"model".equals(work.source())) return true;
         if (work.kind() == TaskKind.CRAFT || work.kind() == TaskKind.SMELT) return false;
         if (work.kind() == TaskKind.MINE_STONE && next != null && next.kind() == TaskKind.CRAFT) return false;
-        return health < 17 || work.kind() != TaskKind.GATHER_WOOD && work.kind() != TaskKind.MINE_STONE;
+        // Healthy miners should finish core progression or dig safely instead of abandoning
+        // a quarry/shaft to wander a barren surface with no visible food.
+        return health < 17 || work.kind() != TaskKind.GATHER_WOOD && work.kind() != TaskKind.MINE_STONE
+            && work.kind() != TaskKind.MINE_ORE && work.kind() != TaskKind.DIG_DOWN
+            && work.kind() != TaskKind.EXPLORE_CAVE;
     }
 
     Task startSearch(Task task, Task work, int tick, boolean lead) {

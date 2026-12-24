@@ -158,6 +158,7 @@ class ChannelSwimTest {
                 new ChannelSwim.Condition(20, 18, 140, false, false), new ChannelSwim.Condition(20, 20, 300, true, false)}) {
             assertFalse(new ChannelSwim().begin(HOME, HOME.east(40), 0, unfit, reach(38)));
         }
+        assertTrue(new ChannelSwim.Condition(20, 10, 300, false, false).ready());
         for (int mode = 0; mode < 4; mode++) {
             var crossing = new ChannelSwim();
             var water = reach(38);
@@ -464,6 +465,22 @@ class ChannelSwimTest {
         assertNull(TaskRunner.launchTrunk(course, wood, false, 10, site -> fail("wet")));
         assertNull(TaskRunner.launchTrunk(course, wood, true, 11, site -> fail("already crossed")));
         assertTrue(wet.committed());
+    }
+
+    @Test void dryBankWaitsLongerForCameraTurnBeforeAborting() {
+        var water = reach(40);
+        var crossing = new ChannelSwim();
+        assertTrue(crossing.begin(HOME, HOME.east(45), 10, WELL, water));
+        // Commit on tick 11 while dry.
+        assertEquals(SWIM, crossing.tick(at(0, 0), true, false, 11, WELL, true, water).action());
+        // Temporarily occlude the near water cell so leg(...) returns null while still dry.
+        ShoreExit.Probe unseen = p -> p.getX() >= HOME.getX() + 2 && p.getX() <= HOME.getX() + 9
+            && Math.abs(p.getZ() - HOME.getZ()) <= 5 ? BLOCKED : water.at(p);
+        for (int i = 0; i < 20; i++) {
+            assertEquals(LOOK, crossing.tick(at(0, 0), true, false, 12 + i, WELL, true, unseen).action(), "tick " + i);
+        }
+        // Once the scan completes on tick 32 (still under the 28-tick dry wait), swimming resumes without aborting.
+        assertEquals(SWIM, crossing.tick(at(0, 0), true, false, 32, WELL, true, water).action());
     }
 
     @Test void ledgerReplacesTheQuotaWhileThePhysicalTripKeepsItsBankOnlyForACompatibleGrove() {

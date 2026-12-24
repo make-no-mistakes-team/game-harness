@@ -1192,7 +1192,7 @@ final class Perception {
         if (b == Blocks.SWEET_BERRY_BUSH) return state.get(SweetBerryBushBlock.AGE) >= 2;
         if (b == Blocks.CAVE_VINES || b == Blocks.CAVE_VINES_PLANT) return state.get(CaveVines.BERRIES);
         if (b == Blocks.CARROTS || b == Blocks.POTATOES || b == Blocks.BEETROOTS) return ((CropBlock) b).isMature(state);
-        return b == Blocks.MELON;
+        return b == Blocks.MELON || b == Blocks.HAY_BLOCK;
     }
 
     SurfaceLava surfaceLava() { return terrain.surfaceLava; }

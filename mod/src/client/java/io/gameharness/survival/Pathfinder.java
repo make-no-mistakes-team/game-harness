@@ -852,7 +852,8 @@ final class Pathfinder {
             double ticks = Math.ceil(30 * st.getHardness(null, BlockPos.ORIGIN) / bestHotbarSpeed(player, st));
             return 5 + Math.max(2, ticks);
         }
-        double gravelPenalty = falling ? 20.0 : 0.0;
+        // Strongly avoid undermining falling sand/gravel directly overhead when climbing out or cutting passages.
+        double gravelPenalty = falling ? (player != null && y >= player.getBlockY() ? 90.0 : 20.0) : 0.0;
 
         if (st.isOf(Blocks.SNOW) || st.isOf(Blocks.SNOW_BLOCK)) return 4.0;
         if (st.getBlock() instanceof LeavesBlock) return 6.0; // cheap to clear blocking tree leaves

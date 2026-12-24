@@ -135,6 +135,8 @@ final class HarvestPickupTest {
         assertTrue(crop.confirmed(PLANT, 11, carrots));
         assertEquals(Items.CARROT, crop.item);
         assertEquals(Items.MELON_SLICE, HarvestPickup.produce(Blocks.MELON.getDefaultState()));
+        assertEquals(Items.HAY_BLOCK, HarvestPickup.produce(Blocks.HAY_BLOCK.getDefaultState()));
+        assertTrue(Perception.ripeForage(Blocks.HAY_BLOCK.getDefaultState()));
         assertNull(HarvestPickup.produce(Blocks.STONE.getDefaultState()));
     }
 }

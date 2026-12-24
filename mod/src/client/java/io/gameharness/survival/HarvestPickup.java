@@ -50,6 +50,7 @@ final class HarvestPickup {
         if (plant.isOf(Blocks.CARROTS)) return Items.CARROT;
         if (plant.isOf(Blocks.POTATOES)) return Items.POTATO;
         if (plant.isOf(Blocks.BEETROOTS)) return Items.BEETROOT;
+        if (plant.isOf(Blocks.HAY_BLOCK)) return Items.HAY_BLOCK;
         return plant.isOf(Blocks.MELON) ? Items.MELON_SLICE : null;
     }
 

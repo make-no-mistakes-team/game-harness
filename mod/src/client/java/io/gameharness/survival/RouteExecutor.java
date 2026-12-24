@@ -437,7 +437,7 @@ final class RouteExecutor {
                     }
                     continue;
                 }
-                int scaffoldSlot = motor.findHotbarScaffold();
+                int scaffoldSlot = motor.findHotbarRouteScaffold();
                 if (scaffoldSlot < 0) {
                     clear();
                     return Status.STUCK;

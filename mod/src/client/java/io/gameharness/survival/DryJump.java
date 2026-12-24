@@ -47,7 +47,8 @@ final class DryJump {
     static boolean runningRise(Vec3d pos, Vec3d velocity, double dx, double dz, double viewX, double viewZ,
                                Function<BlockPos, BlockState> seen, Function<BlockPos, BlockState> live) {
         double along = velocity.x * dx + velocity.z * dz;
-        if (along < .09 || along > .20 || Math.abs(velocity.x * dz - velocity.z * dx) > .06
+        // Vanilla flat sprint reaches ~0.28 b/tick; capping at 0.20 blocked normal running rises.
+        if (along < .09 || along > .35 || Math.abs(velocity.x * dz - velocity.z * dx) > .06
                 || dx * viewX + dz * viewZ < .85 || Math.abs(pos.y - Math.rint(pos.y)) > .05) return false;
         // The extra impulse goes where the player faces. Recheck the
         // corridor on that bearing, including motion carried into takeoff.

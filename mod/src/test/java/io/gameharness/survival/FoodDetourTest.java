@@ -43,6 +43,12 @@ final class FoodDetourTest {
         assertTrue(meals.mayForage(stone, axe, false, 5, 6), "health emergency");
         assertTrue(meals.mayForage(wood, pick, false, 20, 3), "near starvation");
         assertTrue(meals.mayForage(order(TaskKind.DIG_DOWN, "staircase"), null, false, 15, 8));
+        // Healthy mining/digging/caving must not climb out to wander blindly with no food lead.
+        assertFalse(meals.mayForage(order(TaskKind.MINE_ORE, "iron"), null, false, 20, 8));
+        assertFalse(meals.mayForage(order(TaskKind.DIG_DOWN, "staircase"), null, false, 18, 8));
+        assertFalse(meals.mayForage(order(TaskKind.EXPLORE_CAVE, "iron"), null, false, 20, 7));
+        assertTrue(meals.mayForage(order(TaskKind.MINE_ORE, "iron"), null, true, 20, 8));
+        assertTrue(meals.mayForage(order(TaskKind.MINE_ORE, "iron"), null, false, 20, 3));
     }
 
     @Test void anUnpaidSearchYieldsToRelocationAndCannotReinstallOnTheSameWork() {

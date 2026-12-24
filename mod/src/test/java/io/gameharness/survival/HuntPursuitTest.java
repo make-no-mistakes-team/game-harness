@@ -15,6 +15,7 @@ final class HuntPursuitTest {
         assertTrue(brief.chaseRabbit(1, 11, false, true, 6));
         var meal = HuntPursuit.Mode.FORAGE;
         assertFalse(meal.chaseRabbit(1, 8, false, false, 11));
+        assertFalse(meal.chaseRabbit(1, 8, false, false, 3));
         assertTrue(meal.chaseRabbit(8, 8, false, false, 6));
         assertTrue(meal.chaseRabbit(1, 2, false, false, 7));
         assertTrue(HuntPursuit.Mode.SPECIES.chaseRabbit(1, 11, false, false, 20));

@@ -1003,6 +1003,14 @@ final class TaskRunner {
     }
 
     void observeTravel(ClientPlayerEntity player, boolean safetyActive, int tick) {
+        if (safetyActive && active != null && active.kind() == TaskKind.MINE_STONE
+                && activeTargetBlock != null && player.isTouchingWater()
+                && activeTargetBlock.getSquaredDistance(player.getBlockPos()) <= 16 * 16) {
+            // Do not climb back onto the bank and walk straight back into the same wet stone target.
+            blacklistNearbyObserved(perception.observedStone(), activeTargetBlock, 2, 2);
+            activeTargetBlock = null;
+            route.clear();
+        }
         if (safetyActive && player.isOnGround() && !route.isMidPillar() && !route.isMidBridge()
                 && !motor.isMining() && (uphill.owns(route.currentPlan())
                     || travelProgress.displacedReturn(route.currentPlan(), travelFeet(player)))) {
@@ -1115,6 +1123,7 @@ final class TaskRunner {
         var world = client.world;
         if (player == null || world == null || !player.isAlive()) return;
         lastTick = currentTick;
+        motor.setReservedScaffoldTarget(null);
         if (replanCooldown > 0) replanCooldown--;
         route.memory().expire(currentTick);
         // The entity list can still be empty while joining or changing
@@ -2481,6 +2490,8 @@ final class TaskRunner {
 
         if (activeTargetBlock != null) {
             if (player.isSubmergedInWater() || (player.isTouchingWater() && !player.isOnGround())) {
+                blacklistNearbyObserved(perception.observedStone(), activeTargetBlock, 2, 2);
+                activeTargetBlock = null;
                 clearRouteForExplore();
                 exploreForResources(player, world, currentTick, "getting onto dry land before mining stone");
                 return;
@@ -2511,7 +2522,7 @@ final class TaskRunner {
             Pathfinder.Goal stance = MiningFace.quarryApproach(activeTargetBlock, perception);
             int scaffolds = below ? 0 : scaffoldCount(player);
             Pathfinder.Options opts = tread || localRepair ? OreRecovery.QUARRY_WALK : trySurfaceWalk
-                ? Pathfinder.Options.surface(scaffolds, player.getHealth() > 10f)
+                ? Pathfinder.Options.surface(0, player.getHealth() > 10f)
                 : Pathfinder.Options.mining(scaffolds, player.getHealth() > 10f, true);
             RouteExecutor.Status st = navigateToward(player, stance, opts, currentTick);
             if (st == RouteExecutor.Status.STUCK && trySurfaceWalk && !localRepair) {
@@ -2907,7 +2918,8 @@ final class TaskRunner {
             lookForOrePassage(player, target, tick);
             return;
         }
-        int blocks = scaffoldCount(player);
+        String reserved = !landmark && active != null && active.kind() == TaskKind.GATHER_BLOCK ? active.target() : null;
+        int blocks = scaffoldCountExcluding(player, reserved);
         Pathfinder.Goal stance;
         Pathfinder.Options opts;
         boolean intermediate = false;
@@ -3115,6 +3127,21 @@ final class TaskRunner {
         return observed != null && isStoneBlock(observed) && !quarry.missedNearby(pos, lastTick);
     }
 
+    private boolean touchesWater(BlockPos pos) {
+        return touchesWater(perception, pos);
+    }
+
+    static boolean touchesWater(Perception sight, BlockPos pos) {
+        if (sight == null) return false;
+        BlockState self = sight.getObserved(pos);
+        if (self != null && self.getFluidState().isIn(net.minecraft.registry.tag.FluidTags.WATER)) return true;
+        for (Direction d : Direction.values()) {
+            BlockState adj = sight.getObserved(pos.offset(d));
+            if (adj != null && adj.getFluidState().isIn(net.minecraft.registry.tag.FluidTags.WATER)) return true;
+        }
+        return false;
+    }
+
     private BlockPos findBestStoneTarget(ClientPlayerEntity player, ClientWorld world, BlockPos furnace, boolean adjacentOnly) {
         return findBestStoneTarget(player, world, furnace, adjacentOnly, portalQuarryFor(active));
     }
@@ -3138,6 +3165,8 @@ final class TaskRunner {
                     || portal.protects(pos) || !PortalKit.outside(bank, pos))) continue;
             if (distance > 8 * 8 && (best != null || adjacentOnly || distance >= approachCost)) continue;
             if (!isObservedStone(pos) || !safeMineSite(player, pos)) continue;
+            // On dry surface ground, skip shoreline/submerged stone instead of walking or bridging into a river.
+            if (furnace == null && bank == null && !isUndergroundOrRoofed(player, world) && touchesWater(pos)) continue;
             BlockState upper = perception.getObserved(pos.getX(), feet.getY() + 1, pos.getZ());
             boolean upperSolid = upper != null && !Perception.isPassable(upper);
             if (dy < 0 && upperSolid) continue;
@@ -4669,6 +4698,24 @@ final class TaskRunner {
                 && "local".equals(work.source()) && "stone_pickaxe".equals(work.target())) return null;
         int ready = GuiHands.countEdibleFood(player, false);
         if (FoodRecovery.hasRecoveryMeal(hp, hunger, ready)) return null;
+        if (ready == 0 && urgent && (GuiHands.countItem(player, Items.HAY_BLOCK) > 0 || GuiHands.countItem(player, Items.WHEAT) >= 3)) {
+            if (!isLocalTaskOnCooldown(TaskKind.CRAFT, "bread", tick)
+                    && safeForFood(player, tick) && player.isOnGround() && !player.isTouchingWater()
+                    && dryMiningRim(player.getBlockPos())
+                    && (GuiHands.countItem(player, Items.CRAFTING_TABLE) > 0
+                        || findNearbyWorkstation(player, world, Blocks.CRAFTING_TABLE, 12) != null
+                        || GuiHands.countLogs(player) >= 1 || GuiHands.countPlanks(player) >= 4)) {
+                int hay = GuiHands.countItem(player, Items.HAY_BLOCK);
+                int breadTarget = GuiHands.countItem(player, Items.BREAD)
+                    + (hay * 9 + GuiHands.countItem(player, Items.WHEAT)) / 3;
+                if (breadTarget > GuiHands.countItem(player, Items.BREAD)) {
+                    return foodRecovery.commit(localTask(TaskKind.CRAFT, "bread", breadTarget, null), tick);
+                }
+            }
+            // Wait to finish wood collection when bread ingredients are already in the pack.
+            if (work != null && work.kind() == TaskKind.GATHER_WOOD && !FoodRecovery.critical(hp, hunger) && hunger > 3)
+                return null;
+        }
         int raw = countRawMeat(player);
         if (raw > 0) {
             // A meal collected on the way can be cooked now instead of waiting
@@ -4701,6 +4748,10 @@ final class TaskRunner {
         if (plant != null && reachableForage(player, plant)) return true;
         for (LivingEntity animal : perception.visibleLiving()) {
             if (animal.squaredDistanceTo(player) > 12 * 12) break;
+            if (animal instanceof net.minecraft.entity.passive.RabbitEntity
+                    && Motor.bestHotbarWeaponScore(player) < 4
+                    && !FoodRecovery.critical(player.getHealth(), player.getHungerManager().getFoodLevel())
+                    && player.getHungerManager().getFoodLevel() > 3) continue;
             boolean fish = FoodRecovery.fishing(Registries.ENTITY_TYPE.getId(animal.getType()).getPath());
             if ((fish || Perception.isFoodAnimal(animal)) && affordableQuarry(player, animal, fish,
                     HuntPursuit.Mode.PASS_BY, tick)) return true;
@@ -4914,6 +4965,11 @@ final class TaskRunner {
                     || wood && findImmediateReachableLog(player, world) != null);
                 if (!hunt.tracking() && (urgent || !primary) && harvestForage(player, world, currentTick, true)) return true;
                 if (!hunt.tracking() && !urgent && !hunt.canStart(currentTick)) return false;
+                // Do not detour to hunt animals when carried hay/wheat only needs wood for a crafting table.
+                if (ready == 0 && active.kind() == TaskKind.GATHER_WOOD && hunger > 3
+                        && !FoodRecovery.critical(player.getHealth(), hunger)
+                        && (GuiHands.countItem(player, Items.HAY_BLOCK) > 0 || GuiHands.countItem(player, Items.WHEAT) >= 3))
+                    return false;
                 var opportunity = new HuntPursuit.Opportunity(urgent, wood, primary, ready + raw, hunger,
                     Motor.bestHotbarWeaponScore(player));
                 return pursueFood(player, world, currentTick, null, opportunity);
@@ -7684,6 +7740,7 @@ final class TaskRunner {
             tickMineOre(player, world, currentTick);
             return;
         }
+        motor.setReservedScaffoldTarget(cleanTarget);
         int have = countMatchingItemByName(player, cleanTarget);
         if (have >= Math.max(1, active.count())) {
             finishActive("completed", "gathered " + have + " " + target, currentTick);
@@ -10422,7 +10479,7 @@ final class TaskRunner {
         if (tick < nextBlockSwap || client.currentScreen != null || gui.isBusy() || !player.isOnGround()
                 || player.isUsingItem() || motor.isMining() || route.isMidPillar()) return false;
         var inventory = player.getInventory();
-        int best = passageStack(inventory, missing);
+        int best = passageStack(inventory, missing, motor.reservedScaffoldTarget());
         if (best < 9) return false;
         ItemStack chosen = inventory.getStack(best);
         Item item = chosen.getItem();
@@ -10433,12 +10490,16 @@ final class TaskRunner {
     }
 
     static int passageStack(net.minecraft.inventory.Inventory inventory, int missing) {
+        return passageStack(inventory, missing, null);
+    }
+
+    static int passageStack(net.minecraft.inventory.Inventory inventory, int missing, String exclude) {
         int best = -1, rank = Integer.MAX_VALUE;
         // A single cheap block already on the bar can't fund a continuous climb.
         // Stage the cheapest stack that covers the deficit; count again after the swap.
         for (int i = 0; i < 36; i++) {
             ItemStack stack = inventory.getStack(i);
-            if (stack.isEmpty()) continue;
+            if (stack.isEmpty() || Motor.isReservedScaffold(stack.getItem(), exclude)) continue;
             int value = Motor.scaffoldDisposableRank(stack.getItem());
             if (value == Integer.MAX_VALUE) continue;
             if (missing > 0 && (i < 9 || stack.getCount() < missing)) value += 100;
@@ -11175,12 +11236,20 @@ final class TaskRunner {
             course.stopSwim(tick);
             return null;
         }
-        BlockPos entry = ChannelSwim.entry(feet, goal, probe);
+        // A distant landmark (>72m) may still lie straight across a narrow river.
+        BlockPos swimGoal = goal;
+        double gd = Math.hypot(goal.getX() - feet.getX(), goal.getZ() - feet.getZ());
+        if (gd > 70) {
+            double scale = 56.0 / gd;
+            swimGoal = new BlockPos((int) Math.round(feet.getX() + (goal.getX() - feet.getX()) * scale),
+                feet.getY(), (int) Math.round(feet.getZ() + (goal.getZ() - feet.getZ()) * scale));
+        }
+        BlockPos entry = ChannelSwim.entry(feet, swimGoal, probe);
         if (entry != null) {
             var walk = entry.equals(feet) ? null : approach.apply(entry);
             boolean reachable = entry.equals(feet) || walk != null && walk.complete() && !walk.isEmpty()
                 && entry.equals(walk.bestNode()) && walk.steps().size() <= 5;
-            if (reachable && course.channel.begin(entry, goal, tick, condition, probe))
+            if (reachable && course.channel.begin(entry, swimGoal, tick, condition, probe))
                 return new ChannelApproach(walk, null);
         }
         BlockPos tread = course.bankWalk.step(pos, goal, tick, probe);
@@ -13467,13 +13536,18 @@ final class TaskRunner {
     }
 
     static int scaffoldCount(ClientPlayerEntity player) {
+        return scaffoldCountExcluding(player, null);
+    }
+
+    static int scaffoldCountExcluding(ClientPlayerEntity player, String reserved) {
         if (player == null) return 0;
         // Count ONLY hotbar slots (0..8) matching Motor.isScaffoldItem so Pathfinder never plans PILLAR/BRIDGE
         // when Motor.findHotbarScaffold() would return -1 and spin in an INVALIDATED replan loop!
         int total = 0;
         for (int i = 0; i < 9; i++) {
             ItemStack st = player.getInventory().getStack(i);
-            if (!st.isEmpty() && Motor.isScaffoldItem(st.getItem())) {
+            if (!st.isEmpty() && Motor.isScaffoldItem(st.getItem())
+                    && !Motor.isReservedScaffold(st.getItem(), reserved)) {
                 total += st.getCount();
             }
         }

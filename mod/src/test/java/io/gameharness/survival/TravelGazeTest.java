@@ -244,6 +244,9 @@ final class TravelGazeTest {
                 assertTrue(DryJump.runningRise(run, velocity, dx, dz, dx, dz, terrain::get, live));
                 assertTrue(1.5 - offset > .48 + .29 + .3, "the shoulder clears the lip");
             }
+            // Full vanilla sprint speed (~0.28 b/tick) must still qualify for a running rise.
+            var fullSprint = new Vec3d(.28 * dx, 0, .28 * dz);
+            assertTrue(DryJump.runningRise(pos, fullSprint, dx, dz, dx, dz, terrain::get, live));
             assertFalse(DryJump.runningRise(pos, velocity, dx, dz, dz, -dx, terrain::get, live));
             assertFalse(DryJump.runningRise(pos, Vec3d.ZERO, dx, dz, dx, dz, terrain::get, live));
             var far = pos.add(-dx, 0, -dz);
@@ -278,6 +281,34 @@ final class TravelGazeTest {
         assertFalse(Motor.clearRunway(sight, pos.add(0, 1, 0), 1, 0));
         sight.recordObserved(a.east(3).down(), Blocks.AIR.getDefaultState(), false);
         assertFalse(Motor.clearRunway(sight, pos, 1, 0));
+    }
+
+    @Test
+    void terrainRunwayAllowsSafeSingleBlockStepsButRejectsDropsAndHazards() {
+        VanillaTags.load();
+        var sight = new Perception(null, false);
+        var a = BlockPos.ORIGIN;
+        var pos = Vec3d.ofBottomCenter(a);
+        // Step up 1 block at +1, level at +2, step down 1 block at +3.
+        sight.recordObserved(a.east(1), Blocks.SAND.getDefaultState(), false);
+        sight.recordObserved(a.east(1).up(), Blocks.AIR.getDefaultState(), false);
+        sight.recordObserved(a.east(1).up(2), Blocks.AIR.getDefaultState(), false);
+        sight.recordObserved(a.east(2).down(), Blocks.SAND.getDefaultState(), false);
+        sight.recordObserved(a.east(2), Blocks.AIR.getDefaultState(), false);
+        sight.recordObserved(a.east(2).up(), Blocks.AIR.getDefaultState(), false);
+        sight.recordObserved(a.east(3).down(2), Blocks.SAND.getDefaultState(), false);
+        sight.recordObserved(a.east(3).down(), Blocks.AIR.getDefaultState(), false);
+        sight.recordObserved(a.east(3), Blocks.AIR.getDefaultState(), false);
+        sight.recordObserved(a.east(3).up(), Blocks.AIR.getDefaultState(), false);
+        assertFalse(Motor.clearRunway(sight, pos, 1, 0), "strict level runway still rejects dunes");
+        assertTrue(Motor.clearTerrainRunway(sight, pos, 1, 0), "open-country runway allows +/- 1 block steps");
+        // Two-block drop at +3 must be rejected.
+        sight.recordObserved(a.east(3).down(2), Blocks.AIR.getDefaultState(), false);
+        assertFalse(Motor.clearTerrainRunway(sight, pos, 1, 0));
+        // Water hazard at +3 must be rejected.
+        sight.recordObserved(a.east(3).down(2), Blocks.SAND.getDefaultState(), false);
+        sight.recordObserved(a.east(3).down(), Blocks.WATER.getDefaultState(), false);
+        assertFalse(Motor.clearTerrainRunway(sight, pos, 1, 0));
     }
 
     @Test

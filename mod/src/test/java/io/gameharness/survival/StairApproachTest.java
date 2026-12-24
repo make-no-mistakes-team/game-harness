@@ -149,6 +149,53 @@ final class StairApproachTest {
         assertTrue(StairApproach.ready(sight, ORIGIN));
     }
 
+    @Test void steppingOffARecentlyApprovedRimIntoWetFootingRetiresThatRimInsteadOfOscillating() {
+        var rim = ORIGIN;
+        var wet = rim.east();
+        var inland = rim.west(4);
+        tread(rim, Blocks.SAND);
+        tread(rim.north(), Blocks.SAND);
+        tread(wet, Blocks.SAND);
+        // Water sits within beach radius 3 of wet (x=-1..+5), outside radius 3 of rim (x=-8..-2).
+        sight.recordObserved(wet.east(3).down(), Blocks.WATER.getDefaultState(), false);
+        sight.recordObserved(wet.east(3).south().down(), Blocks.WATER.getDefaultState(), false);
+        tread(inland, Blocks.SANDSTONE);
+        tread(inland.west(), Blocks.SANDSTONE);
+        assertEquals(DIG, decide(rim, 10));
+        // Stepping onto wet cell immediately after DIG must not send the player straight back to rim.
+        var next = decide(wet, 14);
+        assertNotEquals(rim, search.target());
+        assertEquals(APPROACH, next);
+        assertEquals(inland, search.target());
+    }
+
+    @Test void reservedScaffoldTargetSkipsGatheredPlanksOnly() {
+        assertTrue(Motor.isReservedScaffold(net.minecraft.item.Items.DARK_OAK_PLANKS, "dark_oak_planks"));
+        assertTrue(Motor.isReservedScaffold(net.minecraft.item.Items.DARK_OAK_PLANKS, "minecraft:dark_oak_planks"));
+        assertFalse(Motor.isReservedScaffold(net.minecraft.item.Items.OAK_PLANKS, "dark_oak_planks"));
+        assertFalse(Motor.isReservedScaffold(net.minecraft.item.Items.COBBLESTONE, "dark_oak_planks"));
+        assertFalse(Motor.isReservedScaffold(net.minecraft.item.Items.DARK_OAK_PLANKS, null));
+        var inv = new net.minecraft.inventory.SimpleInventory(36);
+        inv.setStack(0, new net.minecraft.item.ItemStack(net.minecraft.item.Items.DARK_OAK_PLANKS, 2));
+        assertEquals(0, TaskRunner.passageStack(inv, 0, null));
+        assertEquals(-1, TaskRunner.passageStack(inv, 0, "dark_oak_planks"));
+        inv.setStack(10, new net.minecraft.item.ItemStack(net.minecraft.item.Items.DIRT, 4));
+        assertEquals(10, TaskRunner.passageStack(inv, 0, "dark_oak_planks"));
+    }
+
+    @Test void touchesWaterFlagsShorelineAndSubmergedStoneOnly() {
+        var dry = new BlockPos(10, 64, 10);
+        sight.recordObserved(dry, Blocks.STONE.getDefaultState(), false);
+        for (var d : net.minecraft.util.math.Direction.values()) {
+            sight.recordObserved(dry.offset(d), Blocks.STONE.getDefaultState(), false);
+        }
+        assertFalse(TaskRunner.touchesWater(sight, dry));
+        sight.recordObserved(dry.east(), Blocks.WATER.getDefaultState(), false);
+        assertTrue(TaskRunner.touchesWater(sight, dry));
+        sight.recordObserved(dry, Blocks.WATER.getDefaultState(), false);
+        assertTrue(TaskRunner.touchesWater(sight, dry));
+    }
+
     @Test void onAColdStartLookForLandAndUseNewEvidenceWithoutDiggingAtATree() {
         tread(ORIGIN, Blocks.ICE);
         assertEquals(LOOK, decide(ORIGIN, 1));

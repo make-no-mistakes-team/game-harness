@@ -16,7 +16,8 @@ final class StairApproach {
     enum Action { DIG, LOOK, APPROACH, SCOUT, BLOCKED, DESCEND }
     private final List<BlockPos> rejected = new ArrayList<>();
     private final LedgeExit.Trail trail = new LedgeExit.Trail();
-    private BlockPos origin, target;
+    private BlockPos origin, target, lastDig;
+    private int lastDigTick = -1000;
     private int localFailures;
     private int spent, last, check, progress, looks, sinceLook, refusedAt = -1;
     private float turn, initialYaw;
@@ -150,8 +151,17 @@ final class StairApproach {
                 || feet.getSquaredDistance(origin) > 72 * 72)) clear();
         last = tick;
         if (grounded && ready(sight, feet) && accept.test(feet)) {
+            BlockPos chosen = feet.toImmutable();
             clear();
+            lastDig = chosen;
+            lastDigTick = tick;
             return Action.DIG;
+        }
+        // If stepping off a just-approved stair rim immediately lands in wet/thin
+        // footing, retire that rim instead of walking back and forth across the seam.
+        if (!active() && lastDig != null && tick - lastDigTick <= 40 && feet.getSquaredDistance(lastDig) <= 9) {
+            if (!rejected.contains(lastDig)) rejected.add(lastDig);
+            lastDig = null;
         }
         if (!active()) {
             origin = feet.toImmutable();

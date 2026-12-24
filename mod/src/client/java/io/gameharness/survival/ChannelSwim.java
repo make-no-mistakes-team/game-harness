@@ -15,7 +15,7 @@ final class ChannelSwim {
     record Step(Action action, BlockPos target, double bearing) {}
     record Condition(float health, int food, int air, boolean threatened, boolean hurt) {
         boolean ready() {
-            return health >= 16 && food >= 14 && air >= 260 && !threatened && !hurt;
+            return health >= 16 && food >= 10 && air >= 260 && !threatened && !hurt;
         }
     }
 
@@ -320,7 +320,7 @@ final class ChannelSwim {
         }
         BlockPos step = leg(pos, end, probe);
         if (step == null) {
-            if (++waiting > 14) {
+            if (++waiting > (!entered && !returning ? 28 : 14)) {
                 if (returning || !entered) return finish(Action.ABORT, null, tick);
                 turnBack();
             }

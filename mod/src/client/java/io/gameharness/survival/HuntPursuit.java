@@ -43,7 +43,7 @@ final class HuntPursuit {
         boolean chaseRabbit(double weapon, int hunger, boolean contact, boolean pursuing, double distance) {
             if (this == SPECIES || contact || pursuing) return true;
             if (this == PASS_BY) return weapon >= 4 && distance <= 5;
-            return distance <= (weapon >= 4 || hunger <= 3 ? 9 : 4);
+            return (weapon >= 4 || hunger <= 3) && distance <= 9;
         }
 
         /** A fish on the far side of the water is not an incidental meal. */

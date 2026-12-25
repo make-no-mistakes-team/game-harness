@@ -2180,7 +2180,7 @@ final class TaskRunner {
                 || client.currentScreen != null || !LedgeExit.dryLeaf(perception.getObserved(feet.down()))
                 || !feet.equals(ledgeTread(player)) || route.isMidPillar() || route.isMidBridge()
                 || !canopy.checking() && !canopy.descending() && (motor.isMining() || route.hasPlan() && route.currentPlan().complete())
-                || descent.preferredMethod() == SafeDescent.Method.AVOID || ledgeExit != null
+                || ledgeExit != null
                 || tick < ledgeRetryTick || reflexes.flood.near(feet) || perception.hasIncomingArrow()
                 || !perception.activeThreats(player).isEmpty()) return false;
         double bearing = activeTargetBlock == null ? exploreHeadingRad :
@@ -12527,7 +12527,8 @@ final class TaskRunner {
                 || route.isMidPillar() || route.isMidBridge() || motor.isMining() || committedOreWork()
                 || passage.target() != null || course.swimming() || crossing.active() || shoreExit.active()
                 || ledgeExit != null || ledgeCut != null || tick < ledgeRetryTick || reflexes.flood.near(player.getBlockPos())
-                || descent.preferredMethod() == SafeDescent.Method.AVOID || perception.hasIncomingArrow()
+                || (descent.preferredMethod() == SafeDescent.Method.AVOID && !isOnTreeCanopy(player.getBlockPos()))
+                || perception.hasIncomingArrow()
                 || !perception.activeThreats(player).isEmpty() || escapeHeading != null && tick - escapedAt < 100) return false;
         BlockPos tread = ledgeTread(player);
         if (tread == null) return false;
@@ -12568,9 +12569,10 @@ final class TaskRunner {
 
     private boolean recoverLedge(ClientPlayerEntity player, ClientWorld world, int tick) {
         BlockPos tread = ledgeTread(player);
+        boolean onCanopy = tread != null && isOnTreeCanopy(tread);
         if (tread == null || !canMineNow(player) || player.hasVehicle() || player.isOnFire()
                 || perception.hasIncomingArrow() || !perception.activeThreats(player).isEmpty()
-                || descent.preferredMethod() == SafeDescent.Method.AVOID) return false;
+                || (descent.preferredMethod() == SafeDescent.Method.AVOID && !onCanopy)) return false;
         double heading = active.pos() == null ? exploreHeadingRad
             : Math.atan2(active.pos().getZ() - tread.getZ(), active.pos().getX() - tread.getX());
         LedgePlan plan = ledgePlan(player, tread, heading, true);
@@ -12587,7 +12589,8 @@ final class TaskRunner {
             progressMonitor.recordLocalEscapeHandled(tread, "cut_lower_step", tick);
             return beginLedgeCut(player, plan.target(), tick);
         }
-        if (!descent.tryShortDrop(player, world, tick, progressMonitor)) return false;
+        if (descent.preferredMethod() == SafeDescent.Method.AVOID
+                || !descent.tryShortDrop(player, world, tick, progressMonitor)) return false;
         statusText = descent.statusText();
         return true;
     }
@@ -12613,7 +12616,7 @@ final class TaskRunner {
         BlockPos tread = ledgeTread(player);
         if (tread != null && canMineNow(player) && tick < ledgeCutUntil && !player.isOnFire()
                 && !player.isUsingItem() && !player.hasVehicle() && client.currentScreen == null
-                && descent.preferredMethod() != SafeDescent.Method.AVOID
+                && (descent.preferredMethod() != SafeDescent.Method.AVOID || isOnTreeCanopy(tread))
                 && !perception.hasIncomingArrow() && perception.activeThreats(player).isEmpty()) {
             if (step.equals(motor.lastBrokenBlock()) && motor.lastBrokenTick() >= tick - 1
                     && LedgeExit.valid(tread, step, player.getHealth(), this::checkedTread)) {

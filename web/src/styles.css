@@ -184,7 +184,7 @@ img.px{image-rendering:pixelated;display:block}
 .book{min-height:145px}.book h3{text-transform:uppercase}.fw{display:block;position:relative;overflow-anchor:none}
 .feed{margin-top:0;padding:4px 0}.feed li.empty{display:block}.feed p{overflow-wrap:anywhere}
 .feed time{color:#b6a281}.feed p{color:#d1c5af}
-.earlier,.text-button{font:800 14px var(--body);color:var(--acc);text-decoration:underline;text-underline-offset:3px}
+.earlier,.text-button{background:transparent;font:800 14px var(--body);color:var(--acc);text-decoration:underline;text-underline-offset:3px}
 .earlier{display:block;padding:3px 0 14px!important}.feed-error{padding-top:8px}
 .feed li.current p{color:var(--ink);font-weight:800}.feed li.future p{color:#a99d88}
 .thought-seek{display:grid;grid-template-columns:64px minmax(0,1fr);align-items:baseline;gap:12px;text-align:left;width:100%;padding:3px!important;background:transparent;color:inherit}

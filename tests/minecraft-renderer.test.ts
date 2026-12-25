@@ -18,7 +18,9 @@ test("the private display can use a probed hardware renderer without inheriting 
 test("failed, partial, software and incompatible probes leave the original display alone", async () => {
   const signal = new AbortController().signal;
   for (const result of [base, "", gpu.replace("yes", "no"), gpu.replace("4.6", "3.1"),
-    gpu.replace("Vulkan", "Vulkan llvmpipe"), "Accelerated: yes"]) {
+    gpu.replace("Vulkan", "Vulkan llvmpipe"), "Accelerated: yes",
+    `MESA: error: zink: could not create swapchain\n${gpu}`,
+    `MESA: info: vulkan: No DRI3 support detected\n${gpu}`]) {
     expect(await renderEnvironment(env, signal, async s => s === env ? base : result)).toBe(env);
   }
   expect(await renderEnvironment(env, signal, async () => { throw Error("not installed"); })).toBe(env);

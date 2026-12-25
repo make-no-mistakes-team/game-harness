@@ -45,7 +45,7 @@ export const VIEW_CHUNKS = 12;
 // Keep rendering turns between ticks even when vanilla would classify it
 // as AFK. This file is written only in the isolated client directory.
 const CLIENT_OPTIONS =
-  `version:4189\npauseOnLostFocus:false\nmaxFps:120\ninactivityFpsLimit:"minimized"\nenableVsync:false\nfullscreen:false\nrenderDistance:${VIEW_CHUNKS}\nsimulationDistance:6\nautoJump:false\ngamma:1.0\nshowSubtitles:true\nchatVisibility:2\nonboardAccessibility:false\nskipMultiplayerWarning:true\ntutorialStep:none\njoinedFirstServer:true\n`;
+  `version:4189\npauseOnLostFocus:false\nmaxFps:60\ninactivityFpsLimit:"minimized"\nenableVsync:false\nfullscreen:false\nrenderDistance:${VIEW_CHUNKS}\nsimulationDistance:6\ngraphicsMode:0\nrenderClouds:"fast"\nbiomeBlendRadius:0\nentityShadows:false\nparticles:1\nprioritizeChunkUpdates:0\nautoJump:false\ngamma:1.0\nshowSubtitles:true\nchatVisibility:2\nonboardAccessibility:false\nskipMultiplayerWarning:true\ntutorialStep:none\njoinedFirstServer:true\n`;
 
 export interface ClientOptions {
   dataDir?: string;
@@ -460,8 +460,10 @@ export class MinecraftClient {
       ...("MESA_LOADER_DRIVER_OVERRIDE" in env && env.MESA_LOADER_DRIVER_OVERRIDE === "zink"
         ? ["-Dgh.agent.x11Present=true"] : []),
       ...javaProxyArguments(process.env),
-      "-Xms512M",
+      "-Xms1024M",
       "-Xmx2048M",
+      "-XX:+UseG1GC",
+      "-XX:MaxGCPauseMillis=20",
       "-XX:-CreateCoredumpOnCrash",
       "-Djava.awt.headless=true",
       `-Duser.home=${this.directory}`,

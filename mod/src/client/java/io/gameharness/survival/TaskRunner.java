@@ -2179,12 +2179,24 @@ final class TaskRunner {
         if (changingPlan || !canMineNow(player) || player.hasVehicle() || player.isOnFire() || player.isUsingItem()
                 || client.currentScreen != null || !LedgeExit.dryLeaf(perception.getObserved(feet.down()))
                 || !feet.equals(ledgeTread(player)) || route.isMidPillar() || route.isMidBridge()
-                || !canopy.checking() && (motor.isMining() || route.hasPlan() && route.currentPlan().complete())
+                || !canopy.checking() && !canopy.descending() && (motor.isMining() || route.hasPlan() && route.currentPlan().complete())
                 || descent.preferredMethod() == SafeDescent.Method.AVOID || ledgeExit != null
                 || tick < ledgeRetryTick || reflexes.flood.near(feet) || perception.hasIncomingArrow()
                 || !perception.activeThreats(player).isEmpty()) return false;
         double bearing = activeTargetBlock == null ? exploreHeadingRad :
             Math.atan2(activeTargetBlock.getZ() - feet.getZ(), activeTargetBlock.getX() - feet.getX());
+        // With geometric-only outer cells, inspect adjacent lower leaves ahead
+        // before deciding the crown has no cuttable window.
+        if (!canopy.checking()) {
+            Direction ahead = Direction.fromHorizontalDegrees((float) Math.toDegrees(bearing) - 90);
+            for (Direction side : new Direction[]{ahead, ahead.rotateYClockwise(),
+                    ahead.rotateYCounterclockwise(), ahead.getOpposite()}) {
+                BlockPos lower = feet.offset(side).down();
+                if (perception.getObserved(lower) == null && perception.isSolidGeometry(lower.getX(), lower.getY(), lower.getZ())) {
+                    perception.inspectChannelPoint(Vec3d.ofCenter(lower));
+                }
+            }
+        }
         var move = canopy.next(feet, bearing, tick, player.getHealth(), this::checkedTread,
             p -> !behindRetreat(feet, p) && canCutLeaf(player, p));
         if (move == null || behindRetreat(feet, move.cell())) return false;
@@ -5456,11 +5468,24 @@ final class TaskRunner {
         }
         if (activeTicks > 10 && !travelProgress.retracing(route.currentPlan())
                 && tryStartCaveSafeDescent(player, world, targetY)) return;
-        // A dig order is for a depth. Use safe natural drops and directional evidence
-        // along the way, but never replace the order with a count of remembered air cells.
-        if (caves != null && caves.mode() != CaveExplorer.Mode.DEEP_BRANCH_MINE) {
-            caves.setMode(CaveExplorer.Mode.DEEP_BRANCH_MINE, currentTick);
-            caveLightTarget = null;
+        // If a staircase breaks into an open cave, walk down the cave to save
+        // pickaxe durability and expose ores along the way instead of digging past it.
+        if (caves != null) {
+            BlockPos feet = player.getBlockPos();
+            if (caves.mode() == CaveExplorer.Mode.EXPLORING_CAVE) {
+                tickCaveSearch(player, world, active.target(), targetY, currentTick);
+                return;
+            }
+            if (caves.mode() != CaveExplorer.Mode.DEEP_BRANCH_MINE) {
+                caves.setMode(CaveExplorer.Mode.DEEP_BRANCH_MINE, currentTick);
+                caveLightTarget = null;
+            }
+            if (!travelProgress.retracing(route.currentPlan()) && !caves.searchStalled()
+                    && (currentTick % 8 == 0 || !route.hasPlan())
+                    && tryBranchLead(player, feet, player.getYaw(), targetY, currentTick,
+                        Pathfinder.Options.travel(scaffoldCount(player), player.getHealth() > 10f))) {
+                return;
+            }
         }
         tickDescentAndBranchMine(player, world, active.target(), targetY, currentTick);
     }
@@ -10804,6 +10829,9 @@ final class TaskRunner {
                 if (lip) exploreHeadingRad = requested;
             }
         }
+        if (isOnTreeCanopy(feet) && tryCanopyExit(player, world, currentTick)) {
+            return;
+        }
         if (lip) {
             exploreClimbingOut = false;
             sideStepUntil = 0;
@@ -12690,7 +12718,12 @@ final class TaskRunner {
             }
             ledgeSearchTicks = 0;
             motor.moveToLanding(ledgeExit, false);
-            motor.lookAlongTravel((float) Math.toDegrees(exploreHeadingRad) - 90, 18.0f, 6.0);
+            double ldx = ledgeExit.getX() + 0.5 - pos.x;
+            double ldz = ledgeExit.getZ() + 0.5 - pos.z;
+            float landingYaw = Math.hypot(ldx, ldz) > 0.25
+                ? (float) Math.toDegrees(Math.atan2(-ldx, ldz))
+                : (float) Math.toDegrees(exploreHeadingRad) - 90;
+            motor.lookAlongTravel(landingYaw, 18.0f, 6.0);
             return true;
         }
         if (ledgeStuckTicks >= 30) {

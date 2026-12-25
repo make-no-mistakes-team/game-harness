@@ -506,8 +506,10 @@ final class CaveExplorer {
         if (plan.isEmpty()) return false;
         if (plan.complete()) return true;
         BlockPos end = plan.bestNode();
+        int curGap = Math.abs(feet.getY() - targetY);
+        int endGap = Math.abs(end.getY() - targetY);
         return end.getSquaredDistance(feet) >= 3 * 3 && end.getSquaredDistance(lead) < feet.getSquaredDistance(lead)
-            && Math.abs(end.getY() - targetY) <= Math.abs(feet.getY() - targetY);
+            && (curGap > 6 ? endGap <= curGap : endGap <= 22 && end.getY() <= feet.getY() + 2);
     }
 
     // Audio biases the next descending steps. It cannot satisfy a dig order, demand
@@ -1018,7 +1020,16 @@ final class CaveExplorer {
                         && stand.getSquaredDistance(exhaustedPocket) < 6 * 6) continue;
                 int gap = Math.abs(playerFeet.getY() - targetOreY);
                 int remaining = Math.abs(stand.getY() - targetOreY);
-                if (gap > 6 ? remaining > gap - 3 : remaining > 6) continue;
+                if (diggingTick >= 0) {
+                    // Breaking into a cave while descending or branch-mining:
+                    // reject climbing back up stale stairwell shelves, but always enter
+                    // genuine descending or ore-depth caves instead of digging past them.
+                    if (gap > 6 ? remaining > gap - 1 : remaining > 22) continue;
+                } else {
+                    // Already exploring a cave we broke into: follow its full connected
+                    // passages across ore-bearing strata instead of quitting at +-6 blocks.
+                    if (gap > 12 ? remaining > gap + 4 : remaining > 28) continue;
+                }
             }
             cands.add(new FrontierCandidate(stand, s.skyLight(), true, false, s.ravineLike()));
         }

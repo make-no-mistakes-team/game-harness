@@ -15,6 +15,8 @@ final class CameraMotion {
     private int turnTick = -10;
     private int turnSince;
     private float turnBearing;
+    private int lastLargeTurnTick = -100;
+    private float lastLargeTurnSign;
     private Vec3d fixation;
     private float courseYaw, coursePitch;
     private float side, elevation;
@@ -37,6 +39,8 @@ final class CameraMotion {
     void reset() {
         stance = null;
         turnTick = -10;
+        lastLargeTurnTick = -100;
+        lastLargeTurnSign = 0;
         stop();
     }
 
@@ -54,7 +58,7 @@ final class CameraMotion {
         double turn = Math.abs(MathHelper.wrapDegrees(bearing - courseYaw));
         var path = fixation == null ? Vec3d.ZERO : pos.subtract(fixation);
         boolean advanced = fixation != null && path.horizontalLengthSquared() >= span * span;
-        if (fixation == null || advanced || turn > 58 || pitch > 32 && coursePitch < 20) {
+        if (fixation == null || advanced || turn > 58 || pitch > 34 && coursePitch < 20) {
             boolean first = fixation == null;
             // On a short plan the next key can point straight across the
             // route. Keep looking along the ground actually traversed while
@@ -71,9 +75,10 @@ final class CameraMotion {
             side = (float) (((sample >>> 8 & 255) - 127.5) * .033);
             elevation = (float) (((sample >>> 16 & 255) - 127.5) * .038);
             courseYaw = bearing;
-            coursePitch = first || pitch > 32 ? pitch : coursePitch + .45f * (pitch - coursePitch);
+            coursePitch = first || pitch >= 36 ? pitch : coursePitch + .35f * (pitch - coursePitch);
         }
-        if (pitch >= 32 || Math.abs(pitch - coursePitch) > 20) coursePitch = pitch;
+        if (pitch >= 36) coursePitch = pitch;
+        else if (Math.abs(pitch - coursePitch) > 20) coursePitch = coursePitch + .35f * (pitch - coursePitch);
         travelYaw = travelYaw(yaw, courseYaw + side, distance, tick);
         travelPitch = coursePitch + elevation;
     }
@@ -91,15 +96,22 @@ final class CameraMotion {
     float travelYaw(float current, float bearing, double distance, int tick) {
         if (distance < .85) return current;
         float delta = MathHelper.wrapDegrees(bearing - current);
-        if (Math.abs(delta) > 75) {
-            // Strafe immediately. Turn our back on a shield target or passage
-            // only once the new course survives a few actual movement ticks.
+        boolean quickReversal = Math.abs(delta) > 65
+            && lastLargeTurnSign != 0 && Math.signum(delta) != lastLargeTurnSign
+            && tick - lastLargeTurnTick <= 14;
+        if (Math.abs(delta) > 75 || quickReversal) {
+            // Strafe immediately. Turn our back on a shield target, passage, or
+            // immediate back-and-forth flip only once the new course survives.
             if (tick - turnTick > 1 || Math.abs(MathHelper.wrapDegrees(bearing - turnBearing)) > 35) {
                 turnSince = tick;
                 turnBearing = bearing;
             }
             turnTick = tick;
-            if (tick - turnSince < 3) return current;
+            if (tick - turnSince < (quickReversal ? 6 : 3)) return current;
+        }
+        if (Math.abs(delta) > 55) {
+            lastLargeTurnTick = tick;
+            lastLargeTurnSign = Math.signum(delta);
         }
         float offset = current - originYaw;
         if (Math.abs(offset + delta) > 180 && offset * delta > 0) return current;

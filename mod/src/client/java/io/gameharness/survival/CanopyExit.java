@@ -16,14 +16,17 @@ final class CanopyExit {
     private final Set<BlockPos> tried = new HashSet<>();
     private BlockPos origin, from, edge;
     private int lastTick, started, opened;
+    private boolean descending;
 
     void clear() {
         shelf.clear();
         tried.clear();
         origin = from = edge = null;
+        descending = false;
     }
 
     boolean checking() { return edge != null; }
+    boolean descending() { return descending; }
 
     Move next(BlockPos feet, double heading, int tick, float health, LedgeExit.Probe view,
               Predicate<BlockPos> canCut) {
@@ -43,14 +46,15 @@ final class CanopyExit {
             if (move != null) return move;
             edge = null;
         }
-        if (!confined) return null;
+        if (!confined && !descending) return null;
         var lower = LedgeExit.choose(feet, heading, health, view, shelf::visited);
         if (lower != null) {
             shelf.issued(lower);
+            descending = true;
             return new Move(Action.STEP, lower);
         }
         // Walkable connections on the same level used to exclude the entire
-        // crown. Open an adjacent leaf only when the walk is repeating.
+        // crown. Open an adjacent leaf only when the walk is repeating or already descending.
         Direction first = Direction.fromHorizontalDegrees((float) Math.toDegrees(heading) - 90);
         for (Direction side : new Direction[]{first, first.rotateYClockwise(),
                 first.rotateYCounterclockwise(), first.getOpposite()}) {
@@ -64,12 +68,14 @@ final class CanopyExit {
             from = feet;
             started = tick;
             opened = -1;
+            descending = true;
             return new Move(Action.CUT, leaf);
         }
         // No 1-3 block step or untried leaf window left: if healthy, step off a 4-5 block canopy edge onto witnessed ground.
         var drop = LedgeExit.canopyGroundDrop(feet, heading, health, view, shelf::visited);
         if (drop != null) {
             shelf.issued(drop);
+            descending = true;
             return new Move(Action.STEP, drop);
         }
         return null;

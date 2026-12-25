@@ -915,6 +915,10 @@ final class Pathfinder {
             if (!opts.allowBareHandedRock || hardness > 3.5 || HeldMining.needsHarvest(st)) return -1.0;
             return 110.0 + gravelPenalty;
         }
+        // Never zigzag a staircase around harvestable coal or iron ore right in its path.
+        if (hasSuitableHotbarTool(player, st) && (st.isIn(BlockTags.COAL_ORES) || st.isIn(BlockTags.IRON_ORES))) {
+            hardness = Math.min(hardness, 1.2);
+        }
         double speed = bestHotbarSpeed(player, st);
         double breakTicks = Math.min(90.0, (hardness * 30.0) / Math.max(1.0, speed));
         return rockDigCost(breakTicks, gravelPenalty);

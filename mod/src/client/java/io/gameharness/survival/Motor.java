@@ -391,9 +391,9 @@ final class Motor {
         for (int d = 1; d <= 3; d++) {
             int x = MathHelper.floor(pos.x + dx * d);
             int z = MathHelper.floor(pos.z + dz * d);
-            if (!Perception.isSolidSupport(perception.getObserved(x, y - 1, z))
-                    || !Pathfinder.dry(perception.getObserved(x, y, z))
-                    || !Pathfinder.dry(perception.getObserved(x, y + 1, z))) return false;
+            if (!perception.isSolidGeometry(x, y - 1, z)
+                    || !perception.isDryPassable(x, y, z)
+                    || !perception.isDryPassable(x, y + 1, z)) return false;
         }
         return true;
     }
@@ -407,19 +407,16 @@ final class Motor {
             int x = MathHelper.floor(pos.x + dx * d);
             int z = MathHelper.floor(pos.z + dz * d);
             if (safeDryStep(perception, x, y, z)) continue;
-            if (safeDryStep(perception, x, y - 1, z) && Pathfinder.dry(perception.getObserved(x, y + 1, z))) continue;
-            if (safeDryStep(perception, x, y + 1, z) && Perception.isSolidSupport(perception.getObserved(x, y, z))) continue;
+            if (safeDryStep(perception, x, y - 1, z) && perception.isDryPassable(x, y + 1, z)) continue;
+            if (safeDryStep(perception, x, y + 1, z) && perception.isSolidGeometry(x, y, z)) continue;
             return false;
         }
         return true;
     }
 
     private static boolean safeDryStep(Perception perception, int x, int y, int z) {
-        var floor = perception.getObserved(x, y - 1, z);
-        var body = perception.getObserved(x, y, z);
-        var head = perception.getObserved(x, y + 1, z);
-        return Perception.isSolidSupport(floor) && !Perception.isHazardBlock(floor)
-            && Pathfinder.dry(body) && Pathfinder.dry(head);
+        return perception.isSolidGeometry(x, y - 1, z) && !perception.isHazardGeometry(x, y - 1, z)
+            && perception.isDryPassable(x, y, z) && perception.isDryPassable(x, y + 1, z);
     }
 
     private void recoverWater(ClientPlayerEntity player, Vec3d v) {
@@ -1303,12 +1300,15 @@ final class Motor {
                     Vec3d drifted = pointOnFace(pos, cachedAimFace, uv[0], uv[1]);
                     Vec3d mid = cachedAimPoint.lerp(drifted, 0.5);
                     Vec3d eye = player.getEyePos();
-                    if (eye.squaredDistanceTo(drifted) <= REACH_SQ
+                    Vec3d toCur = cachedAimPoint.subtract(eye).normalize();
+                    Vec3d toNew = drifted.subtract(eye).normalize();
+                    double driftDeg = Math.toDegrees(Math.acos(MathHelper.clamp(toCur.dotProduct(toNew), -1.0, 1.0)));
+                    if (driftDeg <= 5.0 && eye.squaredDistanceTo(drifted) <= REACH_SQ
                             && rayHitsBlock(world, player, eye, mid, pos)
                             && rayHitsBlock(world, player, eye, drifted, pos)) {
                         cachedAimPoint = drifted;
                         working = true;
-                        lookAtPoint(drifted, LookMode.FINE);
+                        lookAtPoint(drifted, LookMode.NORMAL);
                         startedDrift = true;
                     }
                 }

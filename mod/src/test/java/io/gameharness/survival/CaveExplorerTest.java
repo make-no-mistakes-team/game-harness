@@ -170,4 +170,21 @@ final class CaveExplorerTest {
         assertTrue(explorer.isNearExhaustedEntrance(pocket, 18.0), "Pocket area must be marked exhausted");
         assertFalse(explorer.isVisitedOrUnreachable(new BlockPos(150, 40, 120)), "Distant real cave must remain unvisited");
     }
+
+    @Test
+    void brokenInCaveContinuesExploringConnectedPassagesBeyondSixBlocksFromTargetY() {
+        VanillaTags.load();
+        CaveExplorer explorer = new CaveExplorer();
+        Perception sight = new Perception(null, false);
+        BlockPos entry = new BlockPos(30, 16, 16);
+        BlockPos deeper = new BlockPos(36, 7, 16);
+        sight.recordObserved(deeper.down(), net.minecraft.block.Blocks.STONE.getDefaultState(), false);
+        sight.recordObserved(deeper, net.minecraft.block.Blocks.AIR.getDefaultState(), false);
+        sight.recordObserved(deeper.up(), net.minecraft.block.Blocks.AIR.getDefaultState(), false);
+        sight.recordCaveFace(net.minecraft.block.Blocks.STONE.getDefaultState(), deeper, entry,
+            net.minecraft.util.math.Vec3d.ofCenter(entry), 0, 0, 100);
+        explorer.beginExploringCave(entry, 100, true);
+        BlockPos next = explorer.selectBestCaveFrontier(sight, new BlockPos(32, 13, 16), 0f, 16, null, null, 110);
+        assertEquals(deeper, next, "Connected cave passage at y=7 should still be explored after breaking in at y=16");
+    }
 }

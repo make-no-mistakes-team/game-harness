@@ -186,16 +186,16 @@ final class MiningStance {
         }
         long h = mix(seed ^ target.asLong() ^ (tick * 0x9e3779b97f4a7c15L) ^ (breakSeq * 0x94d049bb133111ebL));
         double angle = unit(h, 0) * Math.PI * 2.0;
-        double radius = 0.11 + 0.14 * unit(h, 16);
-        double nu = MathHelper.clamp(curU + Math.cos(angle) * radius, 0.24, 0.76);
-        double nv = MathHelper.clamp(curV + Math.sin(angle) * radius, 0.24, 0.76);
-        if (Math.hypot(nu - curU, nv - curV) < 0.07) {
-            nu = curU > 0.5 ? 0.34 : 0.66;
-            nv = curV > 0.5 ? 0.36 : 0.64;
+        double radius = 0.04 + 0.05 * unit(h, 16);
+        double nu = MathHelper.clamp(curU + Math.cos(angle) * radius, 0.30, 0.70);
+        double nv = MathHelper.clamp(curV + Math.sin(angle) * radius, 0.30, 0.70);
+        if (Math.hypot(nu - curU, nv - curV) < 0.03) {
+            nu = curU > 0.5 ? 0.44 : 0.56;
+            nv = curV > 0.5 ? 0.44 : 0.56;
         }
         curU = nu;
         curV = nv;
-        nextDriftTick = tick + 18 + (int) Math.floor(unit(h, 32) * 16);
+        nextDriftTick = tick + 22 + (int) Math.floor(unit(h, 32) * 18);
         return new double[]{nu, nv};
     }
 

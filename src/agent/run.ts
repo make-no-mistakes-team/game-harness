@@ -1234,7 +1234,7 @@ async function run(goal: Goal, parentRun: string | undefined, diagnostic: Diagno
             "-hide_banner", "-loglevel", "warning", "-nostats",
             "-f", "x11grab", "-draw_mouse", "1", "-framerate", "30", "-video_size", SIZE,
             "-i", `${display.display}+0,0`, "-an",
-            "-c:v", "libx264", "-threads", "4", "-preset", "veryfast", "-crf", "23",
+            "-c:v", "libx264", "-threads", "4", "-preset", "superfast", "-crf", "23",
             "-maxrate", "3500k", "-bufsize", "3500k", "-pix_fmt", "yuv420p", "-g", "60",
             "-movflags", "+frag_keyframe+empty_moov+default_base_moof",
             video,

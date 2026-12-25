@@ -441,8 +441,12 @@ export class MinecraftClient {
       PATH: "/usr/bin:/bin", HOME: this.directory, TMPDIR: tmp, LANG: "C.UTF-8",
       ALSOFT_DRIVERS: "null",
     };
-    const env = macOS ? baseEnv : await renderEnvironment(
+    const probedEnv: Record<string, string> = macOS ? baseEnv : await renderEnvironment(
       { ...baseEnv, DISPLAY: config.display, XAUTHORITY: config.authority }, signal);
+    const eglDevice = probedEnv.GAMEHARNESS_EGL_DEVICE === "1";
+    const env = eglDevice
+      ? Object.fromEntries(Object.entries(probedEnv).filter(([key]) => key !== "GAMEHARNESS_EGL_DEVICE"))
+      : probedEnv;
     if (config.beforeConnect) {
       signal.throwIfAborted();
       await config.beforeConnect(profile.name);
@@ -452,6 +456,7 @@ export class MinecraftClient {
     if (macOS && !config.frameDescriptors) throw new Error("Missing private Minecraft frame pipe.");
     const child = spawn(this.java, [
       ...(macOS ? ["-XstartOnFirstThread", "-Dgh.agent.framePipe=true"] : []),
+      ...(eglDevice ? ["-Dgh.agent.eglDevice=true", "-Dgh.agent.x11Present=true"] : []),
       ...("MESA_LOADER_DRIVER_OVERRIDE" in env && env.MESA_LOADER_DRIVER_OVERRIDE === "zink"
         ? ["-Dgh.agent.x11Present=true"] : []),
       ...javaProxyArguments(process.env),

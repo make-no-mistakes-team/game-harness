@@ -27,3 +27,22 @@ test("failed, partial, software and incompatible probes leave the original displ
   const cancel = new AbortController();
   await expect(renderEnvironment(env, cancel.signal, async () => { cancel.abort(); return base; })).rejects.toThrow();
 });
+
+test("falls back to hardware EGL DRM device when Xvfb lacks DRI3 for Zink", async () => {
+  const signal = new AbortController().signal;
+  const swapchainFail = `MESA: error: zink: could not create swapchain\n${gpu}`;
+  const result = await renderEnvironment(env, signal, async s => s === env ? base : swapchainFail, async () => true);
+  expect(result).toEqual({ ...env, GAMEHARNESS_EGL_DEVICE: "1" });
+
+  let eglProbed = false;
+  const zinkOk = await renderEnvironment(env, signal, async s => s === env ? base : gpu, async () => {
+    eglProbed = true;
+    return true;
+  });
+  expect(zinkOk).toEqual({ ...env, LIBGL_KOPPER_DRI2: "true", MESA_LOADER_DRIVER_OVERRIDE: "zink" });
+  expect(eglProbed).toBe(false);
+
+  expect(await renderEnvironment(env, signal, async s => s === env ? base : swapchainFail, async () => {
+    throw Error("no egl");
+  })).toBe(env);
+});

@@ -21,9 +21,11 @@ import org.lwjgl.opengl.GL30;
  */
 public final class X11Present {
     private static final int WIDTH = 1280, HEIGHT = 720, ROW = WIDTH * 4;
+    private static final long EGL_PRESENT_INTERVAL_NS = 16_000_000L;
     private static boolean enabled = Boolean.getBoolean("gh.agent.x11Present")
         && ByteOrder.nativeOrder() == ByteOrder.LITTLE_ENDIAN;
     private static X11Present active;
+    private long lastPresentNs;
 
     private final X11.Display display = new X11.Display();
     private final long handle;
@@ -62,21 +64,37 @@ public final class X11Present {
 
     public static boolean present(long handle) {
         if (!enabled) return false;
+        boolean egl = EglDeviceContext.isActive();
         try {
             if (active == null) active = new X11Present(handle);
-            return active.handle == handle && active.copy();
+            if (active.handle != handle) return egl;
+            if (egl) {
+                long now = System.nanoTime();
+                if (now - active.lastPresentNs < EGL_PRESENT_INTERVAL_NS) {
+                    GL11.glFlush();
+                    return true;
+                }
+                if (active.copy(true)) {
+                    active.lastPresentNs = now;
+                } else {
+                    GL11.glFlush();
+                }
+                return true;
+            }
+            return active.copy(false);
         } catch (RuntimeException | LinkageError unavailable) {
             System.err.println("Private X11 copy unavailable, using GLFW");
             enabled = false;
-            return false;
+            return egl;
         }
     }
 
-    private boolean copy() {
+    private boolean copy(boolean egl) {
         GLFW.glfwGetFramebufferSize(handle, width, height);
+        int expectedRead = egl ? GL11.GL_FRONT : GL11.GL_BACK;
         if (width[0] != WIDTH || height[0] != HEIGHT
                 || GL11.glGetInteger(GL30.GL_READ_FRAMEBUFFER_BINDING) != 0
-                || GL11.glGetInteger(GL11.GL_READ_BUFFER) != GL11.GL_BACK
+                || GL11.glGetInteger(GL11.GL_READ_BUFFER) != expectedRead
                 || GL11.glGetInteger(GL21.GL_PIXEL_PACK_BUFFER_BINDING) != 0
                 || GL11.glGetInteger(GL11.GL_PACK_ROW_LENGTH) != 0
                 || GL11.glGetInteger(GL11.GL_PACK_SKIP_ROWS) != 0

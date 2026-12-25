@@ -16,11 +16,17 @@ final class PrivateCaptureMixinTest {
         assertFalse(MacCapture.enabled());
         assertHook(Window.class, "privateWindow");
         assertHook(Window.class, "closePresenter");
+        assertHook(Window.class, "makePrivateContextCurrent");
+        assertHook(Window.class, "setPrivateSwapInterval");
         assertHook(RenderSystem.class, "presentWindow");
         assertHook(Window.class, "privateRenderSize");
         assertHook(MinecraftClient.class, "exportFrame");
         assertHook(MinecraftClient.class, "agentFocus");
         assertHook(InputUtil.class, "leaveSystemCursorAlone");
+        assertFalse(EglDeviceContext.isActive());
+        assertTrue(EglDeviceContext.isSoftwareRenderer("llvmpipe (LLVM 22.1.8, 256 bits)"));
+        assertTrue(EglDeviceContext.isSoftwareRenderer(null));
+        assertFalse(EglDeviceContext.isSoftwareRenderer("AMD Radeon Graphics (radeonsi, renoir, ACO)"));
     }
 
     @Test void aWindowCopyPreservesPixelsAndReusesBothBuffers() {

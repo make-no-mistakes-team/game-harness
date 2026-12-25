@@ -543,7 +543,6 @@ final class Perception {
 
         // 5. If in active hostile encounter, refresh combat-flow nearest-surface geometry
         combatFlowMemory.clear();
-        physicalGeometry.clear();
         if (!incomingProjectiles.isEmpty() || (!visibleHostiles.isEmpty()
                 && visibleHostiles.get(0).distanceTo(player) <= 18.0)) {
             combatFlowUntilTick = currentTick + COMBAT_FLOW_TICKS;

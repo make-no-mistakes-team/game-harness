@@ -2046,6 +2046,7 @@ final class TaskRunner {
         if (settled && (activeTargetBlock == null
                 || !TrunkAccess.canCollect(feet, activeTargetBlock, perception) && !treeApproach.closing(route.currentPlan()))
                 && tryCanopyExit(player, world, currentTick)) return;
+        if (settled && isOnTreeCanopy(feet) && tryLowerTread(player, world, activeTargetBlock, currentTick)) return;
         // Check the lip once, before committing to travel. Never interrupt a trunk or foliage route.
         if (!underground && site == null && activeTargetBlock == null && treeApproach.target == null && atLedge(player)
                 && descendFromLedge(player, world)) {
@@ -2206,7 +2207,7 @@ final class TaskRunner {
         switch (move.action()) {
             case CUT -> {
                 motor.requestSneak();
-                motor.mineBlock(target, false, false);
+                motor.mineBlock(target, true, false);
                 statusText = "clearing a view below the canopy";
             }
             case LOOK -> {
@@ -10869,7 +10870,9 @@ final class TaskRunner {
             }
             walkDryHeading(player, world, exploreHeadingRad, currentTick, "looking for a lower landing");
             return;
-        } else if (player.isOnGround() && ledgeLastPos != null) {
+        } else if (player.isOnGround() && ledgeLastPos != null
+                && (player.getPos().squaredDistanceTo(ledgeLastPos) > 2.25
+                    || player.getY() < ledgeLastPos.y - 0.5)) {
             ledgeExit = null;
             ledgeLastPos = null;
             ledgeSearchTicks = ledgeStuckTicks = 0;
@@ -11724,13 +11727,15 @@ final class TaskRunner {
 
     /** A dry detour cannot spend a turn's cooldown sprinting into the very pond it is avoiding. */
     private boolean hasDangerousDropAhead(int bx, int by, int bz) {
-        BlockState at = perception.getObserved(bx, by, bz);
-        if (at == null || Perception.isHazardBlock(at) || !at.getFluidState().isEmpty()) return true;
-        if (!Perception.isPassable(at)) return false;
+        var at = perception.getCellKind(bx, by, bz);
+        if (at == CombatPlanner.CellKind.UNKNOWN || at == CombatPlanner.CellKind.HAZARD
+                || at == CombatPlanner.CellKind.WATER) return true;
+        if (at != CombatPlanner.CellKind.PASSABLE) return false;
         for (int drop = 1; drop <= 3; drop++) {
-            BlockState below = perception.getObserved(bx, by - drop, bz);
-            if (below == null || Perception.isHazardBlock(below) || !below.getFluidState().isEmpty()) return true;
-            if (Perception.isSolidSupport(below)) return false;
+            var below = perception.getCellKind(bx, by - drop, bz);
+            if (below == CombatPlanner.CellKind.UNKNOWN || below == CombatPlanner.CellKind.HAZARD
+                    || below == CombatPlanner.CellKind.WATER) return true;
+            if (below == CombatPlanner.CellKind.SOLID) return false;
         }
         return true;
     }
@@ -11743,26 +11748,27 @@ final class TaskRunner {
         int bx1 = (int) Math.floor(player.getX() + dx * 1.15);
         int bz1 = (int) Math.floor(player.getZ() + dz * 1.15);
         BlockState atFeet = perception.getObserved(bx1, by, bz1);
-        BlockState atHead = perception.getObserved(bx1, by + 1, bz1);
-        if (atFeet == null || atFeet.getCollisionShape(world, new BlockPos(bx1, by, bz1)).getMax(Direction.Axis.Y) > 1.25) return true;
-        if (!Perception.isPassable(atFeet) && !Perception.isPassable(atHead)) return true;
+        var feetKind = perception.getCellKind(bx1, by, bz1);
+        var headKind = perception.getCellKind(bx1, by + 1, bz1);
+        if (feetKind == CombatPlanner.CellKind.UNKNOWN
+                || atFeet != null && atFeet.getCollisionShape(world, new BlockPos(bx1, by, bz1)).getMax(Direction.Axis.Y) > 1.25) return true;
+        if (feetKind != CombatPlanner.CellKind.PASSABLE && headKind != CombatPlanner.CellKind.PASSABLE) return true;
         if (hasDangerousDropAhead(bx1, by, bz1)) return true;
         int bx2 = (int) Math.floor(player.getX() + dx * 2.15);
         int bz2 = (int) Math.floor(player.getZ() + dz * 2.15);
-        if (Perception.isPassable(atFeet)) {
+        if (feetKind == CombatPlanner.CellKind.PASSABLE) {
             // Compute actual ground level at step 1 so gentle 1-2 block/step descending hillsides
             // are NEVER misclassified as 4-block sheer cliffs!
             int step1Y = by;
             for (int drop = 1; drop <= 3; drop++) {
-                BlockState below = perception.getObserved(bx1, by - drop, bz1);
-                if (Perception.isSolidSupport(below)) {
+                if (perception.isSolidGeometry(bx1, by - drop, bz1)) {
                     step1Y = by - drop + 1;
                     break;
                 }
             }
             // Sparse air samples beyond the next step are a reason to look down,
             // not evidence of a cliff that should immediately reverse the march.
-            if (perception.getObserved(bx2, step1Y - 1, bz2) != null
+            if (perception.getCellKind(bx2, step1Y - 1, bz2) != CombatPlanner.CellKind.UNKNOWN
                     && hasDangerousDropAhead(bx2, step1Y, bz2)) return true;
         }
 
@@ -11936,11 +11942,9 @@ final class TaskRunner {
             // The bearing cannot override a blocked jump, an unrevealed drop or a hazard.
             int bx1 = (int) Math.floor(player.getX() + dx * 0.95);
             int bz1 = (int) Math.floor(player.getZ() + dz * 0.95);
-            BlockState f = perception.getObserved(bx1, by, bz1);
-            BlockState h = perception.getObserved(bx1, by + 1, bz1);
-            if (!Perception.isPassable(h) || !h.getFluidState().isEmpty() || hasDangerousDropAhead(bx1, by, bz1)) continue;
-            if (!Perception.isPassable(f) && (!Perception.isSolidSupport(f)
-                    || !Perception.isPassable(perception.getObserved(bx1, by + 2, bz1)))) continue;
+            if (!perception.isDryPassable(bx1, by + 1, bz1) || hasDangerousDropAhead(bx1, by, bz1)) continue;
+            if (!perception.isDryPassable(bx1, by, bz1) && (!perception.isSolidGeometry(bx1, by, bz1)
+                    || !perception.isDryPassable(bx1, by + 2, bz1))) continue;
             if (avoidCurrent && (detour || survey.underway() || resources) && Math.abs(wrapAngleRad(rad - currentRad)) < 0.55) score -= 50;
 
             // Follow close terrain elevation progressively (2..14 blocks)
@@ -12630,7 +12634,7 @@ final class TaskRunner {
             }
             if (step.equals(LedgeExit.stepCut(tread, exploreHeadingRad, player.getHealth(), this::checkedTread,
                     p -> p.equals(step) && canCutStep(player, p)))) {
-                motor.mineBlock(step, false, false);
+                motor.mineBlock(step, LedgeExit.dryLeaf(perception.getObserved(step)), false);
                 statusText = "opening a step at the ledge";
                 return true;
             }
@@ -12674,7 +12678,16 @@ final class TaskRunner {
         BlockState seen = perception.getObserved(leaf);
         return LedgeExit.dryLeaf(seen)
             && canMineNow(player) && safeMineSite(player, leaf) && !oreThreatened(player.getBlockPos(), leaf)
-            && canAimAt(player, leaf) && client.world.getBlockState(leaf).equals(seen);
+            && canAimAtLeaf(player, leaf) && client.world.getBlockState(leaf).equals(seen);
+    }
+
+    private boolean canAimAtLeaf(ClientPlayerEntity player, BlockPos leaf) {
+        if (canAimAt(player, leaf)) return true;
+        BlockPos top = leaf.up();
+        BlockState cover = perception.getObserved(top);
+        return cover != null && cover.isOf(Blocks.SNOW)
+            && client.world.getBlockState(top).equals(cover)
+            && canAimAt(player, top);
     }
 
     /** Commit to a sighted landing until touchdown. Never probe or cut through an unseen roof. */
@@ -12733,7 +12746,8 @@ final class TaskRunner {
             exploreHeadingRad = pickBestDryHeading(player, world, exploreHeadingRad, true, true);
             ledgeStuckTicks = 0;
         }
-        if (ledgeSearchTicks++ % 48 < 14) {
+        int scanWindow = isOnTreeCanopy(feet) ? 6 : 14;
+        if (ledgeSearchTicks++ % 48 < scanWindow) {
             float yaw = (float) Math.toDegrees(exploreHeadingRad) - 90
                 + (ledgeSearchTicks / 48 % 3 - 1) * 50;
             motor.lookAroundHumanized(yaw, 34, 30, 8, lastTick, Motor.LookMode.SCAN);

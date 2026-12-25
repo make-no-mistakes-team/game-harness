@@ -208,6 +208,7 @@ final class Perception {
     final MasonryView masonry = new MasonryView();
     private Terrain terrain = new Terrain();
     private final Map<Long, BlockState> combatFlowMemory = new HashMap<>(256);
+    private final Map<Long, CombatPlanner.CellKind> physicalGeometry = new HashMap<>(32);
     private final ArrayDeque<AudioCue> audioCues = new ArrayDeque<>();
     // Keep the listener's position, not the sound's. A bearing from another part of a cave is misleading.
     interface Hearing {
@@ -467,6 +468,7 @@ final class Perception {
         waterSounds.clear();
         lavaSounds.clear();
         combatFlowMemory.clear();
+        physicalGeometry.clear();
         combatFlowUntilTick = -1;
         visibleHostiles.clear();
         hostileMemory.clear();
@@ -541,6 +543,7 @@ final class Perception {
 
         // 5. If in active hostile encounter, refresh combat-flow nearest-surface geometry
         combatFlowMemory.clear();
+        physicalGeometry.clear();
         if (!incomingProjectiles.isEmpty() || (!visibleHostiles.isEmpty()
                 && visibleHostiles.get(0).distanceTo(player) <= 18.0)) {
             combatFlowUntilTick = currentTick + COMBAT_FLOW_TICKS;
@@ -563,17 +566,43 @@ final class Perception {
         }
     }
 
-    private void observePhysicalNeighborhood(ClientWorld world, ClientPlayerEntity player, boolean transferred) {
-        BlockPos feet = player.getBlockPos();
+    static boolean isFullPhysicalCell(int dx, int dy, int dz) {
+        if (dy == -1 || dy == 2) return dx == 0 && dz == 0;
+        return (dy == 0 || dy == 1) && Math.abs(dx) + Math.abs(dz) <= 1;
+    }
+
+    static CombatPlanner.CellKind classifyCellKind(BlockState st) {
+        if (st == null) return CombatPlanner.CellKind.UNKNOWN;
+        if (isHazardBlock(st)) return CombatPlanner.CellKind.HAZARD;
+        if (st.getFluidState().isIn(FluidTags.WATER)) return CombatPlanner.CellKind.WATER;
+        if (isSolidSupport(st)) return CombatPlanner.CellKind.SOLID;
+        if (isPassable(st)) return CombatPlanner.CellKind.PASSABLE;
+        return CombatPlanner.CellKind.UNKNOWN;
+    }
+
+    /** Record the 12 directly touching body cells as full block states and the
+     * remaining 24 corner/outer cells of the 3x3x4 neighborhood as geometric
+     * passability/hazard classes only, never feeding unseen materials into resource memory. */
+    void recordPhysicalNeighborhood(BlockPos feet, java.util.function.Function<BlockPos, BlockState> worldBlocks) {
+        physicalGeometry.clear();
         BlockPos.Mutable m = new BlockPos.Mutable();
         for (int dx = -1; dx <= 1; dx++) {
             for (int dz = -1; dz <= 1; dz++) {
                 for (int dy = -1; dy <= 2; dy++) {
                     m.set(feet.getX() + dx, feet.getY() + dy, feet.getZ() + dz);
-                    recordObserved(m.toImmutable(), world.getBlockState(m), false);
+                    BlockState state = worldBlocks.apply(m);
+                    if (isFullPhysicalCell(dx, dy, dz)) {
+                        recordObserved(m.toImmutable(), state, false);
+                    } else {
+                        physicalGeometry.put(m.asLong(), classifyCellKind(state));
+                    }
                 }
             }
         }
+    }
+
+    private void observePhysicalNeighborhood(ClientWorld world, ClientPlayerEntity player, boolean transferred) {
+        recordPhysicalNeighborhood(player.getBlockPos(), world::getBlockState);
         // The last rendered crosshair can still refer to the previous dimension.
         if (!transferred && client.crosshairTarget instanceof BlockHitResult bhr && bhr.getType() == HitResult.Type.BLOCK
                 && player.getEyePos().distanceTo(bhr.getPos()) <= player.getBlockInteractionRange()) {
@@ -1148,15 +1177,7 @@ final class Perception {
     }
 
     CombatPlanner.CellProbe combatFlowProbe() {
-        return (x, y, z) -> {
-            BlockState st = getObserved(x, y, z);
-            if (st == null) return CombatPlanner.CellKind.UNKNOWN;
-            if (isHazardBlock(st)) return CombatPlanner.CellKind.HAZARD;
-            if (st.getFluidState().isIn(FluidTags.WATER)) return CombatPlanner.CellKind.WATER;
-            if (isSolidSupport(st)) return CombatPlanner.CellKind.SOLID;
-            if (isPassable(st)) return CombatPlanner.CellKind.PASSABLE;
-            return CombatPlanner.CellKind.UNKNOWN;
-        };
+        return this::getCellKind;
     }
 
     List<Entity> incomingProjectiles() { return incomingProjectiles; }
@@ -1513,6 +1534,40 @@ final class Perception {
 
     BlockState getObserved(BlockPos pos) {
         return getObserved(pos.getX(), pos.getY(), pos.getZ());
+    }
+
+    CombatPlanner.CellKind getPhysicalKind(int x, int y, int z) {
+        return physicalGeometry.getOrDefault(BlockPos.asLong(x, y, z), CombatPlanner.CellKind.UNKNOWN);
+    }
+
+    CombatPlanner.CellKind getCellKind(int x, int y, int z) {
+        BlockState st = getObserved(x, y, z);
+        if (st != null) return classifyCellKind(st);
+        return getPhysicalKind(x, y, z);
+    }
+
+    boolean isDryPassable(int x, int y, int z) {
+        BlockState st = getObserved(x, y, z);
+        if (st != null) return isPassable(st) && st.getFluidState().isEmpty();
+        return getPhysicalKind(x, y, z) == CombatPlanner.CellKind.PASSABLE;
+    }
+
+    boolean isSolidGeometry(int x, int y, int z) {
+        BlockState st = getObserved(x, y, z);
+        if (st != null) return isSolidSupport(st);
+        return getPhysicalKind(x, y, z) == CombatPlanner.CellKind.SOLID;
+    }
+
+    boolean isWaterGeometry(int x, int y, int z) {
+        BlockState st = getObserved(x, y, z);
+        if (st != null) return st.getFluidState().isIn(FluidTags.WATER);
+        return getPhysicalKind(x, y, z) == CombatPlanner.CellKind.WATER;
+    }
+
+    boolean isHazardGeometry(int x, int y, int z) {
+        BlockState st = getObserved(x, y, z);
+        if (st != null) return isHazardBlock(st);
+        return getPhysicalKind(x, y, z) == CombatPlanner.CellKind.HAZARD;
     }
 
     // A combat sweep can contradict an old observation but cannot supply
@@ -1964,10 +2019,13 @@ final class Perception {
 
     boolean isNearKnownFluidAboveOrSide(int x, int y, int z) {
         BlockState above = getObserved(x, y + 1, z);
-        if (above != null && !above.getFluidState().isEmpty()) return true;
+        if (above != null ? !above.getFluidState().isEmpty()
+                : getPhysicalKind(x, y + 1, z) == CombatPlanner.CellKind.WATER) return true;
         for (Direction d : Direction.Type.HORIZONTAL) {
-            BlockState side = getObserved(x + d.getOffsetX(), y, z + d.getOffsetZ());
-            if (side != null && !side.getFluidState().isEmpty()) return true;
+            int nx = x + d.getOffsetX(), nz = z + d.getOffsetZ();
+            BlockState side = getObserved(nx, y, nz);
+            if (side != null ? !side.getFluidState().isEmpty()
+                    : getPhysicalKind(nx, y, nz) == CombatPlanner.CellKind.WATER) return true;
         }
         return false;
     }

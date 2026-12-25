@@ -97,7 +97,7 @@ final class UphillRoute {
             // A cardinal riser has a reverse one-block drop with clearance
             // at the takeoff. Diagonal step-ups have no such reverse move.
             if (step.kind() != Pathfinder.MoveKind.STEP_UP || step.from().getManhattanDistance(to) != 2
-                    || !Perception.isSolidSupport(sight.getObserved(to.down()))) return false;
+                    || !sight.isSolidGeometry(to.getX(), to.getY() - 1, to.getZ())) return false;
             var base = step.from().down();
             var floor = sight.getObserved(base);
             if (!Perception.isSolidSupport(floor) || RouteExecutor.isPhysicallyUnjumpableSurface(

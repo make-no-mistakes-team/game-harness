@@ -249,4 +249,76 @@ final class PerceptionTest {
         see(FEET.east(), Blocks.NETHER_BRICK_FENCE);
         assertEquals("nether_brick_fence", lead("nether_fortress_clue").get("block").getAsString());
     }
+
+    @Test void physicalNeighborhoodKeepsTwelveFullCellsAndHidesOuterCornerOresFromResourceMemory() {
+        sight.enterDimension(World.OVERWORLD);
+        // Count the exact 12 full-state / 24 geometric-only split across the 3x3x4 prism.
+        int fullCount = 0, geomCount = 0;
+        for (int dx = -1; dx <= 1; dx++) {
+            for (int dz = -1; dz <= 1; dz++) {
+                for (int dy = -1; dy <= 2; dy++) {
+                    if (Perception.isFullPhysicalCell(dx, dy, dz)) fullCount++;
+                    else geomCount++;
+                }
+            }
+        }
+        assertEquals(12, fullCount);
+        assertEquals(24, geomCount);
+
+        // Place hidden ores and a chest in outer/corner cells (yellow) and ordinary stone/air in touching cells (green).
+        BlockPos diagDiamond = FEET.add(1, 0, 1);
+        BlockPos diagIron = FEET.add(-1, 1, -1);
+        BlockPos belowSideOre = FEET.add(1, -1, 0);
+        BlockPos aboveSideChest = FEET.add(0, 2, 1);
+        BlockPos diagFloor = FEET.add(1, -1, -1);
+        BlockPos sideFloor = FEET.add(0, -1, -1);
+        BlockPos diagLava = FEET.add(-1, -1, 1);
+
+        sight.recordPhysicalNeighborhood(FEET, pos -> {
+            if (pos.equals(diagDiamond)) return Blocks.DIAMOND_ORE.getDefaultState();
+            if (pos.equals(diagIron)) return Blocks.IRON_ORE.getDefaultState();
+            if (pos.equals(belowSideOre)) return Blocks.DEEPSLATE_IRON_ORE.getDefaultState();
+            if (pos.equals(aboveSideChest)) return Blocks.CHEST.getDefaultState();
+            if (pos.equals(diagLava)) return Blocks.LAVA.getDefaultState();
+            if (pos.getY() == FEET.getY() - 1) return Blocks.STONE.getDefaultState();
+            return Blocks.AIR.getDefaultState();
+        });
+
+        // None of the 24 yellow cells may leak their BlockState or enter resource/landmark memory!
+        assertNull(sight.getObserved(diagDiamond));
+        assertNull(sight.getObserved(diagIron));
+        assertNull(sight.getObserved(belowSideOre));
+        assertNull(sight.getObserved(aboveSideChest));
+        assertNull(sight.getObserved(diagFloor));
+        assertNull(sight.getObserved(sideFloor));
+        assertNull(sight.getObserved(diagLava));
+        assertTrue(sight.nearestOreTargets(Perception.OreKind.DIAMOND, FEET, 8, null).isEmpty());
+        assertTrue(sight.nearestOreTargets(Perception.OreKind.IRON, FEET, 8, null).isEmpty());
+        assertTrue(sight.observedContainers().isEmpty());
+
+        // Geometric classes are still preserved for all 24 outer/corner cells.
+        assertEquals(CombatPlanner.CellKind.SOLID, sight.getPhysicalKind(diagDiamond.getX(), diagDiamond.getY(), diagDiamond.getZ()));
+        assertEquals(CombatPlanner.CellKind.SOLID, sight.getPhysicalKind(belowSideOre.getX(), belowSideOre.getY(), belowSideOre.getZ()));
+        assertEquals(CombatPlanner.CellKind.HAZARD, sight.getPhysicalKind(diagLava.getX(), diagLava.getY(), diagLava.getZ()));
+        assertEquals(CombatPlanner.CellKind.SOLID, sight.combatFlowProbe().probe(diagFloor.getX(), diagFloor.getY(), diagFloor.getZ()));
+
+        // All 12 directly touching green cells still retain full BlockState.
+        assertTrue(sight.getObserved(FEET.down()).isOf(Blocks.STONE));
+        assertTrue(sight.getObserved(FEET).isOf(Blocks.AIR));
+        assertTrue(sight.getObserved(FEET.up(2)).isOf(Blocks.AIR));
+        assertTrue(sight.getObserved(FEET.east()).isOf(Blocks.AIR));
+
+        // Navigation still works into cardinal and diagonal neighbors via geometric-only cells,
+        // while refusing diagonal hazard footing.
+        var pf = new Pathfinder();
+        var walkOpts = new Pathfinder.Options(false, false, false, false, false, true, 1, 0);
+        assertTrue(pf.search(sight, null, FEET, Pathfinder.Goal.near(FEET.north(), 0), walkOpts).complete());
+        assertTrue(pf.search(sight, null, FEET, Pathfinder.Goal.near(FEET.add(1, 0, -1), 0), walkOpts).complete());
+        assertFalse(pf.search(sight, null, FEET, Pathfinder.Goal.near(FEET.add(-1, 0, 1), 0), walkOpts).complete());
+
+        // Once visually confirmed by normal raycasting, a yellow cell legitimately acquires full BlockState.
+        see(diagDiamond, Blocks.DIAMOND_ORE);
+        assertTrue(sight.getObserved(diagDiamond).isOf(Blocks.DIAMOND_ORE));
+        assertEquals(List.of(diagDiamond), sight.nearestOreTargets(Perception.OreKind.DIAMOND, FEET, 8, null));
+    }
 }

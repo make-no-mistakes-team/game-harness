@@ -882,6 +882,12 @@ final class RouteExecutor {
             && Pathfinder.dry(block.apply(feet)) && Pathfinder.dry(block.apply(feet.up()));
     }
 
+    private static boolean dryTread(Perception sight, BlockPos feet) {
+        return sight.isSolidGeometry(feet.getX(), feet.getY() - 1, feet.getZ())
+            && sight.isDryPassable(feet.getX(), feet.getY(), feet.getZ())
+            && sight.isDryPassable(feet.getX(), feet.getY() + 1, feet.getZ());
+    }
+
     private static boolean passage(Pathfinder.Step step) {
         return flat(step) || isAscent(step) || step.kind() == Pathfinder.MoveKind.DIG_WALK
             || step.kind() == Pathfinder.MoveKind.STAIR_DOWN || step.kind() == Pathfinder.MoveKind.DROP;
@@ -1092,7 +1098,7 @@ final class RouteExecutor {
         for (BlockPos p : List.of(first.from(), first.to(), next.to())) {
             if (Pathfinder.besideCliff(sight, p)
                     || Pathfinder.isAdjacentToOpenLavaDrop(sight, p.getX(), p.getY(), p.getZ())
-                    || !dryTread(p, sight::getObserved)) return false;
+                    || !dryTread(sight, p)) return false;
         }
         return !PortalWorksite.exposedDrop(sight, first.from(), first.to());
     }
@@ -1110,7 +1116,7 @@ final class RouteExecutor {
             BlockPos p = next.to();
             if (Pathfinder.besideCliff(sight, p)
                     || Pathfinder.isAdjacentToOpenLavaDrop(sight, p.getX(), p.getY(), p.getZ())
-                    || !dryTread(p, sight::getObserved)) break;
+                    || !dryTread(sight, p)) break;
             best = p;
             prevDx = ndx;
             prevDz = ndz;

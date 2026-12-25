@@ -250,7 +250,7 @@ final class Pathfinder {
 
     /** Run a fast bounded 3D A* search from `start` toward `goal`. */
     Plan search(Perception perception, ClientPlayerEntity player, BlockPos start, Goal goal, Options opts) {
-        if (opts.crossing() && (!Perception.isSolidSupport(perception.getObserved(start.down()))
+        if (opts.crossing() && (!perception.isSolidGeometry(start.getX(), start.getY() - 1, start.getZ())
                 || !columnClear(perception, start.getX(), start.getY(), start.getZ()))) {
             return new Plan(List.of(), false, start, true);
         }
@@ -475,15 +475,17 @@ final class Pathfinder {
         BlockState dstBelow = p.getObserved(nx, y - 1, nz);
 
         // Swim transition if destination feet is water (strongly penalized so mining/descent never dives into ponds/swamps!)
-        if (!opts.observedTravel() && dstFeet != null && dstFeet.getFluidState().isIn(FluidTags.WATER)
-                && (dstHead == null || Perception.isPassable(dstHead))) {
+        var dstHeadKind = p.getCellKind(nx, y + 1, nz);
+        if (!opts.observedTravel() && p.isWaterGeometry(nx, y, nz)
+                && (dstHead != null ? Perception.isPassable(dstHead)
+                    : dstHeadKind != CombatPlanner.CellKind.SOLID && dstHeadKind != CombatPlanner.CellKind.HAZARD)) {
             double swimCost = opts.allowDigging ? 48.0 : 22.0;
             out.add(new Step(from, new BlockPos(nx, y, nz), MoveKind.SWIM, List.of(), List.of(), swimCost));
             return;
         }
 
-        // Open walk on observed solid ground
-        if (dry(dstFeet) && dry(dstHead) && Perception.isSolidSupport(dstBelow)) {
+        // Open walk on observed solid ground (including local geometric footing)
+        if (p.isDryPassable(nx, y, nz) && p.isDryPassable(nx, y + 1, nz) && p.isSolidGeometry(nx, y - 1, nz)) {
             double cost = inWater ? 8.5 : 4.2;
             if (isAdjacentToOpenLavaDrop(p, nx, y, nz)) cost += 36.0;
             out.add(new Step(from, new BlockPos(nx, y, nz), MoveKind.WALK, List.of(), List.of(), cost));
@@ -509,7 +511,9 @@ final class Pathfinder {
 
         // Dig-walk through solid or hypothesized rock (2-high tunnel!)
         if (!opts.allowDigging) return;
-        boolean floorOk = dstBelow != null ? Perception.isSolidSupport(dstBelow) : opts.allowHypotheses;
+        var belowKind = p.getCellKind(nx, y - 1, nz);
+        boolean floorOk = belowKind != CombatPlanner.CellKind.UNKNOWN
+            ? belowKind == CombatPlanner.CellKind.SOLID : opts.allowHypotheses;
         if (!floorOk) return;
 
         List<BlockPos> breaks = new ArrayList<>(2);
@@ -535,10 +539,10 @@ final class Pathfinder {
 
     private void tryStepUp(Perception p, ClientPlayerEntity player, BlockPos from, int nx, int ny, int nz,
                            boolean inWater, Options opts, List<Step> out) {
-        BlockState dstBelow = p.getObserved(nx, ny - 1, nz);
-        if (dstBelow == null) {
+        var belowKind = p.getCellKind(nx, ny - 1, nz);
+        if (belowKind == CombatPlanner.CellKind.UNKNOWN) {
             if (!opts.allowHypotheses || !opts.allowDigging) return;
-        } else if (!Perception.isSolidSupport(dstBelow)) {
+        } else if (belowKind != CombatPlanner.CellKind.SOLID) {
             // Allow swimming out of water onto adjacent water top? Handled by swim.
             return;
         }
@@ -581,24 +585,21 @@ final class Pathfinder {
     private void tryDropOrStairDown(Perception p, ClientPlayerEntity player, BlockPos from, int nx, int y, int nz,
                                     Step prevStep, Options opts, List<Step> out) {
         // The takeoff surface does not change vanilla's safe fall distance.
-        BlockState stepFeet = p.getObserved(nx, y, nz);
-        BlockState stepHead = p.getObserved(nx, y + 1, nz);
-
-        if (dry(stepFeet) && dry(stepHead)) {
+        if (p.isDryPassable(nx, y, nz) && p.isDryPassable(nx, y + 1, nz)) {
             int limit = Math.min(3, opts.maxDrop);
             // The floor of a drop of N blocks is N+1 cells below the starting feet.
             for (int drop = 1; drop <= limit + 1; drop++) {
                 int ly = y - drop;
-                BlockState at = p.getObserved(nx, ly, nz);
-                if (at == null) break;
-                if (at.getFluidState().isIn(FluidTags.WATER)) {
+                var kind = p.getCellKind(nx, ly, nz);
+                if (kind == CombatPlanner.CellKind.UNKNOWN) break;
+                if (kind == CombatPlanner.CellKind.WATER) {
                     if (opts.observedTravel() || drop > limit) return;
                     double waterDropCost = opts.allowDigging ? 55.0 : (16.0 + drop * 2.5);
                     out.add(new Step(from, new BlockPos(nx, ly, nz), MoveKind.DROP, List.of(), List.of(), waterDropCost));
                     return;
                 }
-                if (Perception.isHazardBlock(at)) return;
-                if (Perception.isSolidSupport(at)) {
+                if (kind == CombatPlanner.CellKind.HAZARD) return;
+                if (kind == CombatPlanner.CellKind.SOLID) {
                     // Landed on solid at ly; feet are at ly + 1!
                     int landY = ly + 1;
                     if (landY < y) {
@@ -611,7 +612,7 @@ final class Pathfinder {
                     // Flat ground (landY == y): fall through to allow STAIR_DOWN excavation!
                     break;
                 }
-                if (!Perception.isPassable(at)) return;
+                if (kind != CombatPlanner.CellKind.PASSABLE) return;
             }
         }
 
@@ -635,8 +636,9 @@ final class Pathfinder {
             return;
         }
         int ny = y - 1;
-        BlockState floor = p.getObserved(nx, ny - 1, nz);
-        boolean floorOk = floor != null ? Perception.isSolidSupport(floor) : opts.allowHypotheses;
+        var floorKind = p.getCellKind(nx, ny - 1, nz);
+        boolean floorOk = floorKind != CombatPlanner.CellKind.UNKNOWN
+            ? floorKind == CombatPlanner.CellKind.SOLID : opts.allowHypotheses;
         if (!floorOk) return;
         if (p.isNearKnownLava(nx, ny, nz) || p.isNearKnownLava(nx, ny - 1, nz)) return;
 
@@ -695,16 +697,17 @@ final class Pathfinder {
 
     private static boolean safeDiagonalShoulder(Perception p, int sx, int y, int sz, int landY, boolean ascending) {
         if (!columnClear(p, sx, y, sz)) return false;
-        if (ascending && !dry(p.getObserved(sx, y + 2, sz))) return false;
+        if (ascending && !p.isDryPassable(sx, y + 2, sz)) return false;
         // Support must be witnessed dry solid within at most a 1-block slope below min(y, landY) — never a cliff or fluid.
         int maxDown = Math.max(1, y - landY + 1);
         for (int d = 1; d <= maxDown; d++) {
-            BlockState st = p.getObserved(sx, y - d, sz);
-            if (st == null || Perception.isHazardBlock(st) || !st.getFluidState().isEmpty()) return false;
-            if (Perception.isSolidSupport(st)) {
+            var kind = p.getCellKind(sx, y - d, sz);
+            if (kind == CombatPlanner.CellKind.UNKNOWN || kind == CombatPlanner.CellKind.HAZARD
+                    || kind == CombatPlanner.CellKind.WATER) return false;
+            if (kind == CombatPlanner.CellKind.SOLID) {
                 return !isAdjacentToOpenLavaDrop(p, sx, y - d + 1, sz);
             }
-            if (!dry(st)) return false;
+            if (kind != CombatPlanner.CellKind.PASSABLE) return false;
         }
         return false;
     }
@@ -713,13 +716,13 @@ final class Pathfinder {
                                     boolean inWater, Options opts, List<Step> out) {
         if (inWater) return;
         int x = from.getX(), z = from.getZ();
-        if (columnClear(p, nx, y, nz) && Perception.isSolidSupport(p.getObserved(nx, y - 1, nz))) {
+        if (columnClear(p, nx, y, nz) && p.isSolidGeometry(nx, y - 1, nz)) {
             if (!safeDiagonalShoulder(p, nx, y, z, y, false)
                     || !safeDiagonalShoulder(p, x, y, nz, y, false)) return;
             double cost = 4.2 * Math.sqrt(2) + (isAdjacentToOpenLavaDrop(p, nx, y, nz) ? 36 : 0);
             out.add(new Step(from, new BlockPos(nx, y, nz), MoveKind.DIAGONAL, List.of(), List.of(), cost));
-        } else if (opts.observedTravel() && Perception.isSolidSupport(p.getObserved(nx, y, nz))
-                && columnClear(p, nx, y + 1, nz) && dry(p.getObserved(x, y + 2, z))
+        } else if (opts.observedTravel() && p.isSolidGeometry(nx, y, nz)
+                && columnClear(p, nx, y + 1, nz) && p.isDryPassable(x, y + 2, z)
                 && safeDiagonalShoulder(p, nx, y, z, y + 1, true)
                 && safeDiagonalShoulder(p, x, y, nz, y + 1, true)
                 && !isAdjacentToOpenLavaDrop(p, nx, y + 1, nz)) {
@@ -729,13 +732,12 @@ final class Pathfinder {
             int limit = Math.min(2, opts.maxDrop);
             for (int drop = 1; drop <= limit; drop++) {
                 int ly = y - drop;
-                BlockState at = p.getObserved(nx, ly, nz);
-                if (at == null || Perception.isHazardBlock(at) || !at.getFluidState().isEmpty()) return;
-                if (Perception.isSolidSupport(at)) return; // already handled above when ly == y - 1
-                if (!dry(at)) return;
-                BlockState floor = p.getObserved(nx, ly - 1, nz);
-                if (floor == null || Perception.isHazardBlock(floor) || !floor.getFluidState().isEmpty()) return;
-                if (Perception.isSolidSupport(floor)) {
+                var at = p.getCellKind(nx, ly, nz);
+                if (at != CombatPlanner.CellKind.PASSABLE) return;
+                var floor = p.getCellKind(nx, ly - 1, nz);
+                if (floor == CombatPlanner.CellKind.UNKNOWN || floor == CombatPlanner.CellKind.HAZARD
+                        || floor == CombatPlanner.CellKind.WATER) return;
+                if (floor == CombatPlanner.CellKind.SOLID) {
                     if (!safeDiagonalShoulder(p, nx, y, z, ly, false)
                             || !safeDiagonalShoulder(p, x, y, nz, ly, false)
                             || isAdjacentToOpenLavaDrop(p, nx, ly, nz)) return;
@@ -813,7 +815,7 @@ final class Pathfinder {
     }
 
     private static boolean columnClear(Perception p, int x, int y, int z) {
-        return dry(p.getObserved(x, y, z)) && dry(p.getObserved(x, y + 1, z));
+        return p.isDryPassable(x, y, z) && p.isDryPassable(x, y + 1, z);
     }
 
     static boolean dry(BlockState state) {
@@ -858,6 +860,9 @@ final class Pathfinder {
     private double cellDigCost(Perception p, ClientPlayerEntity player, int x, int y, int z, Options opts) {
         BlockState st = p.getObserved(x, y, z);
         if (st == null) {
+            var phys = p.getPhysicalKind(x, y, z);
+            if (phys == CombatPlanner.CellKind.PASSABLE) return 0.0;
+            if (phys == CombatPlanner.CellKind.HAZARD || phys == CombatPlanner.CellKind.WATER) return -1.0;
             if (!opts.allowHypotheses || !opts.allowDigging) return -1.0;
             // Never hypothesize digging through unobserved rock without a pickaxe unless in emergency bare-handed escape!
             boolean hasPick = hasSuitableHotbarTool(player, Blocks.STONE.getDefaultState());

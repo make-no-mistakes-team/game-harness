@@ -83,8 +83,9 @@ final class LavaSurvey {
     }
 
     static boolean tread(Perception sight, BlockPos pos) {
-        return Perception.isSolidSupport(sight.getObserved(pos.down()))
-            && Pathfinder.dry(sight.getObserved(pos)) && Pathfinder.dry(sight.getObserved(pos.up()));
+        return sight.isSolidGeometry(pos.getX(), pos.getY() - 1, pos.getZ())
+            && sight.isDryPassable(pos.getX(), pos.getY(), pos.getZ())
+            && sight.isDryPassable(pos.getX(), pos.getY() + 1, pos.getZ());
     }
 
     static int bestClusterSize(Perception sight, BlockPos feet, int radius) {

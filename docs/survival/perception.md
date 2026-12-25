@@ -13,11 +13,14 @@ decision. The [ore diagnostic](#diagnostic-exception) is an exception.
 
 [`Perception`](../../mod/src/client/java/io/gameharness/survival/Perception.java) combines several inputs:
 
-- **Body and crosshair.** The mod records full block states in a 3×3 column
-  around the player's feet, from one block below to two above (36 cells).
-  It also records the block under the crosshair and the cell against its hit
-  face. The body check needs neither a clear view nor literal contact. Even
-  an occluded neighboring ore can enter the ordinary resource index this way.
+- **Body and crosshair.** In the 3×3 column around the player's feet from one
+  block below to two above (36 cells), the mod records full block states only
+  for the 12 cells directly touching the 1×2 body (the cell underfoot, the cell
+  above the head, and the two-high cardinal cross at feet and head level). The
+  remaining 24 outer and corner cells store only tick-local geometry
+  (`PASSABLE`, `SOLID`, `WATER`, `HAZARD` or `UNKNOWN`) for stepping and
+  footing, and never enter the resource index without a visual ray. The mod
+  also records the block under the crosshair and the cell against its hit face.
 - **Block rays.** A fan from the player's eyes follows yaw and pitch. It
   samples block outlines and fluids, the cell next to a hit face, and some
   intervening open space. A sparser sweep can reach farther as client view

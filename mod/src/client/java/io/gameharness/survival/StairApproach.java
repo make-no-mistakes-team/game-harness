@@ -85,7 +85,10 @@ final class StairApproach {
         // Need an adjoining bank, not just a single block above the water.
         for (var dir : Direction.Type.HORIZONTAL) {
             var next = feet.offset(dir);
-            if (terrain(sight.getObserved(next.down())) && !thin(sight, next)
+            var sideBelow = sight.getObserved(next.down());
+            boolean solidSide = sideBelow != null ? terrain(sideBelow)
+                : sight.isSolidGeometry(next.getX(), next.getY() - 1, next.getZ());
+            if (solidSide && !thin(sight, next)
                     && !sight.isNearKnownFluidAboveOrSide(next.getX(), next.getY() - 1, next.getZ()))
                 return !wet(sight, feet);
         }
